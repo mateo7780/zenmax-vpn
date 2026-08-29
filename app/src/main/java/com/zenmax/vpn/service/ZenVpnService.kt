@@ -1,11 +1,16 @@
 package com.zenmax.vpn.service
 
+import android.Manifest
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +56,25 @@ class ZenVpnService : VpnService() {
         private const val CHANNEL_ID = "zen_vpn_channel"
 
 /** Returns an Intent that, when started, requests VPN permission if needed. */
-        fun prepareIntent(context: android.content.Context): Intent? = prepare(context)
+        fun prepareIntent(context: android.content.Context): Intent? = try {
+            prepare(context)
+        } catch (e: Exception) {
+            Log.e(TAG, "VpnService.prepare failed", e)
+            null
+        }
+
+        /**
+         * Safe wrapper for VpnService.prepare: returns null if already granted,
+         * returns Intent to launch if permission needed, never throws.
+         * Caller should use ActivityResultLauncher to start the Intent and
+         * only call connectIntent/startService after RESULT_OK.
+         */
+        fun prepareVpn(context: android.content.Context): Intent? = try {
+            prepare(context)
+        } catch (e: Exception) {
+            Log.e(TAG, "VpnService.prepare failed", e)
+            null
+        }
 
         fun connectIntent(
             context: android.content.Context,
@@ -242,43 +265,115 @@ class ZenVpnService : VpnService() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            // Avoid recreating if already exists
+            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
             val channel = android.app.NotificationChannel(
                 CHANNEL_ID, "ZenMax VPN", android.app.NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "VPN connection status" }
-            val nm = getSystemService(android.app.NotificationManager::class.java)
+            ).apply {
+                description = "VPN connection status"
+                // No sound/vibration for LOW importance VPN status
+                enableVibration(false)
+                setShowBadge(false)
+            }
             nm.createNotificationChannel(channel)
         }
     }
 
-    private fun startForegroundWithNotification(text: String) {
-        val notification = androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(text: String): Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, com.zenmax.vpn.MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ZenMax VPN")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
-            .build()
+            .setContentIntent(pendingIntent)
+            .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_SERVICE)
+        return builder.build()
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            startForeground(NOTIFICATION_ID, notification)
+    private fun startForegroundWithNotification(text: String) {
+        val notification = buildNotification(text)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14+ requires explicit foregroundServiceType
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: SecurityException) {
+            // POST_NOTIFICATIONS not granted on Android 13+ or FGS permission issue
+            Log.w(TAG, "startForeground SecurityException (POST_NOTIFICATIONS denied?)", e)
+            // Fallback: try without foregroundServiceType spec, then try with reduced notification
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            } catch (e2: SecurityException) {
+                Log.e(TAG, "Fallback startForeground also failed", e2)
+                // Last resort: try without notification type — system will still show FGS notification
+                // If this also fails, VPN cannot run as FGS; broadcast failure
+                try {
+                    @Suppress("DEPRECATION")
+                    startForeground(NOTIFICATION_ID, notification)
+                } catch (e3: Exception) {
+                    Log.e(TAG, "All startForeground attempts failed", e3)
+                    broadcastStatus("failed", "Notification permission required to start VPN")
+                }
+            } catch (e2: Exception) {
+                Log.e(TAG, "Fallback startForeground failed with unexpected exception", e2)
+                broadcastStatus("failed", e2.message ?: "Failed to start VPN")
+            }
+        } catch (e: Exception) {
+            // ForegroundServiceStartNotAllowedException on Android 12+ if started from background
+            Log.e(TAG, "startForeground failed", e)
+            broadcastStatus("failed", e.message ?: "Failed to start VPN foreground service")
         }
     }
 
     @Suppress("DEPRECATION")
     private fun updateNotification(text: String) {
-        val notification = androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ZenMax VPN")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setOngoing(true)
-            .build()
-        val nm = getSystemService(android.app.NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, notification)
+        // Check POST_NOTIFICATIONS before calling notify() on Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "POST_NOTIFICATIONS not granted — skipping notify() update")
+                return
+            }
+        }
+        val notification = buildNotification(text)
+        try {
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "notify SecurityException — POST_NOTIFICATIONS denied", e)
+        } catch (e: Exception) {
+            Log.e(TAG, "notify failed", e)
+        }
     }
 
     private fun stopForegroundCompat() {
