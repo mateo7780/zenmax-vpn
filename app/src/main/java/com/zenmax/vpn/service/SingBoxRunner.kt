@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Binary is bundled as libsingbox.so in jniLibs/arm64-v8a/.
  * With android:extractNativeLibs="true", Android extracts it to nativeLibraryDir.
  * We execute DIRECTLY from nativeLibraryDir — the only SELinux-approved exec path.
+ * Config is written to filesDir (writable).
  */
 class SingBoxRunner(private val context: Context) {
 
@@ -36,11 +37,9 @@ class SingBoxRunner(private val context: Context) {
 
         if (nativeSo.exists() && nativeSo.length() > 1000) {
             LogCollector.i(TAG, "Found: ${nativeSo.absolutePath} size=${nativeSo.length()}")
-            // Execute directly from nativeLibraryDir — only executable path on Android
             return nativeSo.absolutePath
         }
 
-        // Diagnostic
         try {
             val files = nativeDir.listFiles() ?: emptyArray()
             LogCollector.e(TAG, "nativeLibDir files: ${files.joinToString { "${it.name}(${it.length()})" }}")
@@ -62,16 +61,14 @@ class SingBoxRunner(private val context: Context) {
             throw RuntimeException("sing-box binary not found")
         }
 
-        // Write config next to the binary (in nativeLibraryDir — writable)
-        val nativeDir = File(binaryPath).parentFile!!
-        val configFile = File(nativeDir, CONFIG_FILE)
+        // Write config to filesDir (writable), not nativeLibDir (read-only)
+        val configFile = File(context.filesDir, CONFIG_FILE)
         configFile.writeText(configJson)
 
         try {
             LogCollector.i(TAG, "Executing: $binaryPath run -c ${configFile.absolutePath}")
             val pb = ProcessBuilder(binaryPath, "run", "--disable-color", "-c", configFile.absolutePath)
             pb.redirectErrorStream(true)
-            pb.directory(nativeDir)
 
             process = pb.start()
             running.set(true)
