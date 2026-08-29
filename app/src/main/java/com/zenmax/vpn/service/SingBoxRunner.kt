@@ -69,6 +69,8 @@ class SingBoxRunner(private val context: Context) {
             LogCollector.i(TAG, "Executing: $binaryPath run -c ${configFile.absolutePath}")
             val pb = ProcessBuilder(binaryPath, "run", "--disable-color", "-c", configFile.absolutePath)
             pb.redirectErrorStream(true)
+            // Allow deprecated DNS format (sing-box 1.12 compat)
+            pb.environment()["ENABLE_DEPRECATED_LEGACY_DNS_SERVERS"] = "true"
 
             process = pb.start()
             running.set(true)
