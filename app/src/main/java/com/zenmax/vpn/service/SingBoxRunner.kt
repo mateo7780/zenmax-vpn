@@ -39,7 +39,10 @@ class SingBoxRunner(private val context: Context) {
      * Returns the absolute path to the binary, or null if extraction failed.
      */
     fun ensureBinary(): String? {
-        val binaryFile = File(context.filesDir, BINARY_NAME)
+        // Use getDir("bin") — files/ has noexec mount flag on Android 7+
+        val binDir = context.getDir("bin", Context.MODE_PRIVATE)
+        binDir.mkdirs()
+        val binaryFile = File(binDir, BINARY_NAME)
 
         // Already extracted?
         if (binaryFile.exists() && binaryFile.canExecute()) {
@@ -55,7 +58,7 @@ class SingBoxRunner(private val context: Context) {
                     input.copyTo(output)
                 }
             }
-            // Make executable
+            // Make executable — critical!
             binaryFile.setExecutable(true, false)
             binaryFile.setReadable(true, false)
 
@@ -63,7 +66,6 @@ class SingBoxRunner(private val context: Context) {
             binaryFile.absolutePath
         } catch (e: Exception) {
             LogCollector.e(TAG, "Failed to extract binary from assets: ${e.message}", e)
-            // Fallback: try to find binary in any location
             val fallback = findBinaryInPath()
             fallback
         }
@@ -73,7 +75,7 @@ class SingBoxRunner(private val context: Context) {
         val locations = listOf(
             "/data/local/tmp/sing-box",
             "/system/bin/sing-box",
-            context.filesDir.absolutePath + "/$BINARY_NAME"
+            context.getDir("bin", Context.MODE_PRIVATE).absolutePath + "/$BINARY_NAME"
         )
         for (loc in locations) {
             val f = File(loc)
@@ -101,8 +103,9 @@ class SingBoxRunner(private val context: Context) {
             throw RuntimeException("sing-box binary not found")
         }
 
-        // Write config to file
-        val configFile = File(context.filesDir, CONFIG_FILE)
+        // Write config to file (same executable directory)
+        val binDir = context.getDir("bin", Context.MODE_PRIVATE)
+        val configFile = File(binDir, CONFIG_FILE)
         configFile.writeText(configJson)
         LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} chars)")
 
@@ -115,7 +118,7 @@ class SingBoxRunner(private val context: Context) {
                 "-c", configFile.absolutePath
             )
             pb.redirectErrorStream(true)
-            pb.directory(context.filesDir)
+            pb.directory(binDir)
             pb.environment()["HOME"] = context.filesDir.absolutePath
 
             process = pb.start()
