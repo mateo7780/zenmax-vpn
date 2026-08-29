@@ -11,23 +11,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Runs sing-box as a subprocess.
  *
- * Flow:
- *  1. On first call, extracts the binary from APK assets → app's files dir
- *  2. Writes config JSON to a temp file
- *  3. Executes: ./sing-box run -c <config>
- *  4. Monitors stdout/stderr in background
- *  5. Kills process on stop()
+ * The binary is bundled as libsingbox.so in jniLibs/arm64-v8a/ so that
+ * Android installs it in the native library directory (/data/app/.../lib/arm64/).
+ * This is the ONLY path where SELinux allows execution on Android 10+.
  *
- * The TUN file descriptor is passed via the config JSON's `"fd"` field.
- * sing-box inherits the fd from the parent process (ZenVpnService).
+ * Flow:
+ *  1. Find binary in nativeLibraryDir
+ *  2. Copy to a writable temp location (native libs are read-only)
+ *  3. Write config JSON to same location
+ *  4. Execute: ./libsingbox.so run -c <config>
+ *  5. Monitor stdout/stderr in background
+ *  6. Kill process on stop()
  */
 class SingBoxRunner(private val context: Context) {
 
     companion object {
         private const val TAG = "SingBoxRunner"
-        private const val BINARY_NAME = "sing-box"
+        private const val BINARY_NAME = "libsingbox.so"
         private const val CONFIG_FILE = "sing-box-config.json"
-        private const val ASSET_BINARY = "sing-box-arm64"
     }
 
     private var process: Process? = null
@@ -35,81 +36,79 @@ class SingBoxRunner(private val context: Context) {
     private var readerThread: Thread? = null
 
     /**
-     * Ensure the sing-box binary is available in the app's files directory.
-     * Returns the absolute path to the binary, or null if extraction failed.
+     * Find the sing-box binary.
+     * Returns the absolute path, or null if not found.
      */
     fun ensureBinary(): String? {
-        // Use getDir("bin") — files/ has noexec mount flag on Android 7+
+        // 1. Check if already copied to app_bin (writable copy)
         val binDir = context.getDir("bin", Context.MODE_PRIVATE)
         binDir.mkdirs()
-        val binaryFile = File(binDir, BINARY_NAME)
-
-        // Already extracted?
-        if (binaryFile.exists() && binaryFile.canExecute()) {
-            LogCollector.i(TAG, "Binary already exists: ${binaryFile.absolutePath}")
-            return binaryFile.absolutePath
+        val localCopy = File(binDir, "sing-box")
+        if (localCopy.exists() && localCopy.canExecute()) {
+            LogCollector.i(TAG, "Binary exists: ${localCopy.absolutePath}")
+            return localCopy.absolutePath
         }
 
-        // Try to extract from assets
+        // 2. Try nativeLibraryDir — installed from jniLibs
+        val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
+        val nativeBinary = File(nativeLibDir, BINARY_NAME)
+        if (nativeBinary.exists()) {
+            LogCollector.i(TAG, "Found in nativeLibDir: ${nativeBinary.absolutePath} (${nativeBinary.length()} bytes)")
+            // Copy to writable location (native lib dir is read-only)
+            try {
+                nativeBinary.inputStream().use { input ->
+                    localCopy.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                localCopy.setExecutable(true, false)
+                localCopy.setReadable(true, false)
+                LogCollector.i(TAG, "Copied to: ${localCopy.absolutePath}")
+                return localCopy.absolutePath
+            } catch (e: Exception) {
+                LogCollector.e(TAG, "Copy failed: ${e.message}")
+            }
+            // Fallback: try executing from nativeLibDir directly
+            nativeBinary.setExecutable(true, false)
+            return nativeBinary.absolutePath
+        }
+
+        // 3. Try legacy asset extraction (older installs)
         return try {
-            LogCollector.i(TAG, "Extracting sing-box binary from assets...")
-            context.assets.open(ASSET_BINARY).use { input ->
-                binaryFile.outputStream().use { output ->
+            LogCollector.i(TAG, "Extracting from assets (legacy)...")
+            val assetBinary = File(localCopy.parentFile, "sing-box")
+            context.assets.open("sing-box-arm64").use { input ->
+                assetBinary.outputStream().use { output ->
                     input.copyTo(output)
                 }
             }
-            // Make executable — critical!
-            binaryFile.setExecutable(true, false)
-            binaryFile.setReadable(true, false)
-
-            LogCollector.i(TAG, "Binary extracted: ${binaryFile.absolutePath} (${binaryFile.length()} bytes)")
-            binaryFile.absolutePath
+            assetBinary.setExecutable(true, false)
+            assetBinary.setReadable(true, false)
+            LogCollector.i(TAG, "Extracted: ${assetBinary.absolutePath}")
+            assetBinary.absolutePath
         } catch (e: Exception) {
-            LogCollector.e(TAG, "Failed to extract binary from assets: ${e.message}", e)
-            val fallback = findBinaryInPath()
-            fallback
+            LogCollector.e(TAG, "No binary found: ${e.message}")
+            null
         }
     }
 
-    private fun findBinaryInPath(): String? {
-        val locations = listOf(
-            "/data/local/tmp/sing-box",
-            "/system/bin/sing-box",
-            context.getDir("bin", Context.MODE_PRIVATE).absolutePath + "/$BINARY_NAME"
-        )
-        for (loc in locations) {
-            val f = File(loc)
-            if (f.exists() && f.canExecute()) {
-                LogCollector.i(TAG, "Found binary at: $loc")
-                return loc
-            }
-        }
-        return null
-    }
-
-    /**
-     * Start sing-box with the given config JSON.
-     * The TUN fd must already be set in the config's inbound section.
-     */
     fun start(configJson: String) {
         if (running.get()) {
-            LogCollector.w(TAG, "Already running — ignoring start()")
+            LogCollector.w(TAG, "Already running")
             return
         }
 
         val binaryPath = ensureBinary()
         if (binaryPath == null) {
-            LogCollector.e(TAG, "No sing-box binary available — cannot start")
+            LogCollector.e(TAG, "sing-box binary NOT FOUND")
             throw RuntimeException("sing-box binary not found")
         }
 
-        // Write config to file (same executable directory)
-        val binDir = context.getDir("bin", Context.MODE_PRIVATE)
+        val binDir = File(binaryPath).parentFile ?: context.getDir("bin", Context.MODE_PRIVATE)
         val configFile = File(binDir, CONFIG_FILE)
         configFile.writeText(configJson)
-        LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} chars)")
+        LogCollector.i(TAG, "Config: ${configFile.absolutePath} (${configJson.length} chars)")
 
-        // Start process
         try {
             val pb = ProcessBuilder(
                 binaryPath,
@@ -119,12 +118,10 @@ class SingBoxRunner(private val context: Context) {
             )
             pb.redirectErrorStream(true)
             pb.directory(binDir)
-            pb.environment()["HOME"] = context.filesDir.absolutePath
 
             process = pb.start()
             running.set(true)
 
-            // Monitor output in background thread
             readerThread = Thread({
                 try {
                     val reader = BufferedReader(InputStreamReader(process!!.inputStream))
@@ -132,71 +129,49 @@ class SingBoxRunner(private val context: Context) {
                     while (reader.readLine().also { line = it } != null) {
                         val msg = line ?: continue
                         LogCollector.i(TAG, "[sing-box] $msg")
-                        // Filter noisy lines
                         if (msg.contains("INF") || msg.contains("WRN") || msg.contains("ERR")) {
                             Log.d(TAG, "[sing-box] $msg")
                         }
                     }
                 } catch (e: Exception) {
-                    if (running.get()) {
-                        LogCollector.e(TAG, "Error reading sing-box output: ${e.message}")
-                    }
+                    if (running.get()) LogCollector.e(TAG, "Read error: ${e.message}")
                 }
-                // Process exited
                 if (running.getAndSet(false)) {
                     val exitCode = try { process?.exitValue() } catch (_: Exception) { -1 }
-                    LogCollector.w(TAG, "sing-box process exited with code: $exitCode")
+                    LogCollector.w(TAG, "sing-box exited code=$exitCode")
                 }
-            }, "sing-box-reader").apply {
-                isDaemon = true
-                start()
-            }
+            }, "sing-box-reader").apply { isDaemon = true; start() }
 
-            // Give it a moment to start
-            Thread.sleep(200)
-            if (!running.get()) {
-                throw RuntimeException("sing-box failed to start")
-            }
-
-            LogCollector.i(TAG, "sing-box process started (pid=${process?.toString()})")
+            Thread.sleep(300)
+            if (!running.get()) throw RuntimeException("sing-box failed to start")
+            LogCollector.i(TAG, "sing-box STARTED from $binaryPath")
         } catch (e: Exception) {
             running.set(false)
             process?.destroyForcibly()
             process = null
-            LogCollector.e(TAG, "Failed to start sing-box: ${e.message}", e)
+            LogCollector.e(TAG, "START FAILED: ${e.message}", e)
             throw e
         }
     }
 
-    /**
-     * Stop the sing-box process.
-     */
     fun stop() {
-        if (!running.getAndSet(false)) {
-            LogCollector.i(TAG, "Not running — nothing to stop")
-            return
-        }
-        LogCollector.i(TAG, "Stopping sing-box process...")
+        if (!running.getAndSet(false)) return
+        LogCollector.i(TAG, "Stopping sing-box...")
         try {
             process?.destroy()
-            // Wait up to 3 seconds for graceful shutdown
             val p = process
             if (p != null) {
                 Thread {
                     try {
                         p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
-                        if (p.isAlive) {
-                            p.destroyForcibly()
-                            LogCollector.i(TAG, "sing-box force-killed")
-                        }
+                        if (p.isAlive) { p.destroyForcibly(); LogCollector.i(TAG, "Force-killed") }
                     } catch (_: Exception) {}
                 }.start()
             }
         } catch (e: Exception) {
-            LogCollector.e(TAG, "Error stopping sing-box: ${e.message}")
+            LogCollector.e(TAG, "Stop error: ${e.message}")
         }
         process = null
-        readerThread = null
     }
 
     fun isRunning(): Boolean = running.get()

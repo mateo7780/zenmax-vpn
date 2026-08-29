@@ -38,44 +38,33 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Download sing-box ARM64 binary
+      - name: Download sing-box Android ARM64 binary
         run: |
           echo "Fetching latest sing-box release..."
           LATEST=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.tag_name')
           echo "Latest version: $LATEST"
           
-          # Find android-arm64 tar.gz asset URL (static binary for Android)
           ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[] | select(.name | test("android-arm64")) | .browser_download_url' | head -1)
           echo "Asset URL: $ASSET_URL"
           
           if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "ERROR: Could not find android-arm64 binary in latest release"
-            echo "Listing available assets:"
-            curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[].name'
+            echo "ERROR: Could not find android-arm64 binary"
             exit 1
           fi
           
-          # Download
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
           curl -L -o /tmp/sing-box.tar.gz "$ASSET_URL"
+          cd /tmp && tar xzf sing-box.tar.gz
           
-          # Extract binary
-          cd /tmp
-          tar xzf sing-box.tar.gz
-          
-          # Find the binary
           BINARY=$(find /tmp -name "sing-box" -type f 2>/dev/null | head -1)
-          
           if [ -z "$BINARY" ]; then
-            echo "ERROR: Could not find sing-box binary in extracted archive"
-            ls -la /tmp/
+            echo "ERROR: Binary not found in archive"
             exit 1
           fi
           
-          cp "$BINARY" "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64"
-          chmod +x "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64"
-          echo "Binary size: $(stat -c%s "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64") bytes"
-          file "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64" || true
+          # Place as .so in jniLibs — only path SELinux allows execution on Android
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp "$BINARY" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so"
+          echo "Binary size: $(stat -c%s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so") bytes"
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
