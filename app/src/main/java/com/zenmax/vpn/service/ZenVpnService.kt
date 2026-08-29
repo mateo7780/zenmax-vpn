@@ -1,4 +1,5 @@
 package com.zenmax.vpn.service
+import com.zenmax.vpn.BuildConfig
 
 import android.Manifest
 import android.app.Notification
@@ -86,7 +87,7 @@ class ZenVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "onCreate")
-        LogCollector.i(TAG, "Service created")
+        LogCollector.i(TAG, "Service created — Build: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         singBoxManager = SingBoxManager(this)
         createNotificationChannel()
     }

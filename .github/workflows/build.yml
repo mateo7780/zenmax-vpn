@@ -64,6 +64,7 @@ jobs:
           # Place as .so in jniLibs — only path SELinux allows execution on Android
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp "$BINARY" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so"
+          chmod 644 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so"
           echo "Binary size: $(stat -c%s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so") bytes"
 
       - name: Build debug APK
