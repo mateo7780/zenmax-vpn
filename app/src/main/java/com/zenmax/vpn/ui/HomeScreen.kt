@@ -95,7 +95,15 @@ fun HomeScreen(
     fun disconnect() {
         LogCollector.i("HomeScreen", "Disconnecting VPN")
         val intent = ZenVpnService.disconnectIntent(ctx)
-        ctx.stopService(intent)
+        // Use startService so onStartCommand receives ACTION_DISCONNECT
+        // stopService() kills service immediately without triggering onStartCommand
+        try {
+            ctx.startService(intent)
+        } catch (e: Exception) {
+            LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
+            // Fallback: force stop
+            ctx.stopService(ZenVpnService.disconnectIntent(ctx))
+        }
         isConnected = false
     }
 
