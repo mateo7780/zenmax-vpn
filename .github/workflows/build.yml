@@ -44,30 +44,27 @@ jobs:
           LATEST=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.tag_name')
           echo "Latest version: $LATEST"
           
-          # Find linux-arm64 tar.gz asset URL
-          ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[] | select(.name | test("linux-arm64")) | .browser_download_url' | head -1)
+          # Find android-arm64 tar.gz asset URL (static binary for Android)
+          ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[] | select(.name | test("android-arm64")) | .browser_download_url' | head -1)
           echo "Asset URL: $ASSET_URL"
           
           if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "ERROR: Could not find ARM64 binary in latest release"
+            echo "ERROR: Could not find android-arm64 binary in latest release"
             echo "Listing available assets:"
             curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[].name'
             exit 1
           fi
           
           # Download
-          mkdir -p app/src/main/assets
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
           curl -L -o /tmp/sing-box.tar.gz "$ASSET_URL"
           
           # Extract binary
           cd /tmp
           tar xzf sing-box.tar.gz
           
-          # Find the binary (usually named sing-box or in a subdirectory)
-          BINARY=$(find /tmp -name "sing-box" -type f -executable 2>/dev/null | head -1)
-          if [ -z "$BINARY" ]; then
-            BINARY=$(find /tmp -name "sing-box" -type f 2>/dev/null | head -1)
-          fi
+          # Find the binary
+          BINARY=$(find /tmp -name "sing-box" -type f 2>/dev/null | head -1)
           
           if [ -z "$BINARY" ]; then
             echo "ERROR: Could not find sing-box binary in extracted archive"
@@ -75,11 +72,10 @@ jobs:
             exit 1
           fi
           
-          cp "$BINARY" app/src/main/assets/sing-box-arm64
-          chmod +x app/src/main/assets/sing-box-arm64
-          echo "Binary size: $(stat -c%s app/src/main/assets/sing-box-arm64) bytes"
-          echo "Binary info:"
-          file app/src/main/assets/sing-box-arm64 || true
+          cp "$BINARY" "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64"
+          chmod +x "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64"
+          echo "Binary size: $(stat -c%s "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64") bytes"
+          file "$GITHUB_WORKSPACE/app/src/main/assets/sing-box-arm64" || true
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
