@@ -37,13 +37,52 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
-        # If wrapper is missing (stub repo), create a placeholder so the workflow is valid YAML;
-        # real builds require ./gradlew to exist.
+
+      - name: Download sing-box ARM64 binary
+        run: |
+          echo "Fetching latest sing-box release..."
+          LATEST=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.tag_name')
+          echo "Latest version: $LATEST"
+          
+          # Find linux-arm64 tar.gz asset URL
+          ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[] | select(.name | test("linux-arm64")) | .browser_download_url' | head -1)
+          echo "Asset URL: $ASSET_URL"
+          
+          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
+            echo "ERROR: Could not find ARM64 binary in latest release"
+            echo "Listing available assets:"
+            curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.assets[].name'
+            exit 1
+          fi
+          
+          # Download
+          mkdir -p app/src/main/assets
+          curl -L -o /tmp/sing-box.tar.gz "$ASSET_URL"
+          
+          # Extract binary
+          cd /tmp
+          tar xzf sing-box.tar.gz
+          
+          # Find the binary (usually named sing-box or in a subdirectory)
+          BINARY=$(find /tmp -name "sing-box" -type f -executable 2>/dev/null | head -1)
+          if [ -z "$BINARY" ]; then
+            BINARY=$(find /tmp -name "sing-box" -type f 2>/dev/null | head -1)
+          fi
+          
+          if [ -z "$BINARY" ]; then
+            echo "ERROR: Could not find sing-box binary in extracted archive"
+            ls -la /tmp/
+            exit 1
+          fi
+          
+          cp "$BINARY" app/src/main/assets/sing-box-arm64
+          chmod +x app/src/main/assets/sing-box-arm64
+          echo "Binary size: $(stat -c%s app/src/main/assets/sing-box-arm64) bytes"
+          echo "Binary info:"
+          file app/src/main/assets/sing-box-arm64 || true
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
-        # When gradle wrapper is not yet committed, this step will fail with a clear message.
-        # Add wrapper via: gradle wrapper --gradle-version 8.7
 
       - name: Upload APK artifact
         if: success()

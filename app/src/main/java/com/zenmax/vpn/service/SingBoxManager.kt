@@ -9,14 +9,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * SingBoxManager - wraps sing-box (libbox) configuration and lifecycle.
+ * SingBoxManager - wraps sing-box configuration and lifecycle.
  *
- * Currently a compilable stub. Swap [LibboxStub] with the real
- * `io.nekohasekai:libbox` binding when the NDK module is ready.
+ * Uses [SingBoxRunner] to execute the real sing-box binary as a subprocess.
+ * The TUN fd is passed via the config JSON's `"fd"` field.
  *
  * Responsibilities:
- *  - Generate sing-box JSON config from [VpnServer] list
- *  - Start / stop the underlying VPN engine
+ *  - Generate sing-box JSON config from [VpnServer]
+ *  - Start / stop the sing-box subprocess
  *  - Expose connection state for UI
  */
 class SingBoxManager(private val context: Context) {
@@ -36,7 +36,7 @@ class SingBoxManager(private val context: Context) {
     var state: State = State.Idle
         private set
 
-    private var libbox: LibboxStub? = null
+    private var runner: SingBoxRunner? = null
 
     /** Minimal server model — compatible with data layer when available. */
     data class VpnServer(
@@ -211,21 +211,23 @@ class SingBoxManager(private val context: Context) {
 
     /**
      * Start sing-box with the given config JSON.
-     * Stub implementation — delegates to [LibboxStub].
+     * Uses [SingBoxRunner] to execute the real binary.
      */
     suspend fun start(configJson: String) = withContext(Dispatchers.IO) {
         try {
             state = State.Connecting
-            Log.i(TAG, "Starting sing-box, config size=${configJson.length}")
-            LogCollector.i(TAG, "Starting sing-box engine (config ${configJson.length} chars)")
-            if (libbox == null) libbox = LibboxStub(context)
-            libbox?.start(configJson)
+            LogCollector.i(TAG, "Starting sing-box (real binary)...")
+            Log.d(TAG, "Starting sing-box, config size=${configJson.length}")
+
+            if (runner == null) runner = SingBoxRunner(context)
+            runner!!.start(configJson)
+
             val serverName = try {
                 JSONObject(configJson).getJSONArray("outbounds").getJSONObject(0).optString("server", "proxy")
             } catch (_: Exception) { "proxy" }
             state = State.Connected(serverName)
+            LogCollector.i(TAG, "sing-box running → $serverName")
             Log.i(TAG, "sing-box started")
-            LogCollector.i(TAG, "sing-box engine started → $serverName")
         } catch (e: Exception) {
             state = State.Failed(e.message ?: "unknown error")
             Log.e(TAG, "Failed to start sing-box", e)
@@ -236,49 +238,14 @@ class SingBoxManager(private val context: Context) {
 
     suspend fun stop() = withContext(Dispatchers.IO) {
         try {
-            libbox?.stop()
-            libbox = null
+            runner?.stop()
+            runner = null
             state = State.Stopped
             Log.i(TAG, "sing-box stopped")
             LogCollector.i(TAG, "sing-box engine stopped")
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping sing-box", e)
             LogCollector.e(TAG, "Error stopping sing-box: ${e.message}")
-        }
-    }
-
-    // ──────────────────────────────────────────────────────────────
-    // Stub for libbox — replace with real `libbox.BoxService` later
-    // ──────────────────────────────────────────────────────────────
-
-    /**
-     * Minimal stub that mimics the libbox API surface.
-     * TODO: Replace with real implementation:
-     *   import io.nekohasekai.libbox.Libbox
-     *   import io.nekohasekai.libbox.BoxService
-     *
-     * Real usage:
-     *   val svc = Libbox.newService(configJson, ...)
-     *   svc.start()
-     */
-    private class LibboxStub(private val context: Context) {
-        private var running = false
-
-        fun start(config: String) {
-            // Validate JSON is parseable
-            JSONObject(config)
-            // In real libbox this would call Libbox.newService + service.start()
-            // and set up the TUN fd via service.set tun file descriptor.
-            running = true
-            Log.d(TAG, "[STUB] Libbox started (no real tunnel)")
-            LogCollector.w(TAG, "[STUB] sing-box stub active — no real tunnel. This is MVP placeholder.")
-        }
-
-        fun stop() {
-            if (running) {
-                running = false
-                Log.d(TAG, "[STUB] Libbox stopped")
-            }
         }
     }
 }
