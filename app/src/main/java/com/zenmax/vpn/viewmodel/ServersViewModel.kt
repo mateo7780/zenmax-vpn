@@ -16,13 +16,13 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun deleteServer(server: Server) {
-        viewModelScope.launch { serverDao.deleteById(server.id) }
+        viewModelScope.launch { serverDao.delete(server) }
     }
 
     fun selectServer(server: Server) {
         viewModelScope.launch {
             serverDao.clearSelection()
-            serverDao.setSelected(server.id)
+            serverDao.selectById(server.id)
         }
     }
 
@@ -30,7 +30,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     fun testLatency(server: Server) {
         viewModelScope.launch {
             val fake = (50..600).random()
-            serverDao.updateLatency(server.id, fake)
+            serverDao.updateLatency(server.id, fake, System.currentTimeMillis())
         }
     }
 }

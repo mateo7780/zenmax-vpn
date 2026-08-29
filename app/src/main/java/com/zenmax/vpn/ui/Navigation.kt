@@ -3,12 +3,12 @@ package com.zenmax.vpn.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.ListAlt
-import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.ListAlt
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,8 +25,8 @@ import com.zenmax.vpn.ZenMaxApplication
 
 sealed class Screen(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
-    data object Profiles : Screen("profiles", "Profiles", Icons.Outlined.ListAlt, Icons.Filled.ListAlt)
-    data object Servers : Screen("servers", "Servers", Icons.Outlined.Dns, Icons.Filled.Dns)
+    data object Profiles : Screen("profiles", "Profiles", Icons.Outlined.List, Icons.Filled.List)
+    data object Servers : Screen("servers", "Servers", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
 val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers)

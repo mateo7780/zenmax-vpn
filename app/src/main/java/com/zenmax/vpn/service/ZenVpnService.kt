@@ -49,6 +49,24 @@ class ZenVpnService : VpnService() {
 
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "zen_vpn_channel"
+
+/** Returns an Intent that, when started, requests VPN permission if needed. */
+        fun prepareIntent(context: android.content.Context): Intent? = prepare(context)
+
+        fun connectIntent(
+            context: android.content.Context,
+            server: SingBoxManager.VpnServer
+        ): Intent = Intent(context, ZenVpnService::class.java).apply {
+            action = ACTION_CONNECT
+            putExtra(EXTRA_SERVER_NAME, server.name)
+            putExtra(EXTRA_SERVER_ADDRESS, server.address)
+            putExtra(EXTRA_SERVER_PORT, server.port)
+            putExtra(EXTRA_SERVER_PROTOCOL, server.protocol.name)
+            putExtra(EXTRA_SERVER_UUID, server.uuid)
+        }
+
+        fun disconnectIntent(context: android.content.Context): Intent =
+            Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
     }
 
     private var tunFd: ParcelFileDescriptor? = null
@@ -272,27 +290,4 @@ class ZenVpnService : VpnService() {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Public helper — call from Activity after VpnService.prepare()
-    // ------------------------------------------------------------------
-
-    companion object Helpers {
-        /** Returns an Intent that, when started, requests VPN permission if needed. */
-        fun prepareIntent(context: android.content.Context): Intent? = prepare(context)
-
-        fun connectIntent(
-            context: android.content.Context,
-            server: SingBoxManager.VpnServer
-        ): Intent = Intent(context, ZenVpnService::class.java).apply {
-            action = ACTION_CONNECT
-            putExtra(EXTRA_SERVER_NAME, server.name)
-            putExtra(EXTRA_SERVER_ADDRESS, server.address)
-            putExtra(EXTRA_SERVER_PORT, server.port)
-            putExtra(EXTRA_SERVER_PROTOCOL, server.protocol.name)
-            putExtra(EXTRA_SERVER_UUID, server.uuid)
-        }
-
-        fun disconnectIntent(context: android.content.Context): Intent =
-            Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
-    }
 }

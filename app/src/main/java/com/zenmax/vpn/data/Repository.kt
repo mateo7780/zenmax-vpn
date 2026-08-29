@@ -4,6 +4,7 @@ import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
 /**
@@ -143,7 +144,7 @@ class Repository(
     // ── Helpers ─────────────────────────────────────────────────
 
     private fun extractHost(url: String): String =
-        try { okhttp3.HttpUrl.Companion.toHttpUrlOrNull(url)?.host ?: url } catch (_: Exception) { url }
+        try { url.toHttpUrlOrNull()?.host ?: url } catch (_: Exception) { url }
 
     companion object {
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()

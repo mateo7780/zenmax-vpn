@@ -36,10 +36,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 val id = profileDao.insert(Profile(name = name.trim(), url = trimmedUrl))
                 // Try to fetch and parse
                 try {
-                    val result = SubscriptionParser.fetchAndParse(id, trimmedUrl)
-                    serverDao.deleteByProfile(id)
-                    serverDao.insertAll(result.servers)
-                    profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = result.servers.size, contentHash = result.contentHash))
+                    val parser = SubscriptionParser()
+                    val result = parser.fetchAndParse(trimmedUrl)
+                    if (result.isSuccess) {
+                        val servers = result.getOrNull().orEmpty().map { it.copy(profileId = id) }
+                        serverDao.deleteByProfile(id)
+                        if (servers.isNotEmpty()) serverDao.insertAll(servers)
+                        profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                    } else {
+                        _error.value = "Added but fetch failed: " + (result.exceptionOrNull()?.message ?: "unknown")
+                    }
                 } catch (e: Exception) {
                     // Keep profile even if fetch fails; user can retry via refresh
                     _error.value = "Added but fetch failed: " + (e.message ?: "unknown")
@@ -73,10 +79,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             _error.value = null
             try {
-                val result = SubscriptionParser.fetchAndParse(profile.id, profile.url)
-                serverDao.deleteByProfile(profile.id)
-                serverDao.insertAll(result.servers)
-                profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = result.servers.size, contentHash = result.contentHash))
+                val parser = SubscriptionParser()
+                val result = parser.fetchAndParse(profile.url)
+                if (result.isSuccess) {
+                    val servers = result.getOrNull().orEmpty().map { it.copy(profileId = profile.id) }
+                    serverDao.deleteByProfile(profile.id)
+                    if (servers.isNotEmpty()) serverDao.insertAll(servers)
+                    profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                } else {
+                    _error.value = "Refresh failed: " + (result.exceptionOrNull()?.message ?: "unknown")
+                }
             } catch (e: Exception) {
                 _error.value = "Refresh failed: " + (e.message ?: "unknown")
             } finally { _isLoading.value = false }
