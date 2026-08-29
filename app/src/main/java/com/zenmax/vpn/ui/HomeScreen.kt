@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ServersViewModel
@@ -37,6 +39,8 @@ fun HomeScreen(
             "trojan" -> SingBoxManager.Protocol.TROJAN
             "ss", "shadowsocks" -> SingBoxManager.Protocol.SHADOWSOCKS
             "wireguard", "wg" -> SingBoxManager.Protocol.WIREGUARD
+            "hy2", "hysteria2" -> SingBoxManager.Protocol.VMESS // fallback
+            "tuic" -> SingBoxManager.Protocol.VMESS // fallback
             else -> SingBoxManager.Protocol.VMESS
         }
         return SingBoxManager.VpnServer(
@@ -49,34 +53,47 @@ fun HomeScreen(
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
+        LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port})")
         val vpnServer = toVpnServer(server)
         val intent = ZenVpnService.connectIntent(ctx, vpnServer)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(ctx, intent)
-        } else {
-            ctx.startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(ctx, intent)
+            } else {
+                ctx.startService(intent)
+            }
+            isConnected = true
+            LogCollector.i("HomeScreen", "VPN service started successfully")
+        } catch (e: Exception) {
+            LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
+            Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
+            isConnected = false
         }
-        isConnected = true
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        // Permission result handled; proceed regardless — foreground service can run without it
+    ) { granted ->
+        LogCollector.i("HomeScreen", "POST_NOTIFICATIONS permission: ${if (granted) "granted" else "denied"}")
     }
 
+    // VPN permission launcher — this shows the Android system dialog
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
         if (result.resultCode == Activity.RESULT_OK) {
+            LogCollector.i("HomeScreen", "VPN permission GRANTED — starting service")
             selected?.let { startVpnService(it) }
         } else {
-            // VPN permission denied — stay disconnected
+            LogCollector.w("HomeScreen", "VPN permission DENIED by user")
+            Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
             isConnected = false
         }
     }
 
     fun disconnect() {
+        LogCollector.i("HomeScreen", "Disconnecting VPN")
         val intent = ZenVpnService.disconnectIntent(ctx)
         ctx.stopService(intent)
         isConnected = false
@@ -84,36 +101,47 @@ fun HomeScreen(
 
     fun checkAndConnect() {
         if (selected == null) {
+            LogCollector.w("HomeScreen", "No server selected — navigating to servers")
+            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
             onNavigateToServers()
             return
         }
-        // POST_NOTIFICATIONS permission check on Android 13+
+
+        LogCollector.i("HomeScreen", "checkAndConnect: selected=${selected!!.name}")
+
+        // POST_NOTIFICATIONS permission on Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                LogCollector.i("HomeScreen", "Requesting POST_NOTIFICATIONS permission")
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        val prepareIntent = try {
-            ZenVpnService.prepareVpn(ctx) ?: VpnService.prepare(ctx)
+
+        // VPN permission — VpnService.prepare() shows system dialog
+        LogCollector.i("HomeScreen", "Calling VpnService.prepare()...")
+        val prepareIntent: android.content.Intent? = try {
+            VpnService.prepare(ctx)
         } catch (e: Exception) {
-            android.util.Log.e("HomeScreen", "VpnService.prepare failed", e)
+            LogCollector.e("HomeScreen", "VpnService.prepare() threw exception: ${e.message}", e)
             null
         }
+
         if (prepareIntent != null) {
+            // Permission not yet granted — launch system VPN dialog
+            LogCollector.i("HomeScreen", "VPN permission needed — launching system dialog")
+            Toast.makeText(ctx, "VPN permission dialog opening...", Toast.LENGTH_SHORT).show()
             try {
                 vpnPermissionLauncher.launch(prepareIntent)
             } catch (e: Exception) {
-                android.util.Log.e("HomeScreen", "Failed to launch VPN permission intent", e)
+                LogCollector.e("HomeScreen", "Failed to launch VPN permission intent: ${e.message}", e)
+                Toast.makeText(ctx, "Error: ${e.message}", Toast.LENGTH_LONG).show()
             }
         } else {
-            // Already have VPN permission (prepare returned null) or prepare failed safely
-            try {
-                startVpnService(selected)
-            } catch (e: Exception) {
-                android.util.Log.e("HomeScreen", "startVpnService failed", e)
-            }
+            // prepare() returned null = permission already granted
+            LogCollector.i("HomeScreen", "VPN permission already granted — starting service directly")
+            startVpnService(selected!!)
         }
     }
 

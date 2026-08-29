@@ -2,6 +2,7 @@ package com.zenmax.vpn.service
 
 import android.content.Context
 import android.util.Log
+import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -59,6 +60,7 @@ class SingBoxManager(private val context: Context) {
      * Produces a valid sing-box 1.8+ config with TUN inbound and single outbound.
      */
     fun generateConfig(server: VpnServer, tunFd: Int? = null): String {
+        LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
         val config = JSONObject()
 
         // log
@@ -215,6 +217,7 @@ class SingBoxManager(private val context: Context) {
         try {
             state = State.Connecting
             Log.i(TAG, "Starting sing-box, config size=${configJson.length}")
+            LogCollector.i(TAG, "Starting sing-box engine (config ${configJson.length} chars)")
             if (libbox == null) libbox = LibboxStub(context)
             libbox?.start(configJson)
             val serverName = try {
@@ -222,9 +225,11 @@ class SingBoxManager(private val context: Context) {
             } catch (_: Exception) { "proxy" }
             state = State.Connected(serverName)
             Log.i(TAG, "sing-box started")
+            LogCollector.i(TAG, "sing-box engine started → $serverName")
         } catch (e: Exception) {
             state = State.Failed(e.message ?: "unknown error")
             Log.e(TAG, "Failed to start sing-box", e)
+            LogCollector.e(TAG, "sing-box start FAILED: ${e.message}", e)
             throw e
         }
     }
@@ -235,8 +240,10 @@ class SingBoxManager(private val context: Context) {
             libbox = null
             state = State.Stopped
             Log.i(TAG, "sing-box stopped")
+            LogCollector.i(TAG, "sing-box engine stopped")
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping sing-box", e)
+            LogCollector.e(TAG, "Error stopping sing-box: ${e.message}")
         }
     }
 
@@ -264,6 +271,7 @@ class SingBoxManager(private val context: Context) {
             // and set up the TUN fd via service.set tun file descriptor.
             running = true
             Log.d(TAG, "[STUB] Libbox started (no real tunnel)")
+            LogCollector.w(TAG, "[STUB] sing-box stub active — no real tunnel. This is MVP placeholder.")
         }
 
         fun stop() {
