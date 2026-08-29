@@ -1,0 +1,2 @@
+-keep class com.zenmax.vpn.** { *; }
+-dontwarn org.json.**

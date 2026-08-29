@@ -1,0 +1,128 @@
+package com.zenmax.vpn.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmax.vpn.data.Profile
+import com.zenmax.vpn.viewmodel.ProfilesViewModel
+import java.text.SimpleDateFormat
+import java.util.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfilesScreen(
+    vm: ProfilesViewModel = viewModel(),
+    onNavigateToServers: () -> Unit = {}
+) {
+    val profiles by vm.profiles.collectAsState()
+    val isLoading by vm.isLoading.collectAsState()
+    val error by vm.error.collectAsState()
+    var showAdd by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<Profile?>(null) }
+    var confirmDelete by remember { mutableStateOf<Profile?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
+                actions = {
+                    if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                })
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Filled.Add, contentDescription = "Add") }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+            if (profiles.isEmpty()) {
+                Column(modifier = Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No profiles yet", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Tap + to add your subscription URL.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = { showAdd = true }) { Text("Add Profile") }
+                }
+            } else {
+                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(profiles, key = { it.id }) { profile ->
+                        ProfileCard(
+                            profile = profile,
+                            onEdit = { editTarget = profile },
+                            onDelete = { confirmDelete = profile },
+                            onRefresh = { vm.refreshProfile(profile) },
+                            onViewServers = onNavigateToServers
+                        )
+                    }
+                }
+            }
+            error?.let {
+                Snackbar(modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp), action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text(it) }
+            }
+        }
+    }
+
+    if (showAdd) {
+        ProfileDialog(title = "Add Profile", onDismiss = { showAdd = false }, onSave = { n, u -> vm.addProfile(n, u); showAdd = false })
+    }
+    editTarget?.let { p ->
+        ProfileDialog(title = "Edit Profile", initialName = p.name, initialUrl = p.url, onDismiss = { editTarget = null }, onSave = { n, u -> vm.updateProfile(p, n, u); editTarget = null })
+    }
+    confirmDelete?.let { p ->
+        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") },
+            text = { Text("Delete \"" + p.name + "\" and its " + p.serverCount + " servers? This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { vm.deleteProfile(p); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun ProfileCard(profile: Profile, onEdit: () -> Unit, onDelete: () -> Unit, onRefresh: () -> Unit, onViewServers: () -> Unit) {
+    val dateStr = remember(profile.lastUpdated) {
+        if (profile.lastUpdated == 0L) "Never synced"
+        else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(profile.lastUpdated))
+    }
+    ElevatedCard(modifier = Modifier.fillMaxWidth(), onClick = onViewServers) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(profile.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                Badge { Text(profile.serverCount.toString() + " nodes") }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(dateStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sync") }
+                OutlinedButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Edit") }
+                OutlinedButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Icon(Icons.Filled.Delete, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Delete") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProfileDialog(title: String, initialName: String = "", initialUrl: String = "", onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+    var name by remember { mutableStateOf(initialName) }
+    var url by remember { mutableStateOf(initialUrl) }
+    val valid = name.isNotBlank() && url.trim().startsWith("http")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, placeholder = { Text("My Subscription") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Subscription URL") }, placeholder = { Text("https://example.com/sub/xxx") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+    }, confirmButton = { TextButton(onClick = { onSave(name, url) }, enabled = valid) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}

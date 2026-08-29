@@ -1,0 +1,164 @@
+package com.zenmax.vpn.data
+
+import com.zenmax.vpn.parser.SubscriptionParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+
+/**
+ * Single source of truth for profiles & servers.
+ * Coordinates [SubscriptionParser] (network + parse) with Room DAOs (persistence).
+ */
+class Repository(
+    private val db: AppDatabase,
+    private val okHttp: OkHttpClient = defaultClient(),
+    private val parser: SubscriptionParser = SubscriptionParser(okHttp)
+) {
+    private val profileDao get() = db.profileDao()
+    private val serverDao get() = db.serverDao()
+
+    // ── Observables ─────────────────────────────────────────────
+
+    fun observeProfiles(): Flow<List<Profile>> = profileDao.observeAll()
+    fun observeServers(): Flow<List<Server>> = serverDao.observeAll()
+    fun observeServersByProfile(profileId: Long): Flow<List<Server>> = serverDao.observeByProfile(profileId)
+    fun observeSelected(): Flow<Server?> = serverDao.observeSelected()
+
+    // ── Profile CRUD ────────────────────────────────────────────
+
+    suspend fun getProfile(id: Long): Profile? = withContext(Dispatchers.IO) { profileDao.getById(id) }
+    suspend fun getAllProfiles(): List<Profile> = withContext(Dispatchers.IO) { profileDao.getAll() }
+
+    suspend fun addProfile(name: String, url: String): Long = withContext(Dispatchers.IO) {
+        profileDao.insert(Profile(name = name, url = url))
+    }
+
+    suspend fun updateProfile(profile: Profile) = withContext(Dispatchers.IO) { profileDao.update(profile) }
+
+    suspend fun deleteProfile(profileId: Long) = withContext(Dispatchers.IO) {
+        // Room CASCADE handles servers, but also delete explicitly for clarity.
+        db.withTransaction {
+            serverDao.deleteByProfile(profileId)
+            profileDao.deleteById(profileId)
+        }
+    }
+
+    // ── Server CRUD ─────────────────────────────────────────────
+
+    suspend fun getServer(id: Long): Server? = withContext(Dispatchers.IO) { serverDao.getById(id) }
+    suspend fun getAllServers(): List<Server> = withContext(Dispatchers.IO) { serverDao.getAll() }
+    suspend fun getServersByProfile(profileId: Long): List<Server> = withContext(Dispatchers.IO) { serverDao.getByProfile(profileId) }
+
+    suspend fun addServer(server: Server): Long = withContext(Dispatchers.IO) { serverDao.insert(server) }
+
+    suspend fun deleteServer(serverId: Long) = withContext(Dispatchers.IO) {
+        serverDao.getById(serverId)?.let { serverDao.delete(it) }
+    }
+
+    suspend fun selectServer(serverId: Long) = withContext(Dispatchers.IO) { serverDao.selectById(serverId) }
+    suspend fun getSelectedServer(): Server? = withContext(Dispatchers.IO) { serverDao.getSelected() }
+    suspend fun getFastestServer(): Server? = withContext(Dispatchers.IO) { serverDao.getFastestReachable() ?: serverDao.getFastest() }
+
+    // ── Subscription sync ───────────────────────────────────────
+
+    /**
+     * Fetch + parse subscription [url] (or existing profile's URL) and replace servers for that profile.
+     * Returns the list of imported servers on success.
+     * If [profileId] is null, creates a new profile.
+     */
+    suspend fun syncSubscription(
+        url: String,
+        profileId: Long? = null,
+        profileName: String? = null
+    ): Result<List<Server>> = withContext(Dispatchers.IO) {
+        val result = parser.fetchAndParse(url)
+        if (result.isFailure) return@withContext Result.failure(result.exceptionOrNull()!!)
+
+        val servers = result.getOrNull() ?: emptyList()
+
+        // Resolve or create profile
+        val pid: Long = when {
+            profileId != null -> profileId
+            else -> {
+                val existing = profileDao.getByUrl(url)
+                if (existing != null) existing.id else profileDao.insert(
+                    Profile(name = profileName ?: extractHost(url), url = url)
+                )
+            }
+        }
+
+        db.withTransaction {
+            // Replace servers for this profile
+            serverDao.deleteByProfile(pid)
+            if (servers.isNotEmpty()) {
+                val toInsert = servers.map { it.copy(profileId = pid) }
+                serverDao.insertAll(toInsert)
+            }
+            val hash = servers.hashCode().toString()
+            profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
+        }
+
+        // Return freshly persisted list
+        Result.success(serverDao.getByProfile(pid))
+    }
+
+    /**
+     * Import raw share links / subscription text without network fetch.
+     * Useful for clipboard import.
+     */
+    suspend fun importRawContent(
+        content: String,
+        profileId: Long = 0
+    ): List<Server> = withContext(Dispatchers.IO) {
+        val parsed = parser.parseContent(content)
+        if (parsed.isEmpty()) return@withContext emptyList()
+        val toInsert = parsed.map { it.copy(profileId = profileId) }
+        serverDao.insertAll(toInsert)
+        serverDao.getByProfile(profileId).ifEmpty { toInsert }
+    }
+
+    // ── Latency ─────────────────────────────────────────────────
+
+    /**
+     * Test latency for all servers (via generate_204) and persist results.
+     * Returns map of serverId → latencyMs.
+     */
+    suspend fun testAllLatencies(timeoutMs: Long = 5000): Map<Long, Int> = withContext(Dispatchers.IO) {
+        val servers = serverDao.getAll()
+        val results = parser.testLatencies(servers, timeoutMs)
+        results.forEach { (id, latency) ->
+            serverDao.updateLatency(id, latency, System.currentTimeMillis())
+        }
+        results
+    }
+
+    suspend fun testLatency(serverId: Long, timeoutMs: Long = 5000): Int? = withContext(Dispatchers.IO) {
+        val server = serverDao.getById(serverId) ?: return@withContext null
+        val latency = parser.testLatency(server.host, server.port, timeoutMs)
+        serverDao.updateLatency(serverId, latency, System.currentTimeMillis())
+        latency
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────
+
+    private fun extractHost(url: String): String =
+        try { okhttp3.HttpUrl.Companion.toHttpUrlOrNull(url)?.host ?: url } catch (_: Exception) { url }
+
+    companion object {
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
+    }
+}
+
+// Extension to allow Room withTransaction without extra dependency
+private suspend fun AppDatabase.withTransaction(block: suspend () -> Unit) {
+    // Use Room's transaction via runInTransaction; wrap suspend by blocking.
+    val db = openHelper.writableDatabase
+    db.beginTransaction()
+    try {
+        block()
+        db.setTransactionSuccessful()
+    } finally {
+        db.endTransaction()
+    }
+}

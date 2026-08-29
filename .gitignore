@@ -1,0 +1,12 @@
+# Gradle
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+# APK
+*.apk
+*.aab
+# OS
+.DS_Store

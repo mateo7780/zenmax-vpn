@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZenMax VPN</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_profiles">Profiles</string>
+    <string name="nav_servers">Servers</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="profiles_title">Subscription Profiles</string>
+    <string name="profiles_empty">No profiles yet. Tap + to add your subscription URL.</string>
+    <string name="add_profile">Add Profile</string>
+    <string name="edit_profile">Edit Profile</string>
+    <string name="delete">Delete</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="profile_name_hint">Profile name</string>
+    <string name="profile_url_hint">https://example.com/sub/xxxx</string>
+    <string name="servers_title">Servers</string>
+    <string name="no_servers">No servers imported. Add a subscription profile first.</string>
+</resources>
