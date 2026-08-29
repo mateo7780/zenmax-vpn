@@ -240,8 +240,6 @@ class SingBoxManager(private val context: Context) {
         }
     }
 
-    fun getState(): State = state
-
     // ──────────────────────────────────────────────────────────────
     // Stub for libbox — replace with real `libbox.BoxService` later
     // ──────────────────────────────────────────────────────────────
