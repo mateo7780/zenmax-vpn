@@ -105,7 +105,7 @@ class SingBoxManager(private val context: Context) {
                 put("mtu", 9000)
                 put("auto_route", true)
                 put("strict_route", false)
-                put("stack", "mixed")
+                put("stack", "system")
             })
         })
 
