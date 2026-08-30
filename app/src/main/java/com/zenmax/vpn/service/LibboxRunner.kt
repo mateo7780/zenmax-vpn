@@ -61,11 +61,21 @@ class LibboxRunner(
         LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} bytes)")
         try {
             ensureInitialized()
+            // Validate config before native start — prevents SIGSEGV on bad uuid/json
+            try {
+                Libbox.checkConfig(configJson)
+                LogCollector.d(TAG, "checkConfig OK")
+            } catch (e: Exception) {
+                LogCollector.e(TAG, "checkConfig FAILED: ${e.message}", e)
+                LogCollector.e(TAG, "Bad config: ${configJson.take(2000)}")
+                throw e
+            }
             if (commandServer == null) {
                 commandServer = CommandServer(this, this)
                 commandServer!!.start()
                 LogCollector.i(TAG, "CommandServer started")
             }
+            LogCollector.i(TAG, "Calling startOrReloadService...")
             commandServer!!.startOrReloadService(configJson, null)
             running.set(true)
             LogCollector.i(TAG, "libbox sing-box STARTED ✓")
