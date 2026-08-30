@@ -36,11 +36,7 @@ class ZenVpnService : VpnService() {
         const val ACTION_CONNECT = "com.zenmax.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.zenmax.vpn.DISCONNECT"
 
-        const val EXTRA_SERVER_NAME = "extra_server_name"
-        const val EXTRA_SERVER_ADDRESS = "extra_server_address"
-        const val EXTRA_SERVER_PORT = "extra_server_port"
-        const val EXTRA_SERVER_PROTOCOL = "extra_server_protocol"
-        const val EXTRA_SERVER_UUID = "extra_server_uuid"
+        const val EXTRA_SERVER_JSON = "extra_server_json"
 
         const val BROADCAST_STATUS = "com.zenmax.vpn.STATUS"
         const val EXTRA_STATUS = "extra_status"
@@ -63,11 +59,8 @@ class ZenVpnService : VpnService() {
             server: SingBoxManager.VpnServer
         ): Intent = Intent(context, ZenVpnService::class.java).apply {
             action = ACTION_CONNECT
-            putExtra(EXTRA_SERVER_NAME, server.name)
-            putExtra(EXTRA_SERVER_ADDRESS, server.address)
-            putExtra(EXTRA_SERVER_PORT, server.port)
-            putExtra(EXTRA_SERVER_PROTOCOL, server.protocol.name)
-            putExtra(EXTRA_SERVER_UUID, server.uuid)
+            // Full server descriptor as JSON — no field (TLS/SNI/transport/reality…) is lost en route
+            putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
         }
 
         fun disconnectIntent(context: android.content.Context): Intent =
@@ -187,17 +180,14 @@ class ZenVpnService : VpnService() {
     // ------------------------------------------------------------------
 
     private fun intentToServer(intent: Intent): SingBoxManager.VpnServer? {
-        val address = intent.getStringExtra(EXTRA_SERVER_ADDRESS) ?: return null
-        val port = intent.getIntExtra(EXTRA_SERVER_PORT, 443)
-        val name = intent.getStringExtra(EXTRA_SERVER_NAME) ?: "$address:$port"
-        val protocolStr = intent.getStringExtra(EXTRA_SERVER_PROTOCOL) ?: "VMESS"
-        val uuid = intent.getStringExtra(EXTRA_SERVER_UUID) ?: ""
-        val protocol = try { SingBoxManager.Protocol.valueOf(protocolStr.uppercase()) }
-        catch (_: IllegalArgumentException) { SingBoxManager.Protocol.VMESS }
-        return SingBoxManager.VpnServer(
-            name = name, address = address, port = port,
-            protocol = protocol, uuid = uuid
-        )
+        val json = intent.getStringExtra(EXTRA_SERVER_JSON) ?: return null
+        return try {
+            val s = SingBoxManager.VpnServer.fromJson(org.json.JSONObject(json))
+            if (s.address.isEmpty()) null else s
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "Failed to parse server JSON: ${e.message}")
+            null
+        }
     }
 
     private fun broadcastStatus(status: String, message: String) {
