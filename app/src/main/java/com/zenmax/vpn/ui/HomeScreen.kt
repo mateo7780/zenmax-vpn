@@ -34,21 +34,49 @@ fun HomeScreen(
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
 
     fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
-        val proto = when (s.protocol.lowercase()) {
+        val proto = when (s.normalizedProtocol.lowercase()) {
             "vless" -> SingBoxManager.Protocol.VLESS
+            "vmess" -> SingBoxManager.Protocol.VMESS
             "trojan" -> SingBoxManager.Protocol.TROJAN
             "ss", "shadowsocks" -> SingBoxManager.Protocol.SHADOWSOCKS
+            "hysteria2" -> SingBoxManager.Protocol.HYSTERIA2
+            "tuic" -> SingBoxManager.Protocol.TUIC
             "wireguard", "wg" -> SingBoxManager.Protocol.WIREGUARD
-            "hy2", "hysteria2" -> SingBoxManager.Protocol.VMESS // fallback
-            "tuic" -> SingBoxManager.Protocol.VMESS // fallback
             else -> SingBoxManager.Protocol.VMESS
         }
+        val security = s.security?.lowercase().orEmpty()
+        val isTls = security == "tls" || security == "reality" ||
+            s.publicKey?.isNotEmpty() == true ||   // reality implies TLS
+            proto == SingBoxManager.Protocol.TROJAN ||
+            proto == SingBoxManager.Protocol.HYSTERIA2 ||
+            proto == SingBoxManager.Protocol.TUIC
         return SingBoxManager.VpnServer(
             name = s.name,
             address = s.host,
             port = s.port,
             protocol = proto,
-            uuid = s.uuid ?: s.password ?: ""
+            uuid = s.uuid ?: "",
+            password = s.password ?: "",
+            method = s.method ?: "",
+            network = s.network ?: "tcp",
+            headerType = s.headerType ?: "",
+            hostHeader = s.hostHeader ?: "",
+            path = s.path ?: "",
+            tls = isTls,
+            sni = s.sni ?: s.hostHeader ?: "",
+            insecure = s.insecure || s.allowInsecure,
+            alpn = s.alpnOverride ?: s.alpn ?: "",
+            fingerprint = s.fingerprint ?: "",
+            publicKey = s.publicKey ?: "",
+            shortId = s.shortId ?: "",
+            flow = s.flow ?: "",
+            alterId = s.alterId,
+            security = s.method?.takeIf { proto == SingBoxManager.Protocol.VMESS && it.isNotEmpty() } ?: "auto",
+            obfs = s.obfs ?: "",
+            obfsPassword = s.obfsPassword ?: "",
+            congestionControl = s.congestionControl ?: "",
+            udpRelayMode = s.udpRelayMode ?: "",
+            rawUri = s.rawUri
         )
     }
 
