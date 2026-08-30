@@ -13,3 +13,4 @@ local.properties
 
 # sing-box binary (downloaded by CI)
 app/src/main/jniLibs/arm64-v8a/libsingbox.so
+app/libs/*.aar

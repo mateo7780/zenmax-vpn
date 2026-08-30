@@ -17,6 +17,7 @@ import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefixIterator
+import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringBox
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
@@ -112,7 +113,7 @@ class LibboxRunner(
         val basePath = context.filesDir.absolutePath
         val tempPath = context.cacheDir.absolutePath
         try {
-            val options = Libbox.SetupOptions().apply {
+            val options = SetupOptions().apply {
                 setBasePath(basePath)
                 setWorkingPath(basePath)
                 setTempPath(tempPath)
@@ -143,25 +144,25 @@ class LibboxRunner(
 
         val builder = vpnService.Builder()
             .setSession("ZenMax VPN")
-            .setMtu(if (options.mTU > 0) options.mTU else 9000)
+            .setMtu(if (options.getMTU() > 0) options.getMTU() else 9000)
 
         // Addresses
-        prefixIter(options.inet4Address).forEach { prefix ->
+        prefixIter(options.getInet4Address()).forEach { prefix ->
             builder.addAddress(prefix.address(), prefix.prefix())
             LogCollector.d(TAG, "  addAddress v4: ${prefix.address()}/${prefix.prefix()}")
         }
-        prefixIter(options.inet6Address).forEach { prefix ->
+        prefixIter(options.getInet6Address()).forEach { prefix ->
             builder.addAddress(prefix.address(), prefix.prefix())
         }
 
-        if (options.autoRoute) {
+        if (options.getAutoRoute()) {
             var hasDefaultV4 = false
             var hasDefaultV6 = false
-            prefixIter(options.inet4RouteAddress).forEach { prefix ->
+            prefixIter(options.getInet4RouteAddress()).forEach { prefix ->
                 if (prefix.prefix() == 0) hasDefaultV4 = true
                 builder.addRoute(prefix.address(), prefix.prefix())
             }
-            prefixIter(options.inet6RouteAddress).forEach { prefix ->
+            prefixIter(options.getInet6RouteAddress()).forEach { prefix ->
                 if (prefix.prefix() == 0) hasDefaultV6 = true
                 builder.addRoute(prefix.address(), prefix.prefix())
             }
@@ -170,29 +171,29 @@ class LibboxRunner(
 
             // DNS
             try {
-                val dns = options.dNSServerAddress
-                builder.addDnsServer(dns.value)
+                val dns = options.getDNSServerAddress()
+                builder.addDnsServer(dns.getValue())
             } catch (e: Exception) {
                 LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
             }
 
             // Exclude routes
-            prefixIter(options.inet4RouteExcludeAddress).forEach { prefix ->
+            prefixIter(options.getInet4RouteExcludeAddress()).forEach { prefix ->
                 builder.excludeRoute(prefix.address(), prefix.prefix())
             }
-            prefixIter(options.inet6RouteExcludeAddress).forEach { prefix ->
+            prefixIter(options.getInet6RouteExcludeAddress()).forEach { prefix ->
                 builder.excludeRoute(prefix.address(), prefix.prefix())
             }
         }
 
         // Per-app include
-        stringIter(options.includePackage).forEach { pkg ->
+        stringIter(options.getIncludePackage()).forEach { pkg ->
             try { builder.addAllowedApplication(pkg) } catch (e: Exception) {
                 LogCollector.w(TAG, "include pkg failed: $pkg")
             }
         }
         // Per-app exclude
-        stringIter(options.excludePackage).forEach { pkg ->
+        stringIter(options.getExcludePackage()).forEach { pkg ->
             try { builder.addDisallowedApplication(pkg) } catch (e: Exception) {
                 LogCollector.w(TAG, "exclude pkg failed: $pkg")
             }
@@ -251,28 +252,26 @@ class LibboxRunner(
                 val ni = systemInterfaces.find { it.name == ifName } ?: continue
 
                 val boxIf = LibboxNetworkInterface()
-                boxIf.name = ifName
-                boxIf.index = ni.index
-                try { boxIf.mTU = ni.mtu } catch (_: Exception) {}
-                boxIf.type = when {
-                    netCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                    netCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                    netCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
-                    else -> Libbox.InterfaceTypeOther
-                }
-                boxIf.addresses = StringArrayIterator(
+                boxIf.setName(ifName)
+                boxIf.setIndex(ni.index)
+                try { boxIf.setMTU(ni.mtu) } catch (_: Exception) {}
+                boxIf.setType(
+                    when {
+                        netCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                        netCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                        netCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                        else -> Libbox.InterfaceTypeOther
+                    }
+                )
+                boxIf.setAddresses(StringArrayIterator(
                     ni.interfaceAddresses.mapNotNull { ia ->
                         ia.address?.hostAddress?.let { "${it}/${ia.networkPrefixLength}" }
                     }.iterator()
-                )
-                boxIf.dNSServer = StringArrayIterator(
+                ))
+                boxIf.setDNSServer(StringArrayIterator(
                     linkProps.dnsServers.mapNotNull { it.hostAddress }.iterator()
-                )
-                boxIf.gateway = StringArrayIterator(
-                    linkProps.routes.filter { it.destination.prefixLength == 0 }
-                        .mapNotNull { it.gateway?.hostAddress }.iterator()
-                )
-                boxIf.metered = !netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                ))
+                boxIf.setMetered(!netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
                 interfaces.add(boxIf)
             }
         } catch (e: Exception) {
@@ -295,8 +294,6 @@ class LibboxRunner(
         LogCollector.d(TAG, "sendNotification: ${notification?.title ?: "null"}")
     }
 
-    override fun startNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener?) {}
-    override fun closeNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener?) {}
     override fun registerMyInterface(name: String?) {}
 
     // ---------------------------------------------------------------
