@@ -3,6 +3,20 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-08-30
+
+### Fixed
+
+- **Config engine rebuilt for sing-box 1.13 (libbox):**
+  - DNS: legacy `address` servers → new typed servers (`https`/`local`) — legacy format is FATAL in 1.13+
+  - Route: added `default_domain_resolver` (deprecated `outbound:any` DNS rule removed)
+  - Outbounds: `network: ws/grpc` no longer valid → ws/grpc/h2/httpupgrade moved into `transport` object
+  - New protocol outbounds: **hysteria2** (incl. obfs salamander) and **tuic** (bbr/native) — no more silent VMESS fallback
+- **Server descriptor no longer truncated between UI and service:**
+  - Full server (TLS, SNI, reality, alpn, transport, obfs, flow…) travels as JSON in the service Intent
+  - `HomeScreen.toVpnServer` maps every Room `Server` field into the outbound
+- Reality (publicKey/shortId), uTLS fingerprint, flow (xtls-rprx-vision) now actually applied
+
 ## [0.1.0] - 2026-08-29
 
 ### Added — MVP
