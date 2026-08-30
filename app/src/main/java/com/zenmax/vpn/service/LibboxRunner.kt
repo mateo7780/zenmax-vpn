@@ -2,12 +2,12 @@ package com.zenmax.vpn.service
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.IpPrefix
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
-import android.util.Log
-import com.zenmax.vpn.BuildConfig
 import com.zenmax.vpn.log.LogCollector
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -18,22 +18,17 @@ import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefixIterator
 import io.nekohasekai.libbox.SetupOptions
-import io.nekohasekai.libbox.StringBox
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import java.net.InetAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * LibboxRunner — wraps the sing-box libbox (gomobile) API.
- *
- * Replaces subprocess execution with in-process libbox integration.
- * Implements [PlatformInterface] so libbox creates the TUN interface via
- * Android VpnService.Builder.establish() and protects outbound sockets.
- *
- * Reference: SagerNet/sing-box-for-android PlatformInterfaceWrapper.kt
+ * Implements PlatformInterface so libbox creates TUN via VpnService.Builder.
  */
 class LibboxRunner(
     private val context: Context,
@@ -56,29 +51,21 @@ class LibboxRunner(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
 
-    // ---------------------------------------------------------------
-    // Public API
-    // ---------------------------------------------------------------
-
     fun start(configJson: String) {
         if (running.get()) {
             LogCollector.w(TAG, "Already running")
             return
         }
-
         val configFile = java.io.File(context.filesDir, CONFIG_FILE)
         configFile.writeText(configJson)
         LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} bytes)")
-
         try {
             ensureInitialized()
-
             if (commandServer == null) {
                 commandServer = CommandServer(this, this)
                 commandServer!!.start()
                 LogCollector.i(TAG, "CommandServer started")
             }
-
             commandServer!!.startOrReloadService(configJson, null)
             running.set(true)
             LogCollector.i(TAG, "libbox sing-box STARTED ✓")
@@ -93,9 +80,7 @@ class LibboxRunner(
     fun stop() {
         if (!running.getAndSet(false)) return
         LogCollector.i(TAG, "Stopping...")
-        try {
-            commandServer?.closeService()
-        } catch (e: Exception) {
+        try { commandServer?.closeService() } catch (e: Exception) {
             LogCollector.e(TAG, "Error closing service: ${e.message}")
         }
         cleanup()
@@ -103,10 +88,6 @@ class LibboxRunner(
     }
 
     fun isRunning(): Boolean = running.get()
-
-    // ---------------------------------------------------------------
-    // Libbox initialization
-    // ---------------------------------------------------------------
 
     private fun ensureInitialized() {
         if (libboxInitialized) return
@@ -135,41 +116,36 @@ class LibboxRunner(
         LogCollector.i(TAG, "Cleanup complete")
     }
 
-    // ---------------------------------------------------------------
     // PlatformInterface
-    // ---------------------------------------------------------------
 
     override fun openTun(options: TunOptions): Int {
         LogCollector.i(TAG, "openTun() — creating VPN TUN interface")
-
         val builder = vpnService.Builder()
             .setSession("ZenMax VPN")
             .setMtu(if (options.getMTU() > 0) options.getMTU() else 9000)
 
-        // Addresses
-        prefixIter(options.getInet4Address()).forEach { prefix ->
+        forEachPrefix(options.getInet4Address()) { prefix ->
             builder.addAddress(prefix.address(), prefix.prefix())
             LogCollector.d(TAG, "  addAddress v4: ${prefix.address()}/${prefix.prefix()}")
         }
-        prefixIter(options.getInet6Address()).forEach { prefix ->
+        forEachPrefix(options.getInet6Address()) { prefix ->
             builder.addAddress(prefix.address(), prefix.prefix())
         }
 
         if (options.getAutoRoute()) {
             var hasDefaultV4 = false
             var hasDefaultV6 = false
-            prefixIter(options.getInet4RouteAddress()).forEach { prefix ->
+            forEachPrefix(options.getInet4RouteAddress()) { prefix ->
                 if (prefix.prefix() == 0) hasDefaultV4 = true
                 builder.addRoute(prefix.address(), prefix.prefix())
             }
-            prefixIter(options.getInet6RouteAddress()).forEach { prefix ->
+            forEachPrefix(options.getInet6RouteAddress()) { prefix ->
                 if (prefix.prefix() == 0) hasDefaultV6 = true
                 builder.addRoute(prefix.address(), prefix.prefix())
             }
             if (!hasDefaultV4) builder.addRoute("0.0.0.0", 0)
             if (!hasDefaultV6) builder.addRoute("::", 0)
 
-            // DNS
             try {
                 val dns = options.getDNSServerAddress()
                 builder.addDnsServer(dns.getValue())
@@ -177,33 +153,37 @@ class LibboxRunner(
                 LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
             }
 
-            // Exclude routes
-            prefixIter(options.getInet4RouteExcludeAddress()).forEach { prefix ->
-                builder.excludeRoute(prefix.address(), prefix.prefix())
+            forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
+                try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                    LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
+                }
             }
-            prefixIter(options.getInet6RouteExcludeAddress()).forEach { prefix ->
-                builder.excludeRoute(prefix.address(), prefix.prefix())
+            forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
+                try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                    LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
+                }
             }
         }
 
-        // Per-app include
-        stringIter(options.getIncludePackage()).forEach { pkg ->
+        forEachString(options.getIncludePackage()) { pkg ->
             try { builder.addAllowedApplication(pkg) } catch (e: Exception) {
                 LogCollector.w(TAG, "include pkg failed: $pkg")
             }
         }
-        // Per-app exclude
-        stringIter(options.getExcludePackage()).forEach { pkg ->
+        forEachString(options.getExcludePackage()) { pkg ->
             try { builder.addDisallowedApplication(pkg) } catch (e: Exception) {
                 LogCollector.w(TAG, "exclude pkg failed: $pkg")
             }
         }
-        // Always exclude self to avoid routing loop
         try { builder.addDisallowedApplication(context.packageName) } catch (_: Exception) {}
 
         val pfd = builder.establish() ?: error("VPN permission not granted or TUN setup failed")
         LogCollector.i(TAG, "TUN established: fd=${pfd.fd}")
         return pfd.fd
+    }
+
+    private fun toIpPrefix(address: String, prefixLen: Int): IpPrefix {
+        return IpPrefix(InetAddress.getByName(address), prefixLen)
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -294,11 +274,7 @@ class LibboxRunner(
         LogCollector.d(TAG, "sendNotification: ${notification?.title ?: "null"}")
     }
 
-    override fun registerMyInterface(name: String?) {}
-
-    // ---------------------------------------------------------------
     // CommandServerHandler
-    // ---------------------------------------------------------------
 
     override fun serviceStop() {
         LogCollector.i(TAG, "serviceStop() called by libbox")
@@ -315,15 +291,17 @@ class LibboxRunner(
         LogCollector.d(TAG, "[libbox] $message")
     }
 
-    // ---------------------------------------------------------------
     // Helpers
-    // ---------------------------------------------------------------
 
-    private fun prefixIter(i: RoutePrefixIterator?): Iterator<io.nekohasekai.libbox.RoutePrefix> =
-        i ?: emptyList<io.nekohasekai.libbox.RoutePrefix>().iterator()
+    private inline fun forEachPrefix(iter: RoutePrefixIterator?, action: (io.nekohasekai.libbox.RoutePrefix) -> Unit) {
+        if (iter == null) return
+        while (iter.hasNext()) action(iter.next())
+    }
 
-    private fun stringIter(i: StringIterator?): Iterator<String> =
-        i ?: emptyList<String>().iterator()
+    private inline fun forEachString(iter: StringIterator?, action: (String) -> Unit) {
+        if (iter == null) return
+        while (iter.hasNext()) action(iter.next())
+    }
 
     private fun registerNetworkMonitor() {
         if (networkCallback != null) return
@@ -335,8 +313,9 @@ class LibboxRunner(
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
                     else -> "other"
                 }
+                val notMetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 interfaceListeners.forEach { l ->
-                    try { l.updateDefaultInterface(name, 0, caps.isNotMetered, false) } catch (e: Exception) {}
+                    try { l.updateDefaultInterface(name, 0, notMetered, false) } catch (_: Exception) {}
                 }
             }
         }
