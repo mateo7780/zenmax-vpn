@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.zenmax.vpn.log.LogCollector
@@ -75,14 +74,9 @@ class ZenVpnService : VpnService() {
             Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
     }
 
-    private var tunFd: ParcelFileDescriptor? = null
     private var singBoxManager: SingBoxManager? = null
     private var vpnJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
-    // ------------------------------------------------------------------
-    // Lifecycle
-    // ------------------------------------------------------------------
 
     override fun onCreate() {
         super.onCreate()
@@ -108,7 +102,7 @@ class ZenVpnService : VpnService() {
             }
             else -> {
                 LogCollector.w(TAG, "Unknown action=$action — stopping service")
-                if (tunFd == null) stopSelf()
+                stopSelf()
             }
         }
         return START_NOT_STICKY
@@ -145,19 +139,7 @@ class ZenVpnService : VpnService() {
 
         vpnJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                // 1. Establish TUN
-                LogCollector.i(TAG, "Establishing TUN interface...")
-                val fd = establishTun()
-                if (fd == null) {
-                    LogCollector.e(TAG, "TUN establishment FAILED — VPN permission may be denied")
-                    broadcastStatus("failed", "VPN permission denied or TUN setup failed")
-                    stopForegroundCompat()
-                    return@launch
-                }
-                tunFd = fd
-                LogCollector.i(TAG, "TUN established: fd=${fd.fd}")
-
-                // 2. Build config and start sing-box
+                // sing-box TUN is created via libbox PlatformInterface.openTun()
                 val targetServer = server ?: SingBoxManager.VpnServer(
                     name = "Demo",
                     address = "127.0.0.1",
@@ -165,12 +147,11 @@ class ZenVpnService : VpnService() {
                     protocol = SingBoxManager.Protocol.VMESS
                 )
 
-                val fdInt = fd.fd
                 LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name}...")
-                val config = singBoxManager!!.generateConfig(targetServer, tunFd = fdInt)
+                val config = singBoxManager!!.generateConfig(targetServer)
 
-                LogCollector.i(TAG, "Starting sing-box (stub)...")
-                singBoxManager!!.start(config)
+                LogCollector.i(TAG, "Starting sing-box (libbox)...")
+                singBoxManager!!.start(config, this@ZenVpnService)
 
                 launch(Dispatchers.Main) {
                     updateNotification("Connected — ${targetServer.name}")
@@ -194,33 +175,10 @@ class ZenVpnService : VpnService() {
 
         serviceScope.launch(Dispatchers.IO) {
             try { singBoxManager?.stop(); LogCollector.i(TAG, "sing-box stopped") } catch (e: Exception) { Log.e(TAG, "stop sing-box", e) }
-            try { tunFd?.close(); LogCollector.i(TAG, "TUN fd closed") } catch (e: Exception) { Log.e(TAG, "close TUN", e) }
-            tunFd = null
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()
             stopSelf()
             LogCollector.i(TAG, "VPN fully stopped")
-        }
-    }
-
-    private fun establishTun(): ParcelFileDescriptor? {
-        return try {
-            Builder()
-                .setSession("ZenMax VPN")
-                .setMtu(9000)
-                .addAddress("172.19.0.1", 30)
-                .addAddress("fd00::1", 126)
-                .addRoute("0.0.0.0", 0)
-                .addRoute("::", 0)
-                .addDnsServer("8.8.8.8")
-                .addDnsServer("1.1.1.1")
-                .setBlocking(false)
-                .establish()
-                ?.also { Log.i(TAG, "TUN established fd=${it.fd}") }
-        } catch (e: Exception) {
-            Log.e(TAG, "Builder.establish() failed", e)
-            LogCollector.e(TAG, "TUN establish failed: ${e.message}", e)
-            null
         }
     }
 

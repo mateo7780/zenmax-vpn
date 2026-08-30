@@ -1,6 +1,7 @@
 package com.zenmax.vpn.service
 
 import android.content.Context
+import android.net.VpnService
 import android.util.Log
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
@@ -11,12 +12,12 @@ import org.json.JSONObject
 /**
  * SingBoxManager - wraps sing-box configuration and lifecycle.
  *
- * Uses [SingBoxRunner] to execute the real sing-box binary as a subprocess.
- * The TUN fd is passed via the config JSON's `"fd"` field.
+ * Uses [LibboxRunner] (libbox API) to run sing-box in-process with
+ * proper TUN fd passing through Android VpnService.
  *
  * Responsibilities:
  *  - Generate sing-box JSON config from [VpnServer]
- *  - Start / stop the sing-box subprocess
+ *  - Start / stop the libbox subprocess service
  *  - Expose connection state for UI
  */
 class SingBoxManager(private val context: Context) {
@@ -28,7 +29,7 @@ class SingBoxManager(private val context: Context) {
     sealed class State {
         data object Idle : State()
         data object Connecting : State()
-        data class Connected(val serverName: String) : State()
+        data object Connected : State()
         data class Failed(val reason: String) : State()
         data object Stopped : State()
     }
@@ -36,9 +37,8 @@ class SingBoxManager(private val context: Context) {
     var state: State = State.Idle
         private set
 
-    private var runner: SingBoxRunner? = null
+    private var runner: LibboxRunner? = null
 
-    /** Minimal server model — compatible with data layer when available. */
     data class VpnServer(
         val name: String,
         val address: String,
@@ -57,9 +57,9 @@ class SingBoxManager(private val context: Context) {
 
     /**
      * Build sing-box config JSON for the given server.
-     * Produces a valid sing-box 1.8+ config with TUN inbound and single outbound.
+     * Produces a valid sing-box 1.11+ config with TUN inbound and single outbound.
      */
-    fun generateConfig(server: VpnServer, tunFd: Int? = null): String {
+    fun generateConfig(server: VpnServer): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
         val config = JSONObject()
 
@@ -69,12 +69,13 @@ class SingBoxManager(private val context: Context) {
             put("timestamp", true)
         })
 
-        // DNS
+        // DNS (new format for sing-box 1.12+)
         config.put("dns", JSONObject().apply {
             put("servers", JSONArray().apply {
                 put(JSONObject().apply {
-                    put("tag", "google")
-                    put("address", "tls://8.8.8.8")
+                    put("tag", "remote")
+                    put("address", "https://1.1.1.1/dns-query")
+                    put("detour", "proxy")
                 })
                 put(JSONObject().apply {
                     put("tag", "local")
@@ -88,7 +89,8 @@ class SingBoxManager(private val context: Context) {
                     put("server", "local")
                 })
             })
-            put("strategy", "ipv4_only")
+            put("final", "remote")
+            put("strategy", "prefer_ipv4")
         })
 
         // inbounds - TUN
@@ -105,7 +107,6 @@ class SingBoxManager(private val context: Context) {
                 put("auto_route", true)
                 put("strict_route", false)
                 put("stack", "mixed")
-                tunFd?.let { put("fd", it) }
             })
         })
 
@@ -204,29 +205,27 @@ class SingBoxManager(private val context: Context) {
     }
 
     /** Generate config for the first server in a list (convenience). */
-    fun generateConfigForServers(servers: List<VpnServer>, tunFd: Int? = null): String {
+    fun generateConfigForServers(servers: List<VpnServer>): String {
         require(servers.isNotEmpty()) { "Server list is empty" }
-        return generateConfig(servers.first(), tunFd)
+        return generateConfig(servers.first())
     }
 
     /**
-     * Start sing-box with the given config JSON.
-     * Uses [SingBoxRunner] to execute the real binary.
+     * Start sing-box via libbox.
+     *
+     * @param configJson Valid sing-box JSON config (TUN inbound, no fd field)
+     * @param vpnService The VpnService instance (for TUN fd creation + socket protect)
      */
-    suspend fun start(configJson: String) = withContext(Dispatchers.IO) {
+    suspend fun start(configJson: String, vpnService: VpnService) = withContext(Dispatchers.IO) {
         try {
             state = State.Connecting
-            LogCollector.i(TAG, "Starting sing-box (real binary)...")
-            Log.d(TAG, "Starting sing-box, config size=${configJson.length}")
+            LogCollector.i(TAG, "Starting sing-box (libbox)... config=${configJson.length} bytes")
 
-            if (runner == null) runner = SingBoxRunner(context)
+            if (runner == null) runner = LibboxRunner(context, vpnService)
             runner!!.start(configJson)
 
-            val serverName = try {
-                JSONObject(configJson).getJSONArray("outbounds").getJSONObject(0).optString("server", "proxy")
-            } catch (_: Exception) { "proxy" }
-            state = State.Connected(serverName)
-            LogCollector.i(TAG, "sing-box running → $serverName")
+            state = State.Connected
+            LogCollector.i(TAG, "sing-box running (libbox)")
             Log.i(TAG, "sing-box started")
         } catch (e: Exception) {
             state = State.Failed(e.message ?: "unknown error")
