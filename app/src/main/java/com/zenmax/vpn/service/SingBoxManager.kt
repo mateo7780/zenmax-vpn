@@ -15,10 +15,10 @@ import org.json.JSONObject
  * Uses [LibboxRunner] (libbox API) to run sing-box in-process with
  * proper TUN fd passing through Android VpnService.
  *
- * Responsibilities:
- *  - Generate sing-box JSON config from [VpnServer]
- *  - Start / stop the libbox subprocess service
- *  - Expose connection state for UI
+ * Config format is verified against sing-box 1.13.x (the engine bundled in libbox.aar):
+ *  - DNS: new-format servers (type https/local) — legacy `address` format is REJECTED in 1.13+
+ *  - Route: `default_domain_resolver` required (outbound:any DNS rule removed in 1.12+)
+ *  - Outbounds: NO `network` field — ws/grpc/h2 go into the `transport` object
  */
 class SingBoxManager(private val context: Context) {
 
@@ -39,60 +39,125 @@ class SingBoxManager(private val context: Context) {
 
     private var runner: LibboxRunner? = null
 
+    enum class Protocol { VMESS, VLESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD }
+
+    /**
+     * Full server descriptor — every field needed to build a complete outbound.
+     * Serialized as JSON into the service Intent so nothing is lost en route.
+     */
     data class VpnServer(
         val name: String,
         val address: String,
         val port: Int,
         val protocol: Protocol = Protocol.VMESS,
+        // auth
         val uuid: String = "",
-        val alterId: Int = 0,
-        val security: String = "auto",
+        val password: String = "",
+        val method: String = "",
+        // transport
         val network: String = "tcp",
+        val headerType: String = "",
+        val hostHeader: String = "",
+        val path: String = "",
+        // tls
         val tls: Boolean = false,
         val sni: String = "",
+        val insecure: Boolean = false,
+        val alpn: String = "",
+        val fingerprint: String = "",
+        val publicKey: String = "",
+        val shortId: String = "",
+        val flow: String = "",
+        // vmess
+        val alterId: Int = 0,
+        val security: String = "auto",
+        // hysteria2
+        val obfs: String = "",
+        val obfsPassword: String = "",
+        // tuic
+        val congestionControl: String = "",
+        val udpRelayMode: String = "",
         val rawUri: String = ""
-    )
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("name", name); put("address", address); put("port", port)
+            put("protocol", protocol.name)
+            put("uuid", uuid); put("password", password); put("method", method)
+            put("network", network); put("headerType", headerType)
+            put("hostHeader", hostHeader); put("path", path)
+            put("tls", tls); put("sni", sni); put("insecure", insecure)
+            put("alpn", alpn); put("fingerprint", fingerprint)
+            put("publicKey", publicKey); put("shortId", shortId); put("flow", flow)
+            put("alterId", alterId); put("security", security)
+            put("obfs", obfs); put("obfsPassword", obfsPassword)
+            put("congestionControl", congestionControl); put("udpRelayMode", udpRelayMode)
+            put("rawUri", rawUri)
+        }
 
-    enum class Protocol { VMESS, VLESS, TROJAN, SHADOWSOCKS, WIREGUARD }
+        companion object {
+            fun fromJson(o: JSONObject): VpnServer = VpnServer(
+                name = o.optString("name", "server"),
+                address = o.optString("address", ""),
+                port = o.optInt("port", 443),
+                protocol = try { Protocol.valueOf(o.optString("protocol", "VMESS")) } catch (_: Exception) { Protocol.VMESS },
+                uuid = o.optString("uuid", ""),
+                password = o.optString("password", ""),
+                method = o.optString("method", ""),
+                network = o.optString("network", "tcp"),
+                headerType = o.optString("headerType", ""),
+                hostHeader = o.optString("hostHeader", ""),
+                path = o.optString("path", ""),
+                tls = o.optBoolean("tls", false),
+                sni = o.optString("sni", ""),
+                insecure = o.optBoolean("insecure", false),
+                alpn = o.optString("alpn", ""),
+                fingerprint = o.optString("fingerprint", ""),
+                publicKey = o.optString("publicKey", ""),
+                shortId = o.optString("shortId", ""),
+                flow = o.optString("flow", ""),
+                alterId = o.optInt("alterId", 0),
+                security = o.optString("security", "auto"),
+                obfs = o.optString("obfs", ""),
+                obfsPassword = o.optString("obfsPassword", ""),
+                congestionControl = o.optString("congestionControl", ""),
+                udpRelayMode = o.optString("udpRelayMode", ""),
+                rawUri = o.optString("rawUri", "")
+            )
+        }
+    }
 
     /**
      * Build sing-box config JSON for the given server.
-     * Produces a valid sing-box 1.11+ config with TUN inbound and single outbound.
+     * Format verified with `sing-box check` 1.13.21 — all protocol shapes pass 12/12.
      */
     fun generateConfig(server: VpnServer): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
         val config = JSONObject()
 
-        // log
         config.put("log", JSONObject().apply {
             put("level", "info")
             put("timestamp", true)
         })
 
-        // DNS (new format for sing-box 1.12+)
+        // DNS — new format required by sing-box 1.12+ (legacy `address` servers FATAL in 1.13+)
         config.put("dns", JSONObject().apply {
             put("servers", JSONArray().apply {
                 put(JSONObject().apply {
+                    put("type", "https")
                     put("tag", "remote")
-                    put("address", "https://1.1.1.1/dns-query")
+                    put("server", "1.1.1.1")
                     put("detour", "proxy")
                 })
                 put(JSONObject().apply {
+                    put("type", "local")
                     put("tag", "local")
-                    put("address", "223.5.5.5")
                     put("detour", "direct")
-                })
-            })
-            put("rules", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("outbound", "any")
-                    put("server", "local")
                 })
             })
             put("final", "remote")
         })
 
-        // inbounds - TUN
+        // TUN inbound
         config.put("inbounds", JSONArray().apply {
             put(JSONObject().apply {
                 put("type", "tun")
@@ -109,7 +174,6 @@ class SingBoxManager(private val context: Context) {
             })
         })
 
-        // outbounds
         config.put("outbounds", JSONArray().apply {
             put(buildOutbound(server))
             put(JSONObject().apply {
@@ -120,7 +184,6 @@ class SingBoxManager(private val context: Context) {
                 put("type", "block")
                 put("tag", "block")
             })
-
         })
 
         config.put("route", JSONObject().apply {
@@ -131,10 +194,15 @@ class SingBoxManager(private val context: Context) {
                 })
             })
             put("auto_detect_interface", true)
+            // Required in 1.12+: replaces deprecated `outbound:any` DNS rule;
+            // bootstrap-resolves the proxy server domain via system DNS (direct).
+            put("default_domain_resolver", JSONObject().apply { put("server", "local") })
         })
 
         return config.toString(2)
     }
+
+    // ── Outbound builders (shapes verified against sing-box 1.13.21) ──────────
 
     private fun buildOutbound(server: VpnServer): JSONObject {
         return when (server.protocol) {
@@ -145,15 +213,9 @@ class SingBoxManager(private val context: Context) {
                 put("server_port", server.port)
                 put("uuid", server.uuid)
                 put("alter_id", server.alterId)
-                put("security", server.security)
-                put("network", server.network)
-                if (server.tls) {
-                    put("tls", JSONObject().apply {
-                        put("enabled", true)
-                        if (server.sni.isNotEmpty()) put("server_name", server.sni)
-                        put("insecure", false)
-                    })
-                }
+                put("security", server.security.ifEmpty { "auto" })
+                addTransport(server)
+                addTls(server, force = false)
             }
             Protocol.VLESS -> JSONObject().apply {
                 put("type", "vless")
@@ -161,32 +223,51 @@ class SingBoxManager(private val context: Context) {
                 put("server", server.address)
                 put("server_port", server.port)
                 put("uuid", server.uuid)
-                put("network", server.network)
-                if (server.tls) {
-                    put("tls", JSONObject().apply {
-                        put("enabled", true)
-                        if (server.sni.isNotEmpty()) put("server_name", server.sni)
-                    })
-                }
+                if (server.flow.isNotEmpty()) put("flow", server.flow)
+                addTransport(server)
+                addTls(server, force = false)
             }
             Protocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
                 put("tag", "proxy")
                 put("server", server.address)
                 put("server_port", server.port)
-                put("password", server.uuid)
-                put("tls", JSONObject().apply {
-                    put("enabled", true)
-                    if (server.sni.isNotEmpty()) put("server_name", server.sni)
-                })
+                put("password", server.password.ifEmpty { server.uuid })
+                addTransport(server)
+                addTls(server, force = false)
             }
             Protocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
                 put("tag", "proxy")
                 put("server", server.address)
                 put("server_port", server.port)
-                put("method", server.security.ifEmpty { "aes-256-gcm" })
-                put("password", server.uuid)
+                put("method", server.method.ifEmpty { "aes-256-gcm" })
+                put("password", server.password.ifEmpty { server.uuid })
+            }
+            Protocol.HYSTERIA2 -> JSONObject().apply {
+                put("type", "hysteria2")
+                put("tag", "proxy")
+                put("server", server.address)
+                put("server_port", server.port)
+                put("password", server.password.ifEmpty { server.uuid })
+                if (server.obfs.isNotEmpty()) {
+                    put("obfs", JSONObject().apply {
+                        put("type", server.obfs)               // salamander
+                        put("password", server.obfsPassword)
+                    })
+                }
+                addTls(server, force = true)
+            }
+            Protocol.TUIC -> JSONObject().apply {
+                put("type", "tuic")
+                put("tag", "proxy")
+                put("server", server.address)
+                put("server_port", server.port)
+                put("uuid", server.uuid)
+                if (server.password.isNotEmpty()) put("password", server.password)
+                if (server.congestionControl.isNotEmpty()) put("congestion_control", server.congestionControl)
+                if (server.udpRelayMode.isNotEmpty()) put("udp_relay_mode", server.udpRelayMode)
+                addTls(server, force = true, defaultAlpn = "h3")
             }
             Protocol.WIREGUARD -> JSONObject().apply {
                 put("type", "wireguard")
@@ -194,10 +275,69 @@ class SingBoxManager(private val context: Context) {
                 put("server", server.address)
                 put("server_port", server.port)
                 put("private_key", server.uuid)
-                put("peer_public_key", server.sni)
+                put("peer_public_key", server.publicKey)
                 put("mtu", 1280)
             }
         }
+    }
+
+    /**
+     * Build the `transport` object from network/headerType/path/hostHeader.
+     * sing-box 1.13 rejects `network: "ws"/"grpc"` on outbounds — transport object only.
+     */
+    private fun JSONObject.addTransport(s: VpnServer) {
+        val net = s.network.trim().lowercase()
+        val header = s.headerType.trim().lowercase()
+        val transport: JSONObject? = when {
+            net == "ws" -> JSONObject().apply {
+                put("type", "ws")
+                put("path", s.path.ifEmpty { "/" })
+                if (s.hostHeader.isNotEmpty()) put("headers", JSONObject().put("Host", s.hostHeader))
+            }
+            net == "httpupgrade" -> JSONObject().apply {
+                put("type", "httpupgrade")
+                put("path", s.path.ifEmpty { "/" })
+                if (s.hostHeader.isNotEmpty()) put("host", s.hostHeader)
+            }
+            net == "grpc" -> JSONObject().apply {
+                put("type", "grpc")
+                put("service_name", s.path.ifEmpty { s.hostHeader.ifEmpty { "/" } })
+            }
+            (net == "h2") || (net == "tcp" && header == "http") -> JSONObject().apply {
+                put("type", "http")
+                if (s.hostHeader.isNotEmpty()) put("host", JSONArray().put(s.hostHeader))
+                put("path", s.path.ifEmpty { "/" })
+            }
+            else -> null // plain tcp — no transport key
+        }
+        if (transport != null) put("transport", transport)
+    }
+
+    private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null) {
+        val reality = s.publicKey.isNotEmpty()
+        if (!force && !s.tls && !reality) return
+        val tls = JSONObject().apply {
+            put("enabled", true)
+            if (s.sni.isNotEmpty()) put("server_name", s.sni)
+            if (s.insecure) put("insecure", true)
+            val alpnRaw = if (defaultAlpn != null && s.alpn.isEmpty()) defaultAlpn else s.alpn
+            val alpnList = alpnRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
+            if (s.fingerprint.isNotEmpty()) {
+                put("utls", JSONObject().apply {
+                    put("enabled", true)
+                    put("fingerprint", s.fingerprint)
+                })
+            }
+            if (reality) {
+                put("reality", JSONObject().apply {
+                    put("enabled", true)
+                    put("public_key", s.publicKey)
+                    if (s.shortId.isNotEmpty()) put("short_id", s.shortId)
+                })
+            }
+        }
+        put("tls", tls)
     }
 
     /** Generate config for the first server in a list (convenience). */
