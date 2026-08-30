@@ -90,7 +90,6 @@ class SingBoxManager(private val context: Context) {
                 })
             })
             put("final", "remote")
-            put("strategy", "prefer_ipv4")
         })
 
         // inbounds - TUN
@@ -128,7 +127,7 @@ class SingBoxManager(private val context: Context) {
             put("rules", JSONArray().apply {
                 put(JSONObject().apply {
                     put("protocol", "dns")
-                    put("action", "dns-routing")
+                    put("action", "hijack-dns")
                 })
             })
             put("auto_detect_interface", true)
