@@ -120,66 +120,71 @@ class LibboxRunner(
 
     override fun openTun(options: TunOptions): Int {
         LogCollector.i(TAG, "openTun() — creating VPN TUN interface")
-        val builder = vpnService.Builder()
-            .setSession("ZenMax VPN")
-            .setMtu(if (options.getMTU() > 0) options.getMTU() else 9000)
+        try {
+            val builder = vpnService.Builder()
+                .setSession("ZenMax VPN")
+                .setMtu(if (options.getMTU() > 0) options.getMTU() else 9000)
 
-        forEachPrefix(options.getInet4Address()) { prefix ->
-            builder.addAddress(prefix.address(), prefix.prefix())
-            LogCollector.d(TAG, "  addAddress v4: ${prefix.address()}/${prefix.prefix()}")
-        }
-        forEachPrefix(options.getInet6Address()) { prefix ->
-            builder.addAddress(prefix.address(), prefix.prefix())
-        }
-
-        if (options.getAutoRoute()) {
-            var hasDefaultV4 = false
-            var hasDefaultV6 = false
-            forEachPrefix(options.getInet4RouteAddress()) { prefix ->
-                if (prefix.prefix() == 0) hasDefaultV4 = true
-                builder.addRoute(prefix.address(), prefix.prefix())
+            forEachPrefix(options.getInet4Address()) { prefix ->
+                builder.addAddress(prefix.address(), prefix.prefix())
+                LogCollector.d(TAG, "  addAddress v4: ${prefix.address()}/${prefix.prefix()}")
             }
-            forEachPrefix(options.getInet6RouteAddress()) { prefix ->
-                if (prefix.prefix() == 0) hasDefaultV6 = true
-                builder.addRoute(prefix.address(), prefix.prefix())
-            }
-            if (!hasDefaultV4) builder.addRoute("0.0.0.0", 0)
-            if (!hasDefaultV6) builder.addRoute("::", 0)
-
-            try {
-                val dns = options.getDNSServerAddress()
-                builder.addDnsServer(dns.getValue())
-            } catch (e: Exception) {
-                LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
+            forEachPrefix(options.getInet6Address()) { prefix ->
+                builder.addAddress(prefix.address(), prefix.prefix())
             }
 
-            forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
-                try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                    LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
+            if (options.getAutoRoute()) {
+                var hasDefaultV4 = false
+                var hasDefaultV6 = false
+                forEachPrefix(options.getInet4RouteAddress()) { prefix ->
+                    if (prefix.prefix() == 0) hasDefaultV4 = true
+                    builder.addRoute(prefix.address(), prefix.prefix())
+                }
+                forEachPrefix(options.getInet6RouteAddress()) { prefix ->
+                    if (prefix.prefix() == 0) hasDefaultV6 = true
+                    builder.addRoute(prefix.address(), prefix.prefix())
+                }
+                if (!hasDefaultV4) builder.addRoute("0.0.0.0", 0)
+                if (!hasDefaultV6) builder.addRoute("::", 0)
+
+                try {
+                    val dns = options.getDNSServerAddress()
+                    builder.addDnsServer(dns.getValue())
+                } catch (e: Exception) {
+                    LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
+                }
+
+                forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
+                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                        LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
+                    }
+                }
+                forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
+                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                        LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
+                    }
                 }
             }
-            forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
-                try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                    LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
+
+            forEachString(options.getIncludePackage()) { pkg ->
+                try { builder.addAllowedApplication(pkg) } catch (e: Exception) {
+                    LogCollector.w(TAG, "include pkg failed: $pkg")
                 }
             }
-        }
-
-        forEachString(options.getIncludePackage()) { pkg ->
-            try { builder.addAllowedApplication(pkg) } catch (e: Exception) {
-                LogCollector.w(TAG, "include pkg failed: $pkg")
+            forEachString(options.getExcludePackage()) { pkg ->
+                try { builder.addDisallowedApplication(pkg) } catch (e: Exception) {
+                    LogCollector.w(TAG, "exclude pkg failed: $pkg")
+                }
             }
-        }
-        forEachString(options.getExcludePackage()) { pkg ->
-            try { builder.addDisallowedApplication(pkg) } catch (e: Exception) {
-                LogCollector.w(TAG, "exclude pkg failed: $pkg")
-            }
-        }
-        try { builder.addDisallowedApplication(context.packageName) } catch (_: Exception) {}
+            try { builder.addDisallowedApplication(context.packageName) } catch (_: Exception) {}
 
-        val pfd = builder.establish() ?: error("VPN permission not granted or TUN setup failed")
-        LogCollector.i(TAG, "TUN established: fd=${pfd.fd}")
-        return pfd.fd
+            val pfd = builder.establish() ?: error("VPN permission not granted or TUN setup failed")
+            LogCollector.i(TAG, "TUN established: fd=${pfd.fd}")
+            return pfd.fd
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "openTun FAILED: ${e.message}", e)
+            throw e
+        }
     }
 
     private fun toIpPrefix(address: String, prefixLen: Int): IpPrefix {
