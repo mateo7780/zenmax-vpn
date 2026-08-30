@@ -121,17 +121,14 @@ class SingBoxManager(private val context: Context) {
                 put("type", "block")
                 put("tag", "block")
             })
-            put(JSONObject().apply {
-                put("type", "dns")
-                put("tag", "dns-out")
-            })
+
         })
 
         config.put("route", JSONObject().apply {
             put("rules", JSONArray().apply {
                 put(JSONObject().apply {
                     put("protocol", "dns")
-                    put("outbound", "dns-out")
+                    put("action", "dns-routing")
                 })
             })
             put("auto_detect_interface", true)
