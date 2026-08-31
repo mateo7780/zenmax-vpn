@@ -169,7 +169,7 @@ class SingBoxManager(private val context: Context) {
                 put("mtu", 1500)
                 put("auto_route", true)
                 put("strict_route", true)
-                put("stack", "system")
+                put("stack", "gvisor")
                 put("endpoint_independent_nat", false)
             })
         })
