@@ -140,7 +140,9 @@ class LibboxRunner(
         try {
             val builder = vpnService.Builder()
                 .setSession("ZenMax VPN")
-                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 1500) options.getMTU() else 1500)
+                // Jumbo MTU (9000) = fewer syscalls per MB on the TUN fd → higher
+                // throughput with the `system` stack (Karing/SFA default).
+                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 9000) options.getMTU() else 9000)
 
             forEachPrefix(options.getInet4Address()) { prefix ->
                 builder.addAddress(prefix.address(), prefix.prefix())

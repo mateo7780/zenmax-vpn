@@ -3,6 +3,20 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.14] - 2026-08-31
+
+### Changed
+- **TUN stack `gvisor` → `system` + jumbo MTU 9000 (Karing/SFA parity, speed):**
+  gvisor is a userspace network stack and caps throughput; the `system` stack with
+  MTU 9000 (libbox default) reads whole jumbo packets from the TUN fd — far fewer
+  syscalls per MB, noticeably faster on YouTube/downloads. `openTun` cap raised
+  from 1500 → 9000 to actually apply it.
+  **Misdiagnosis note:** the 1.0.4 "MTU 9000 panics" claim was wrong — the real
+  causes were fixed in 1.0.10–1.0.12 (DNS transport, findConnectionOwner, IPv6
+  zone prefix) and user-confirmed working.
+  Config re-verified with `sing-box check` 1.13.21: 7/7 protocol shapes pass with
+  `stack: system` + MTU 9000.
+
 ## [1.0.13] - 2026-08-31
 
 ### Fixed
