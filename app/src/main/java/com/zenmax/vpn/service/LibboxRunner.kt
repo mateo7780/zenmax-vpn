@@ -212,6 +212,23 @@ class LibboxRunner(
         return IpPrefix(InetAddress.getByName(address), prefixLen)
     }
 
+    /**
+     * ROOT-CAUSE FIX #3 (WiFi crash — netip.ParsePrefix zone panic):
+     * Java's Inet6Address.hostAddress includes a zone for link-local addresses:
+     * "fe80::9c36:3dff:fe07:f313%wlan0" → Go's netip.MustParsePrefix (service.go:142)
+     * panics: "IPv6 zones cannot be present in a prefix".
+     * SFA's InterfaceAddress.toPrefix() rebuilds the address from raw bytes via
+     * Inet6Address.getByAddress(address.address) — same bytes, NO zone.
+     */
+    private fun toPrefix(ia: java.net.InterfaceAddress): String? {
+        val addr = ia.address ?: return null
+        return if (addr is java.net.Inet6Address) {
+            "${java.net.Inet6Address.getByAddress(addr.address).hostAddress}/${ia.networkPrefixLength}"
+        } else {
+            "${addr.hostAddress}/${ia.networkPrefixLength}"
+        }
+    }
+
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -317,10 +334,10 @@ class LibboxRunner(
                     boxIf.setFlags(dumpFlags)
                 } catch (_: Exception) {}
                 boxIf.setAddresses(StringArrayIterator(
-                    ni.interfaceAddresses.mapNotNull { ia ->
-                        ia.address?.hostAddress?.let { "${it}/${ia.networkPrefixLength}" }
-                    }.iterator()
+                    ni.interfaceAddresses.mapNotNull { ia -> toPrefix(ia) }.iterator()
                 ))
+                // Gateway: libbox 1.14.0 AAR has NO setGateway (dropped from gomobile binding)
+                // — Go reads gateways elsewhere; skip entirely like the binding expects.
                 boxIf.setDNSServer(StringArrayIterator(
                     linkProps.dnsServers.mapNotNull { it.hostAddress }.iterator()
                 ))
