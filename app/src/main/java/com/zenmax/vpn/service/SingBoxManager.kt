@@ -314,8 +314,13 @@ class SingBoxManager(private val context: Context) {
     }
 
     private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null) {
-        val reality = s.publicKey.isNotEmpty()
+        val rawPk = s.publicKey.trim()
+        val isValidPk = rawPk.length >= 20 && !rawPk.equals("enabled", ignoreCase = true) && !rawPk.equals("true", ignoreCase = true) && !rawPk.equals("1", ignoreCase = true)
+        val reality = isValidPk
         if (!force && !s.tls && !reality) return
+        if (s.publicKey.isNotEmpty() && !isValidPk) {
+            LogCollector.w(TAG, "Invalid reality publicKey '$rawPk' for ${s.address}:${s.port} — skipping reality (treating as plain TLS)")
+        }
         val tls = JSONObject().apply {
             put("enabled", true)
             if (s.sni.isNotEmpty()) put("server_name", s.sni)
@@ -332,7 +337,7 @@ class SingBoxManager(private val context: Context) {
             if (reality) {
                 put("reality", JSONObject().apply {
                     put("enabled", true)
-                    put("public_key", s.publicKey)
+                    put("public_key", rawPk)
                     if (s.shortId.isNotEmpty()) put("short_id", s.shortId)
                 })
             }
