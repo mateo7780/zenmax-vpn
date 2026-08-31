@@ -203,13 +203,17 @@ class SingBoxManager(private val context: Context) {
                     put("172.19.0.1/30")
                     put("fdfe:dcba:9876::1/126")
                 })
-                put("mtu", 1500)
+                put("mtu", 1280)
                 put("auto_route", true)
                 put("strict_route", true)
-                // gvisor + MTU 1500 = the PROVEN working combo (1.0.13, user-confirmed).
-                // The `system` stack (libbox 1.14 AAR) connected but passed NO traffic
-                // on the test device (1.0.14 regression) — reverted. gvisor is a
-                // userspace stack (slower ceiling) but reliable across devices.
+                // gvisor + MTU 1280: gvisor is the PROVEN reliable stack on this
+                // device (1.0.13/1.0.15 user-confirmed; `system` stack in libbox
+                // 1.14 connected but passed no traffic — 1.0.14 regression).
+                // MTU 1280 (RFC 8200 IPv6 minimum) fixes the PMTUD black hole on
+                // Iranian carriers: they filter ICMP "Fragmentation Needed", so
+                // 1500-byte packets silently drop and large uploads/downloads
+                // stall ("کرم ریختن"). 1280 packets always fit any IPv6 path.
+                // WireGuard already uses 1280 (project default) for the same reason.
                 put("stack", "gvisor")
             })
         })
@@ -371,6 +375,19 @@ class SingBoxManager(private val context: Context) {
         if (transport != null) put("transport", transport)
     }
 
+    /**
+     * Build the `tls` object for the outbound.
+     *
+     * Anti-DPI defaults (client-side, no server change needed — see
+     * /tmp/zenmax/client-only-deep-research.md):
+     *  - `record_fragment: true` — splits the TLS handshake into multiple records
+     *    so cheap DPI boxes can't read the SNI from the first record and can't
+     *    tag the flow for SNI-based upload throttling. Server sees normal TLS.
+     *  - uTLS fingerprint defaults to `android` (ZenMax IS an Android app —
+     *    most natural ClientHello for mobile traffic) whenever the subscription
+     *    doesn't specify one (`fp=`). Reality keeps its own handshake and must
+     *    NOT be uTLS-fragmented, so both defaults are skipped for Reality.
+     */
     private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null) {
         val rawPk = s.publicKey.trim()
         val isValidPk = rawPk.length >= 20 && !rawPk.equals("enabled", ignoreCase = true) && !rawPk.equals("true", ignoreCase = true) && !rawPk.equals("1", ignoreCase = true)
@@ -386,13 +403,28 @@ class SingBoxManager(private val context: Context) {
             val alpnRaw = if (defaultAlpn != null && s.alpn.isEmpty()) defaultAlpn else s.alpn
             val alpnList = alpnRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
-            if (s.fingerprint.isNotEmpty()) {
+            if (!reality) {
+                // uTLS: subscription `fp=` wins; otherwise default to `android`.
+                val fp = s.fingerprint.trim().ifEmpty { "android" }
                 put("utls", JSONObject().apply {
                     put("enabled", true)
-                    put("fingerprint", s.fingerprint)
+                    put("fingerprint", fp)
                 })
+                // SNI stealth: split handshake into multiple TLS records so cheap
+                // DPI can't read SNI from the first record (anti throttle/probe).
+                // Applied on ALL plain-TLS outbounds — Iran's DPI throttles upload
+                // by SNI classification (net4people #171).
+                put("record_fragment", true)
             }
             if (reality) {
+                // Reality REQUIRES uTLS enabled (sing-box check: "uTLS is required
+                // by reality client") — keep it, with the subscription fingerprint
+                // or chrome (Reality borrows a real browser handshake by design).
+                val fp = s.fingerprint.trim().ifEmpty { "chrome" }
+                put("utls", JSONObject().apply {
+                    put("enabled", true)
+                    put("fingerprint", fp)
+                })
                 put("reality", JSONObject().apply {
                     put("enabled", true)
                     put("public_key", rawPk)

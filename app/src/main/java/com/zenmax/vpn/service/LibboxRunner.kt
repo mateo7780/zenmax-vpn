@@ -140,9 +140,10 @@ class LibboxRunner(
         try {
             val builder = vpnService.Builder()
                 .setSession("ZenMax VPN")
-                // Cap to 1500: gvisor stack + MTU 1500 is the proven combo; jumbo
-                // MTU only helps the `system` stack which regressed in 1.0.14.
-                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 1500) options.getMTU() else 1500)
+                // Cap to 1280 (RFC 8200 minimum-path MTU): Iranian carriers filter
+                // ICMP Fragmentation-Needed → 1500B packets silently drop and big
+                // uploads stall (PMTUD black hole). 1280 always fits any path.
+                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 1280) options.getMTU() else 1280)
 
             forEachPrefix(options.getInet4Address()) { prefix ->
                 builder.addAddress(prefix.address(), prefix.prefix())

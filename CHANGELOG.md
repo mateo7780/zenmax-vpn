@@ -3,6 +3,29 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.16] - 2026-08-31
+
+### Fixed — "کرم ریختن" آپلود (upload degradation / stalling)
+- **TUN MTU 1500 → 1280 (PMTUD black hole):** Iranian carriers filter ICMP
+  "Fragmentation Needed", so 1500-byte packets silently drop mid-path and large
+  uploads/downloads stall while small requests work. 1280 is the RFC 8200
+  minimum every IPv6-capable path must carry — packets always fit.
+  `openTun` cap lowered to match. WireGuard already used 1280 for the same reason.
+- **`record_fragment: true` on all plain-TLS outbounds (anti-SNI-throttle):**
+  splits the TLS handshake across multiple records so cheap DPI can't read the
+  SNI from the first record — the mechanism Iran uses to tag flows for
+  SNI-based upload throttling (net4people/bbs#171, #628). Server sees normal TLS.
+- **uTLS fingerprint defaults to `android`** when the subscription has no `fp=`
+  (most natural ClientHello for an Android app). Reality keeps uTLS with
+  `chrome` default (Reality REQUIRES uTLS enabled — verified via sing-box check).
+- **Hysteria2 note:** QUIC-based protocols are structurally immune to the PMTUD
+  black hole (they probe MTU in the data layer) — use HY2 servers for upload-heavy
+  work when TCP routes degrade.
+
+### Verified
+- sing-box check 1.13.21: 7/7 shapes pass (vmess-ws/frag, vless-reality+utls,
+  hysteria2+obfs, trojan/frag, shadowsocks, tuic, vmess-grpc/frag) at MTU 1280.
+
 ## [1.0.15] - 2026-08-31
 
 ### Fixed
