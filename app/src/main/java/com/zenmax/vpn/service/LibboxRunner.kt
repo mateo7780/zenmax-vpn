@@ -225,13 +225,49 @@ class LibboxRunner(
 
     override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
+    /**
+     * ROOT-CAUSE FIX #2 (SIGABRT 150ms after first DNS packet, build 1.0.10):
+     * On Android, sing-box ALWAYS enables process finding (route/router.go:
+     * `if C.IsAndroid && r.platformInterface != nil { needFindProcess = true }`)
+     * and calls platformInterfaceWrapper.FindConnectionOwner → our method.
+     * Returning null panicked Go at service.go:226 (`result.UserId` on nil).
+     * SFA implements it with ConnectivityManager.getConnectionOwnerUid() —
+     * the official API for VPN apps to map a socket to an app UID (no special permission).
+     */
     override fun findConnectionOwner(
         ipProtocol: Int,
         sourceAddress: String,
         sourcePort: Int,
         destinationAddress: String,
         destinationPort: Int
-    ): io.nekohasekai.libbox.ConnectionOwner? = null
+    ): io.nekohasekai.libbox.ConnectionOwner {
+        return try {
+            val uid = connectivityManager.getConnectionOwnerUid(
+                ipProtocol,
+                java.net.InetSocketAddress(sourceAddress, sourcePort),
+                java.net.InetSocketAddress(destinationAddress, destinationPort)
+            )
+            if (uid == android.os.Process.INVALID_UID) {
+                // Not found — return a ConnectionOwner with userId -1 instead of null/throw
+                // (Go treats error return as "not found"; a nil object would panic again)
+                LogCollector.w(TAG, "findConnectionOwner: owner not found for $sourceAddress:$sourcePort → $destinationAddress:$destinationPort")
+                return io.nekohasekai.libbox.ConnectionOwner().apply { userId = -1 }
+            }
+            val packages = context.packageManager.getPackagesForUid(uid)
+            val owner = io.nekohasekai.libbox.ConnectionOwner()
+            owner.userId = uid
+            owner.userName = packages?.firstOrNull() ?: ""
+            owner.setAndroidPackageNames(
+                StringArrayIterator((packages?.toList() ?: emptyList()).iterator())
+            )
+            LogCollector.d(TAG, "findConnectionOwner: $sourceAddress:$sourcePort→$destinationAddress:$destinationPort uid=$uid pkg=${packages?.firstOrNull()}")
+            owner
+        } catch (e: Exception) {
+            // NEVER return null — Go wrapper dereferences the result unconditionally (service.go:226)
+            LogCollector.e(TAG, "findConnectionOwner FAILED: ${e.message}")
+            io.nekohasekai.libbox.ConnectionOwner().apply { userId = -1 }
+        }
+    }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         listener ?: return
