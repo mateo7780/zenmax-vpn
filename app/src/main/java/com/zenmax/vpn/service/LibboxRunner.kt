@@ -165,8 +165,10 @@ class LibboxRunner(
                 if (!hasDefaultV6) builder.addRoute("::", 0)
 
                 try {
-                    val dns = options.getDNSServerAddress()
-                    builder.addDnsServer(dns.getValue())
+                    val dnsIter = options.getDNSServerAddress()
+                    while (dnsIter.hasNext()) {
+                        try { builder.addDnsServer(dnsIter.next()) } catch (_: Exception) {}
+                    }
                 } catch (e: Exception) {
                     LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
                 }
@@ -302,12 +304,26 @@ class LibboxRunner(
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
     override fun readWIFIState(): WIFIState? = null
-    override fun systemCertificates(): StringIterator? = null
     override fun clearDNSCache() {}
     override fun localDNSTransport(): io.nekohasekai.libbox.LocalDNSTransport? = null
     override fun sendNotification(notification: io.nekohasekai.libbox.Notification?) {
         LogCollector.d(TAG, "sendNotification: ${notification?.title ?: "null"}")
     }
+
+    // libbox 1.14.0 new PlatformInterface methods — stubs
+    override fun cancelNotification(identifier: String, typeID: Int) {}
+    override fun checkPlatformShell() {}
+    override fun closeNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener?) {}
+    override fun startNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener?) {}
+    override fun createBridge(options: io.nekohasekai.libbox.BridgeOptions?): io.nekohasekai.libbox.BridgeSession? = null
+    override fun lookupSFTPServer(): String = ""
+    override fun lookupUser(username: String?): io.nekohasekai.libbox.PlatformUser? = null
+    override fun openShellSession(user: io.nekohasekai.libbox.PlatformUser?, sessionType: String?, command: io.nekohasekai.libbox.StringIterator?, term: String?, height: Int, width: Int): io.nekohasekai.libbox.ShellSession? = null
+    override fun readSystemSSHHostKey(): String = ""
+    override fun registerMyInterface(interfaceName: String?) {}
+    override fun tailscaleHostname(): String = ""
+    override fun usePlatformBridge(): Boolean = false
+    override fun usePlatformShell(): Boolean = false
 
     // CommandServerHandler
 
@@ -355,8 +371,10 @@ class LibboxRunner(
             private fun notifyDefaultInterface(network: Network) {
                 // Retry like SFA: linkProperties may be null right after switch
                 for (times in 0 until 10) {
-                    val linkProps = connectivityManager.getLinkProperties(network) ?: run { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
-                    val ifName = linkProps.interfaceName ?: run { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    val linkProps = connectivityManager.getLinkProperties(network)
+                    if (linkProps == null) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    val ifName = linkProps.interfaceName
+                    if (ifName == null) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
                     var idx = -1
                     try { idx = JavaNetworkInterface.getByName(ifName)?.index ?: -1 } catch (_: Exception) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
                     if (idx == -1) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
