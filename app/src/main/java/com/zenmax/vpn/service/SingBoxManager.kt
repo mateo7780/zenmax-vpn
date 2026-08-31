@@ -167,7 +167,7 @@ class SingBoxManager(private val context: Context) {
                     put("172.19.0.1/30")
                     put("fd00::1/126")
                 })
-                put("mtu", 9000)
+                put("mtu", 1500)
                 put("auto_route", true)
                 put("strict_route", false)
                 put("stack", "system")

@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.4] - 2026-08-31
+
+### Fixed
+- **Post-TUN crash (VPN key appears then app dies after ~3s):**
+  - TUN MTU `9000` → `1500` — 9000 is jumbo and panics `system` stack on many devices; SFA caps similarly for system stack
+  - `LibboxRunner.openTun` now caps `options.getMTU()` to 1500 even if sing-box requests 9000
+  - `SetupOptions.debug = true` — enables Go debug logs so the next panic (if any) is captured in `LogCollector` before process death
+- Includes `1.0.3` + `1.0.2` fixes
+
 ## [1.0.3] - 2026-08-31
 
 ### Fixed

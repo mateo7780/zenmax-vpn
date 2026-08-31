@@ -113,6 +113,7 @@ class LibboxRunner(
                 setWorkingPath(workingPath)
                 setTempPath(tempPath)
                 setFixAndroidStack(true)
+                setDebug(true)
             }
             Libbox.setup(options)
             libboxInitialized = true
@@ -139,7 +140,7 @@ class LibboxRunner(
         try {
             val builder = vpnService.Builder()
                 .setSession("ZenMax VPN")
-                .setMtu(if (options.getMTU() > 0) options.getMTU() else 9000)
+                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 1500) options.getMTU() else 1500)
 
             forEachPrefix(options.getInet4Address()) { prefix ->
                 builder.addAddress(prefix.address(), prefix.prefix())
