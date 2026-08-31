@@ -165,12 +165,12 @@ class SingBoxManager(private val context: Context) {
                 put("interface_name", "tun0")
                 put("address", JSONArray().apply {
                     put("172.19.0.1/30")
-                    put("fd00::1/126")
                 })
                 put("mtu", 1500)
                 put("auto_route", true)
-                put("strict_route", false)
+                put("strict_route", true)
                 put("stack", "system")
+                put("endpoint_independent_nat", false)
             })
         })
 
@@ -193,7 +193,8 @@ class SingBoxManager(private val context: Context) {
                     put("action", "hijack-dns")
                 })
             })
-            put("auto_detect_interface", true)
+            put("auto_detect_interface", false)
+            put("override_android_vpn", true)
             // Required in 1.12+: replaces deprecated `outbound:any` DNS rule;
             // bootstrap-resolves the proxy server domain via system DNS (direct).
             put("default_domain_resolver", JSONObject().apply { put("server", "local") })

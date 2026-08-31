@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.5] - 2026-08-31
+
+### Fixed
+- **Bind forwarder crash (log: `bind forwarder to interface: operation not permitted` → 3s SIGABRT):**
+  - `route.auto_detect_interface: true → false` + `override_android_vpn: true` — stops sing-box from trying `SO_BINDTODEVICE` on cellular (needs root, panics on POCO)
+  - `tun strict_route: false → true` + `endpoint_independent_nat: false` — matches SFA's non-root TUN config, prevents forwarder bind
+  - Remove IPv6 `fd00::1/126` from TUN `address` — device has no IPv6, was causing `find updated interface: cellular: no such network interface`
+
 ## [1.0.4] - 2026-08-31
 
 ### Fixed
