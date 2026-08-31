@@ -267,6 +267,17 @@ class LibboxRunner(
                         else -> Libbox.InterfaceTypeOther
                     }
                 )
+                // Flags like SFA: IFF_UP etc. — critical for Go to not panic on route update
+                try {
+                    var dumpFlags = 0
+                    if (netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        dumpFlags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
+                    }
+                    if (ni.isLoopback) dumpFlags = dumpFlags or android.system.OsConstants.IFF_LOOPBACK
+                    if (ni.isPointToPoint) dumpFlags = dumpFlags or android.system.OsConstants.IFF_POINTOPOINT
+                    if (ni.supportsMulticast()) dumpFlags = dumpFlags or android.system.OsConstants.IFF_MULTICAST
+                    boxIf.setFlags(dumpFlags)
+                } catch (_: Exception) {}
                 boxIf.setAddresses(StringArrayIterator(
                     ni.interfaceAddresses.mapNotNull { ia ->
                         ia.address?.hostAddress?.let { "${it}/${ia.networkPrefixLength}" }
@@ -329,17 +340,31 @@ class LibboxRunner(
 
     private fun registerNetworkMonitor() {
         if (networkCallback != null) return
+        // Like SFA DefaultNetworkMonitor: report actual interfaceName + index, retry on race
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val name = when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                    else -> "other"
+            override fun onAvailable(network: Network) { notifyDefaultInterface(network) }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { notifyDefaultInterface(network) }
+            override fun onLinkPropertiesChanged(network: Network, linkProps: android.net.LinkProperties) { notifyDefaultInterface(network) }
+            override fun onLost(network: Network) {
+                // Check if lost network was the default; SFA just re-checks activeNetwork
+                val active = connectivityManager.activeNetwork
+                if (active != null) notifyDefaultInterface(active) else {
+                    interfaceListeners.forEach { l -> try { l.updateDefaultInterface("", -1, false, false) } catch (_: Exception) {} }
                 }
-                val notMetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                interfaceListeners.forEach { l ->
-                    try { l.updateDefaultInterface(name, 0, notMetered, false) } catch (_: Exception) {}
+            }
+            private fun notifyDefaultInterface(network: Network) {
+                // Retry like SFA: linkProperties may be null right after switch
+                for (times in 0 until 10) {
+                    val linkProps = connectivityManager.getLinkProperties(network) ?: run { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    val ifName = linkProps.interfaceName ?: run { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    var idx = -1
+                    try { idx = JavaNetworkInterface.getByName(ifName)?.index ?: -1 } catch (_: Exception) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    if (idx == -1) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
+                    val caps = connectivityManager.getNetworkCapabilities(network)
+                    val notMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ?: false
+                    interfaceListeners.forEach { l -> try { l.updateDefaultInterface(ifName, idx, notMetered, false) } catch (_: Exception) {} }
+                    LogCollector.d(TAG, "updateDefaultInterface: $ifName idx=$idx notMetered=$notMetered")
+                    return
                 }
             }
         }
@@ -350,6 +375,8 @@ class LibboxRunner(
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             connectivityManager.registerNetworkCallback(request, callback)
+            // Immediately notify with current activeNetwork like SFA does
+            connectivityManager.activeNetwork?.let { callback.onAvailable(it) }
         } catch (e: Exception) {
             LogCollector.e(TAG, "registerNetworkCallback failed: ${e.message}")
         }
