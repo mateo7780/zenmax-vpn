@@ -191,6 +191,10 @@ class SingBoxManager(private val context: Context) {
                 })
             })
             put("final", "remote")
+            // ipv4_only: halve DNS round-trips per new host (A+AAAA → A only).
+            // Shorts/feeds open MANY connections to different googlevideo CDN
+            // hosts — each saved lookup shortens time-to-first-frame.
+            put("strategy", "ipv4_only")
         })
 
         // TUN inbound

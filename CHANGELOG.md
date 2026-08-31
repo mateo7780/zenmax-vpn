@@ -3,6 +3,16 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.17] - 2026-08-31
+
+### Changed — YouTube Shorts / feed latency in browsers
+- **`dns.strategy: "ipv4_only"`:** halves DNS round-trips per new host
+  (A+AAAA → A only). Shorts/feeds open many fresh connections to different
+  googlevideo CDN hosts — each saved lookup shortens time-to-first-frame and
+  helps YouTube's early quality decision pick HD instead of starting at 360p.
+  Long videos were unaffected (single persistent connection).
+- Config verified with sing-box check 1.13.21: 7/7 shapes pass.
+
 ## [1.0.16] - 2026-08-31
 
 ### Fixed — "کرم ریختن" آپلود (upload degradation / stalling)
