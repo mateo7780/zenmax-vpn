@@ -325,7 +325,11 @@ class LibboxRunner(
     override fun usePlatformBridge(): Boolean = false
     override fun usePlatformShell(): Boolean = false
 
-    // CommandServerHandler
+    // CommandServerHandler — libbox 1.14.0: connectSSHAgent + triggerNativeCrash required
+
+    override fun connectSSHAgent(): Int = -1
+
+    override fun triggerNativeCrash() {}
 
     override fun serviceStop() {
         LogCollector.i(TAG, "serviceStop() called by libbox")
