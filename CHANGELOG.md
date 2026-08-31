@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.3] - 2026-08-31
+
+### Fixed
+- **End-to-end reality fix + invalid server filtering:**
+  - `SubscriptionParser` now sanitizes `pbk` at parse time — values like `"enabled"`/`"true"`/`"1"` or <20 chars are dropped (stored as `null`), so they never create an invalid `reality` block
+  - `SingBoxManager.addTls()` re-validates `publicKey` before adding `reality` — invalid keys are skipped with a warning log and the connection falls back to plain TLS+uTLS instead of failing `checkConfig` (`invalid public_key`)
+  - Server `88.198.82.151:80` with `pbk=enabled` now passes validation; existing bad rows should be re-synced (pull subscription again) to clear the stale `enabled` value
+- Includes `1.0.2` crash fix (OverrideOptions non-null + retained TUN PFD + external workingPath)
+
 ## [1.0.2] - 2026-08-30
 
 ### Fixed

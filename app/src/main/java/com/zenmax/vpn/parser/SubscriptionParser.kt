@@ -198,7 +198,7 @@ class SubscriptionParser(
                 sni = o.optString("sni", "").ifEmpty { o.optString("host", "").ifEmpty { null } },
                 alpn = o.optString("alpn", "").ifEmpty { null },
                 fingerprint = o.optString("fp", "").ifEmpty { null },
-                publicKey = o.optString("pbk", "").ifEmpty { null },
+                publicKey = sanitizeRealityKey(o.optString("pbk", "")),
                 shortId = o.optString("sid", "").ifEmpty { null },
                 spiderX = o.optString("spx", "").ifEmpty { null },
                 rawUri = uri
@@ -232,7 +232,7 @@ class SubscriptionParser(
                 security = params["security"],
                 sni = params["sni"],
                 fingerprint = params["fp"],
-                publicKey = params["pbk"],
+                publicKey = sanitizeRealityKey(params["pbk"]),
                 shortId = params["sid"],
                 spiderX = params["spx"],
                 flow = params["flow"],
@@ -484,5 +484,13 @@ class SubscriptionParser(
             lower.contains("trojan://") || lower.contains("ss://") ||
             lower.contains("hysteria2://") || lower.contains("hy2://") ||
             lower.contains("tuic://")
+    }
+
+    private fun sanitizeRealityKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val v = raw.trim()
+        if (v.length < 20) return null
+        if (v.equals("enabled", ignoreCase = true) || v.equals("true", ignoreCase = true) || v == "1") return null
+        return v
     }
 }
