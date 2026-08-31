@@ -21,18 +21,32 @@ class ZenMaxApplication : Application() {
                 val reasons = am.getHistoricalProcessExitReasons(null, 0, 0)
                 val last = reasons.firstOrNull { it.processName == packageName }
                 if (last != null) {
-                    val trace = last.traceInputStream?.bufferedReader()?.readText()?.take(8000) ?: "no trace"
-                    LogCollector.e("App", "Previous exit: reason=${last.reason} status=${last.status} desc=${last.description} time=${last.timestamp} trace:\n$trace")
+                    // reason 5 = REASON_CRASH_NATIVE, status 6 = SIGABRT
+                    LogCollector.e("App", "Previous exit: reason=${last.reason} status=${last.status} desc=${last.description} time=${last.timestamp}")
+                    try {
+                        val bytes = last.traceInputStream?.readBytes()?.take(8000)?.toByteArray()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            // trace is binary tombstone, try decode as utf8 and also hex preview
+                            val text = String(bytes, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E\\n\\r]"), ".").take(8000)
+                            LogCollector.e("App", "trace (sanitized):\n$text")
+                        }
+                    } catch (_: Exception) {}
                 }
             }
         } catch (e: Exception) {
             LogCollector.w("App", "getHistoricalProcessExitReasons failed: ${e.message}")
         }
-        // Also dump crash logcat buffer for our pid (no root needed for own logs)
+        // Capture Go panic from main buffer (not just crash) — SIGABRT panic text is in main, not crash
         try {
-            val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "--buffer=crash", "-t", "200"))
-            val out = proc.inputStream.bufferedReader().readText().take(6000)
-            if (out.isNotBlank()) LogCollector.e("App", "logcat crash buffer:\n$out")
+            val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-t", "800"))
+            val out = proc.inputStream.bufferedReader().readText()
+            // filter relevant lines to keep log short
+            val filtered = out.lines().filter { it.contains("panic", true) || it.contains("libbox", true) || it.contains("FATAL", true) || it.contains("SIGABRT", true) || it.contains("com.zenmax.vpn", true) }.takeLast(80).joinToString("\n")
+            if (filtered.isNotBlank()) LogCollector.e("App", "logcat filtered (panic/libbox):\n$filtered")
+            else {
+                val tail = out.takeLast(4000)
+                if (tail.isNotBlank()) LogCollector.e("App", "logcat tail:\n$tail")
+            }
         } catch (_: Exception) {}
     }
 
