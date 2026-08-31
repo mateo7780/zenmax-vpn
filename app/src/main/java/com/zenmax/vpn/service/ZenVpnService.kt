@@ -111,7 +111,7 @@ class ZenVpnService : VpnService() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
         LogCollector.i(TAG, "Service destroyed")
-        stopVpn()
+        stopVpnSync()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -167,12 +167,34 @@ class ZenVpnService : VpnService() {
         vpnJob = null
 
         serviceScope.launch(Dispatchers.IO) {
-            try { singBoxManager?.stop(); LogCollector.i(TAG, "sing-box stopped") } catch (e: Exception) { Log.e(TAG, "stop sing-box", e) }
+            stopEngine()
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()
             stopSelf()
             LogCollector.i(TAG, "VPN fully stopped")
         }
+    }
+
+    /**
+     * Synchronous teardown for onDestroy() — must NOT relaunch coroutines on a
+     * scope that is about to be cancelled (the old code raced here: onDestroy →
+     * stopVpn() launch(Dispatchers.IO) → scope.cancel() killed the cleanup
+     * mid-flight, leaving libbox running with a dead service reference).
+     */
+    private fun stopVpnSync() {
+        Log.i(TAG, "stopVpnSync")
+        vpnJob?.cancel()
+        vpnJob = null
+        try {
+            singBoxManager?.runnerStopBlocking()
+        } catch (e: Exception) {
+            Log.e(TAG, "stopVpnSync error", e)
+            LogCollector.e(TAG, "stopVpnSync error: ${e.message}")
+        }
+    }
+
+    private suspend fun stopEngine() {
+        try { singBoxManager?.stop() } catch (e: Exception) { Log.e(TAG, "stop sing-box", e) }
     }
 
     // ------------------------------------------------------------------

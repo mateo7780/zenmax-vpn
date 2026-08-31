@@ -305,7 +305,15 @@ class LibboxRunner(
     override fun includeAllNetworks(): Boolean = false
     override fun readWIFIState(): WIFIState? = null
     override fun clearDNSCache() {}
-    override fun localDNSTransport(): io.nekohasekai.libbox.LocalDNSTransport? = null
+    override fun localDNSTransport(): io.nekohasekai.libbox.LocalDNSTransport {
+        // ROOT-CAUSE FIX (SIGABRT on first DNS packet, builds 1.0.7–1.0.9):
+        // libbox only registers the Android platform DNS transport when this returns non-null
+        // (sing-box experimental/libbox/config.go → baseContext). Returning null made
+        // `dns local` fall back to Go's pure-Go resolver → /etc/resolv.conf (absent on Android)
+        // → panic ~125ms after the first inbound DNS packet.
+        // SFA ships bg/LocalResolver.kt (android.net.DnsResolver) for exactly this reason.
+        return ZenLocalResolver
+    }
     override fun sendNotification(notification: io.nekohasekai.libbox.Notification?) {
         LogCollector.d(TAG, "sendNotification: ${notification?.title ?: "null"}")
     }
@@ -387,6 +395,8 @@ class LibboxRunner(
                         if (ifName == lastIfName && idx == lastIdx) return@Thread
                         lastIfName = ifName
                         lastIdx = idx
+                        // Keep ZenLocalResolver pointed at the real default network (like SFA DefaultNetworkMonitor)
+                        ZenLocalResolver.defaultNetwork = network
                         val caps = connectivityManager.getNetworkCapabilities(network)
                         val notMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ?: false
                         interfaceListeners.forEach { l -> try { l.updateDefaultInterface(ifName, idx, notMetered, false) } catch (_: Exception) {} }
@@ -403,7 +413,10 @@ class LibboxRunner(
                 .build()
             connectivityManager.registerNetworkCallback(request, callback)
             // Immediately notify with current activeNetwork like SFA does
-            connectivityManager.activeNetwork?.let { callback.onAvailable(it) }
+            connectivityManager.activeNetwork?.let {
+                ZenLocalResolver.defaultNetwork = it
+                callback.onAvailable(it)
+            }
         } catch (e: Exception) {
             LogCollector.e(TAG, "registerNetworkCallback failed: ${e.message}")
         }

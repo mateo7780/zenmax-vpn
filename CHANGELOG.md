@@ -3,6 +3,23 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.10] - 2026-08-31
+
+### Fixed
+- **ROOT CAUSE of the SIGABRT ~125ms after first DNS packet (builds 1.0.5–1.0.9) — platform DNS transport was never registered:**
+  - libbox registers the Android DNS transport **only if** `PlatformInterface.localDNSTransport()` returns non-null (`sing-box experimental/libbox/config.go → baseContext`)
+  - We returned `null` → `dns final: local` fell back to Go's pure-Go system resolver → reads `/etc/resolv.conf`, which **does not exist on Android** → first inbound DNS query (`inbound DNS packet from 172.19.0.1`) panicked libbox → SIGABRT ~125ms later (tombstone 2026-08-31 17:09:45.578 vs DNS packet .453)
+  - **Fix:** new `ZenLocalResolver` (mirror of SFA `bg/LocalResolver.kt`) using `android.net.DnsResolver`:
+    - `raw() = true` on Android 10+ → wire-format DNS exchange via `DnsResolver.rawQuery` (all record types preserved)
+    - `lookup()` via `DnsResolver.query` (A/AAAA) with `getAllByName` fallback for Android 8/9
+    - `LibboxRunner` feeds it the real default `Network` from the existing network monitor
+  - Side benefit: DNS now actually resolves through the system resolver instead of being dead code
+- **onDestroy race:** `stopVpn()` inside `onDestroy()` launched a coroutine on a scope that was cancelled right after — cleanup could be killed mid-flight. New `stopVpnSync()`/`runnerStopBlocking()` teardown runs synchronously before `serviceScope.cancel()`
+- **APK size:** `abiFilters += "arm64-v8a"` — all-device APK 134MB → arm64-only (~45MB). Modern phones are all arm64
+
+### Build
+- versionCode 16, versionName 1.0.10
+
 ## [1.0.5] - 2026-08-31
 
 ### Fixed

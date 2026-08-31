@@ -389,4 +389,16 @@ class SingBoxManager(private val context: Context) {
             LogCollector.e(TAG, "Error stopping sing-box: ${e.message}")
         }
     }
+
+    /** Blocking stop for onDestroy() — safe to call from any thread, no coroutines needed. */
+    fun runnerStopBlocking() {
+        try {
+            runner?.stop()
+            runner = null
+            state = State.Stopped
+            LogCollector.i(TAG, "sing-box engine stopped (blocking)")
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "Error stopping sing-box (blocking): ${e.message}")
+        }
+    }
 }
