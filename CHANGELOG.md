@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-08-30
+
+### Fixed
+- **Root-cause fix for native crash after `startOrReloadService` (the 3-4s SIGABRT):**
+  - `LibboxRunner.start()` now passes a non-null `OverrideOptions()` — passing `null` panicked Go's `startOrReloadService` before `openTun` even ran
+  - `openTun()` now retains the `ParcelFileDescriptor` in `tunPfd` — previous code returned `pfd.fd` and let the `ParcelFileDescriptor` get GC'd/closed, which invalidated the TUN fd Go was still using
+  - `SetupOptions.workingPath` now uses `getExternalFilesDir(null)` (like SFA's `Application.kt`) instead of `filesDir` — SFA keeps `basePath` on internal storage and `workingPath` on external storage
+  - `cleanup()` / `stop()` now close `tunPfd` deterministically
+
 ## [1.0.1] - 2026-08-30
 
 ### Fixed

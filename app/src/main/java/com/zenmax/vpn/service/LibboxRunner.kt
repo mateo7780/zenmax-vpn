@@ -15,6 +15,7 @@ import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefixIterator
 import io.nekohasekai.libbox.SetupOptions
@@ -41,6 +42,7 @@ class LibboxRunner(
     }
 
     private var commandServer: CommandServer? = null
+    private var tunPfd: android.os.ParcelFileDescriptor? = null
     private val running = AtomicBoolean(false)
     private var libboxInitialized = false
 
@@ -76,7 +78,7 @@ class LibboxRunner(
                 LogCollector.i(TAG, "CommandServer started")
             }
             LogCollector.i(TAG, "Calling startOrReloadService...")
-            commandServer!!.startOrReloadService(configJson, null)
+            commandServer!!.startOrReloadService(configJson, OverrideOptions())
             running.set(true)
             LogCollector.i(TAG, "libbox sing-box STARTED ✓")
         } catch (e: Exception) {
@@ -102,11 +104,13 @@ class LibboxRunner(
     private fun ensureInitialized() {
         if (libboxInitialized) return
         val basePath = context.filesDir.absolutePath
+        val workingPath = context.getExternalFilesDir(null)?.absolutePath ?: basePath
+        try { java.io.File(workingPath).mkdirs() } catch (_: Exception) {}
         val tempPath = context.cacheDir.absolutePath
         try {
             val options = SetupOptions().apply {
                 setBasePath(basePath)
-                setWorkingPath(basePath)
+                setWorkingPath(workingPath)
                 setTempPath(tempPath)
                 setFixAndroidStack(true)
             }
@@ -120,6 +124,8 @@ class LibboxRunner(
     }
 
     private fun cleanup() {
+        try { tunPfd?.close() } catch (_: Exception) {}
+        tunPfd = null
         try { commandServer?.close() } catch (_: Exception) {}
         commandServer = null
         unregisterNetworkMonitor()
@@ -190,6 +196,8 @@ class LibboxRunner(
 
             val pfd = builder.establish() ?: error("VPN permission not granted or TUN setup failed")
             LogCollector.i(TAG, "TUN established: fd=${pfd.fd}")
+            tunPfd?.let { try { it.close() } catch (_: Exception) {} }
+            tunPfd = pfd
             return pfd.fd
         } catch (e: Exception) {
             LogCollector.e(TAG, "openTun FAILED: ${e.message}", e)
