@@ -203,19 +203,14 @@ class SingBoxManager(private val context: Context) {
                     put("172.19.0.1/30")
                     put("fdfe:dcba:9876::1/126")
                 })
-                // Karing-style: `system` stack + jumbo MTU = fastest through the
-                // tunnel. gvisor is a userspace stack (slower); system stack reads
-                // whole packets from the TUN fd, so a bigger MTU means far fewer
-                // syscalls per MB. MTU 9000 is the libbox/SFA/Karing default.
-                // NOTE: the old 1.0.4 "MTU 9000 panics" was a MISDIAGNOSIS — the
-                // real causes were localDNSTransport null (1.0.10),
-                // findConnectionOwner nil (1.0.11) and IPv6 zone prefix (1.0.12),
-                // all fixed and user-confirmed. For TCP-proxy transports the outer
-                // path MTU (1500) is irrelevant: the proxy stream segments itself.
-                put("mtu", 9000)
+                put("mtu", 1500)
                 put("auto_route", true)
                 put("strict_route", true)
-                put("stack", "system")
+                // gvisor + MTU 1500 = the PROVEN working combo (1.0.13, user-confirmed).
+                // The `system` stack (libbox 1.14 AAR) connected but passed NO traffic
+                // on the test device (1.0.14 regression) — reverted. gvisor is a
+                // userspace stack (slower ceiling) but reliable across devices.
+                put("stack", "gvisor")
             })
         })
 

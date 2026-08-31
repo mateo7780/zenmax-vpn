@@ -3,6 +3,17 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.15] - 2026-08-31
+
+### Fixed
+- **1.0.14 regression — connected but NO traffic passed:** the `system` TUN stack
+  (libbox 1.14 AAR) established the VPN and stayed connected but forwarded zero
+  traffic on the test device. Reverted to the proven combo: **`gvisor` + MTU 1500**
+  (same as 1.0.13, user-confirmed working). DNS/FakeIP/QUIC fixes from 1.0.13 kept.
+  `openTun` MTU cap back to 1500. Keep-alive of the 1.0.14 experiment in history:
+  `system` stack needs further investigation (likely needs `endpoint_independent_nat`
+  or different route handling in libbox 1.14) before it can be offered as a setting.
+
 ## [1.0.14] - 2026-08-31
 
 ### Changed
