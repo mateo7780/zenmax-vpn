@@ -360,34 +360,39 @@ class LibboxRunner(
 
     private fun registerNetworkMonitor() {
         if (networkCallback != null) return
-        // Like SFA DefaultNetworkMonitor: report actual interfaceName + index, retry on race
+        // Like SFA DefaultNetworkMonitor: report actual interfaceName + index, dedup + no sleep on main thread
+        var lastIfName: String? = null
+        var lastIdx: Int = -2
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { notifyDefaultInterface(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { notifyDefaultInterface(network) }
             override fun onLinkPropertiesChanged(network: Network, linkProps: android.net.LinkProperties) { notifyDefaultInterface(network) }
             override fun onLost(network: Network) {
-                // Check if lost network was the default; SFA just re-checks activeNetwork
                 val active = connectivityManager.activeNetwork
                 if (active != null) notifyDefaultInterface(active) else {
+                    lastIfName = ""
+                    lastIdx = -1
                     interfaceListeners.forEach { l -> try { l.updateDefaultInterface("", -1, false, false) } catch (_: Exception) {} }
                 }
             }
             private fun notifyDefaultInterface(network: Network) {
-                // Retry like SFA: linkProperties may be null right after switch
-                for (times in 0 until 10) {
-                    val linkProps = connectivityManager.getLinkProperties(network)
-                    if (linkProps == null) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
-                    val ifName = linkProps.interfaceName
-                    if (ifName == null) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
-                    var idx = -1
-                    try { idx = JavaNetworkInterface.getByName(ifName)?.index ?: -1 } catch (_: Exception) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
-                    if (idx == -1) { try { Thread.sleep(100) } catch (_: Exception) {}; continue }
-                    val caps = connectivityManager.getNetworkCapabilities(network)
-                    val notMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ?: false
-                    interfaceListeners.forEach { l -> try { l.updateDefaultInterface(ifName, idx, notMetered, false) } catch (_: Exception) {} }
-                    LogCollector.d(TAG, "updateDefaultInterface: $ifName idx=$idx notMetered=$notMetered")
-                    return
-                }
+                // Don't block callback thread — run check off-thread and dedup
+                Thread {
+                    try {
+                        val linkProps = connectivityManager.getLinkProperties(network) ?: return@Thread
+                        val ifName = linkProps.interfaceName ?: return@Thread
+                        var idx = -1
+                        try { idx = JavaNetworkInterface.getByName(ifName)?.index ?: -1 } catch (_: Exception) { return@Thread }
+                        if (idx == -1) return@Thread
+                        if (ifName == lastIfName && idx == lastIdx) return@Thread
+                        lastIfName = ifName
+                        lastIdx = idx
+                        val caps = connectivityManager.getNetworkCapabilities(network)
+                        val notMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ?: false
+                        interfaceListeners.forEach { l -> try { l.updateDefaultInterface(ifName, idx, notMetered, false) } catch (_: Exception) {} }
+                        LogCollector.d(TAG, "updateDefaultInterface: $ifName idx=$idx notMetered=$notMetered")
+                    } catch (_: Exception) {}
+                }.start()
             }
         }
         networkCallback = callback

@@ -154,7 +154,7 @@ class SingBoxManager(private val context: Context) {
                     put("detour", "direct")
                 })
             })
-            put("final", "remote")
+            put("final", "local")
         })
 
         // TUN inbound
