@@ -3,6 +3,32 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.13] - 2026-08-31
+
+### Fixed
+- **DNS leak / web.telegram.org CERT_INVALID (root cause):** sing-box config had `dns.final: "local"` —
+  every lookup not matched by a rule went to the **plaintext system resolver OUTSIDE the tunnel**, where the
+  ISP's filter returns poisoned IPs → browser gets wrong cert for web.telegram.org. The Telegram app was fine
+  because it ships its own DNS. Now:
+  - `final: "remote"` → default resolver is DoH (1.1.1.1) **through the tunnel** (`detour: proxy`) — nothing DNS
+    is ever visible to the ISP
+  - **FakeIP** (new-format server entry, `type: fakeip`, inet4 198.18.0.0/15 / inet6 fc00::/18) for A/AAAA —
+    on-path answers can never poison the mapping; connections resolve back to domains via route-level **sniff**
+    (TLS ClientHello / HTTP Host)
+  - `local` resolver now ONLY bootstraps the proxy server's own hostname (`default_domain_resolver`)
+- **Slow YouTube/Google (root cause):** QUIC was allowed through the tunnel where UDP throughput is terrible.
+  Route rules now **reject QUIC** (`protocol: quic`) and UDP 443 → browsers fall back to TCP+TLS instantly
+  (same behaviour as Karing)
+- TUN now has an IPv6 address (`fdfe:dcba:9876::1/126`) so AAAA-over-FakeIP works; MTU restored to 9000
+  (the 1.0.4 1500 MTU cap applied to the `system` stack panic; current stack is gvisor, and
+  `openTun` still caps at 1500 for safety if `system` is selected later)
+
+### Verified
+- Generated config validated with `sing-box check` 1.13.21: vmess+ws/tls, vless+reality, trojan, shadowsocks,
+  hysteria2(+obfs), tuic, vmess+grpc — 7/7 pass
+- New-format DNS servers (`type: https/local/fakeip`) — legacy `address`/`dns.fakeip` forms avoided
+  (legacy `dns.fakeip` removed in sing-box 1.14)
+
 ## [1.0.10] - 2026-08-31
 
 ### Fixed

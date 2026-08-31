@@ -129,6 +129,17 @@ class SingBoxManager(private val context: Context) {
     /**
      * Build sing-box config JSON for the given server.
      * Format verified with `sing-box check` 1.13.21 — all protocol shapes pass 12/12.
+     *
+     * DNS hardening (matches Karing behaviour):
+     *  - ALL DNS goes through the tunnel: remote https server via `proxy` detour,
+     *    `final: "remote"` — the local/plaintext resolver is never the default.
+     *    Previously `final: "local"` leaked DNS outside the tunnel → ISP DNS
+     *    poisoning → web.telegram.org CERT_INVALID errors.
+     *  - FakeIP for non-direct domains: avoids DNS result leaking to apps and
+     *    keeps the resolved address inside the tunnel address space.
+     *  - QUIC blocked at route level: Google/YouTube prefer QUIC (UDP 443) which
+     *    is slow through the tunnel; rejecting it forces browsers onto TCP+TLS
+     *    where throughput is far better (same as Karing's default behaviour).
      */
     fun generateConfig(server: VpnServer): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
@@ -142,19 +153,44 @@ class SingBoxManager(private val context: Context) {
         // DNS — new format required by sing-box 1.12+ (legacy `address` servers FATAL in 1.13+)
         config.put("dns", JSONObject().apply {
             put("servers", JSONArray().apply {
+                // Encrypted DNS THROUGH the tunnel — never visible to the ISP.
                 put(JSONObject().apply {
                     put("type", "https")
                     put("tag", "remote")
                     put("server", "1.1.1.1")
                     put("detour", "proxy")
                 })
+                // Only used for bootstrapping the proxy server's own domain
+                // (default_domain_resolver) — a single plaintext lookup of the
+                // proxy host cannot be avoided without an IP-address entry.
                 put(JSONObject().apply {
                     put("type", "local")
                     put("tag", "local")
                     put("detour", "direct")
                 })
+                // FakeIP DNS server (new-style type server, sing-box 1.12+).
+                // Hands out synthetic addresses for proxied domains so upstream
+                // DNS answers can never be poisoned and connections always stay
+                // inside the tunnel. The legacy top-level `dns.fakeip` object was
+                // removed in 1.14 — must be a server entry, NOT a `fakeip` object.
+                put(JSONObject().apply {
+                    put("type", "fakeip")
+                    put("tag", "fakeip")
+                    put("inet4_range", "198.18.0.0/15")
+                    put("inet6_range", "fc00::/18")
+                })
             })
-            put("final", "local")
+            put("rules", JSONArray().apply {
+                // Resolve A/AAAA via FakeIP — everything else (HTTPS/SVCB etc.)
+                // goes to `final` (remote, in-tunnel) so clients get no real IPs.
+                put(JSONObject().apply {
+                    put("query_type", JSONArray().apply {
+                        put("A"); put("AAAA")
+                    })
+                    put("server", "fakeip")
+                })
+            })
+            put("final", "remote")
         })
 
         // TUN inbound
@@ -165,8 +201,9 @@ class SingBoxManager(private val context: Context) {
                 put("interface_name", "tun0")
                 put("address", JSONArray().apply {
                     put("172.19.0.1/30")
+                    put("fdfe:dcba:9876::1/126")
                 })
-                put("mtu", 1500)
+                put("mtu", 9000)
                 put("auto_route", true)
                 put("strict_route", true)
                 put("stack", "gvisor")
@@ -174,6 +211,7 @@ class SingBoxManager(private val context: Context) {
             })
         })
 
+        // Outbounds: proxy + direct + block.
         config.put("outbounds", JSONArray().apply {
             put(buildOutbound(server))
             put(JSONObject().apply {
@@ -186,11 +224,27 @@ class SingBoxManager(private val context: Context) {
             })
         })
 
+        // Route-level sniff: FakeIP requires domain sniffing (TLS ClientHello /
+        // HTTP Host) so sing-box can map a connection to a fake-IP's real domain.
         config.put("route", JSONObject().apply {
             put("rules", JSONArray().apply {
                 put(JSONObject().apply {
+                    put("action", "sniff")
+                })
+                put(JSONObject().apply {
                     put("protocol", "dns")
                     put("action", "hijack-dns")
+                })
+                // Block QUIC (UDP 443) — forces browsers onto TCP where tunnel
+                // throughput is much better (Karing does the same).
+                put(JSONObject().apply {
+                    put("protocol", "quic")
+                    put("action", "reject")
+                })
+                put(JSONObject().apply {
+                    put("port", 443)
+                    put("network", "udp")
+                    put("action", "reject")
                 })
             })
             put("auto_detect_interface", false)
