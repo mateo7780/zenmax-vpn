@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.zenmax.vpn.BuildConfig
 import com.zenmax.vpn.log.LogCollector
 
 /**
@@ -58,10 +59,17 @@ fun LogsScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Logs (${entries.size})",
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Column {
+                    Text(
+                        "Logs (${entries.size})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Refresh
                     IconButton(onClick = { refreshTrigger++ }) {

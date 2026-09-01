@@ -78,4 +78,37 @@ interface ServerDao {
 
     @Query("SELECT * FROM servers WHERE latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastestReachable(): Server?
+
+    @Query("SELECT * FROM servers WHERE profileId = :profileId AND latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
+    suspend fun getFastestReachableByProfile(profileId: Long): Server?
+
+    @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC LIMIT 1")
+    suspend fun getFastestByProfile(profileId: Long): Server?
+
+    // ── Live probe state ────────────────────────────────────────────
+
+    @Query("SELECT * FROM servers ORDER BY latencyMs ASC, name ASC")
+    fun observeAllByLatency(): kotlinx.coroutines.flow.Flow<List<Server>>
+
+    @Query(
+        "UPDATE servers SET " +
+        "latencyMs = :latency, latencyTestedAt = :testedAt, " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "WHERE id = :id"
+    )
+    suspend fun updateProbeResult(
+        id: Long,
+        latency: Int,
+        testedAt: Long,
+        probeSource: String,
+    )
+
+    @Query("UPDATE servers SET isTesting = 1 WHERE id IN (:ids)")
+    suspend fun setTesting(ids: List<Long>)
+
+    @Query("UPDATE servers SET isTesting = 0 WHERE id IN (:ids)")
+    suspend fun clearTesting(ids: List<Long>)
+
+    @Query("UPDATE servers SET latencyDirty = 1 WHERE id IN (:ids)")
+    suspend fun markDirty(ids: List<Long>)
 }

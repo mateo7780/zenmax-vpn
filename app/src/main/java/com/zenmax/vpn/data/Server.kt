@@ -123,7 +123,15 @@ data class Server(
     /** Epoch millis of last latency test. */
     val latencyTestedAt: Long = 0L,
     /** Whether this server is currently selected. */
-    val isSelected: Boolean = false
+    val isSelected: Boolean = false,
+
+    // ── Live probe status (filled by LatencyProbeService) ─────────
+    /** Last real probe source: "core" | "cold" | "" (never probed). */
+    val lastProbeSource: String = "",
+    /** In-flight test marker — set true while a probe is running. */
+    val isTesting: Boolean = false,
+    /** Whether the latency result is fresh (within probeMaxAgeMs). */
+    val latencyDirty: Boolean = true,
 ) {
     companion object {
         const val PROTOCOL_VLESS = "vless"

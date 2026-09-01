@@ -1,5 +1,6 @@
 package com.zenmax.vpn.data
 
+import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -119,19 +120,74 @@ class Repository(
         serverDao.getByProfile(profileId).ifEmpty { toInsert }
     }
 
-    // ── Latency ─────────────────────────────────────────────────
+    // ── Latency (real url-test via libbox core OR cold TCP ping) ───
 
     /**
-     * Test latency for all servers (via generate_204) and persist results.
-     * Returns map of serverId → latencyMs.
+     * Probe sweep driven by the UI ⚡ button.
+     *
+     * Delegates to [LatencyProbeService] which selects the real url-test path when the
+     * sing-box core is running, or falls back to concurrent TCP ping when it isn't.
+     * Every finished probe is persisted via [ServerDao.updateProbeResult] and delivered
+     * to the UI live.
      */
-    suspend fun testAllLatencies(timeoutMs: Long = 5000): Map<Long, Int> = withContext(Dispatchers.IO) {
+    suspend fun testAllLatenciesReal(
+        vpnRunning: Boolean,
+        coreAccess: LatencyProbeService.CoreAccess? = null,
+        coreTags: Map<Long, String> = emptyMap(),
+        timeoutMs: Long = 15_000,
+        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
+    ) {
+        val probe = LatencyProbeService()
         val servers = serverDao.getAll()
-        val results = parser.testLatencies(servers, timeoutMs)
-        results.forEach { (id, latency) ->
-            serverDao.updateLatency(id, latency, System.currentTimeMillis())
+        if (servers.isEmpty()) return
+        serverDao.setTesting(servers.map { it.id })
+        try {
+            probe.probeAll(
+                servers = servers,
+                vpnRunning = vpnRunning,
+                coreAccess = coreAccess,
+                coreTags = coreTags,
+                timeoutMs = timeoutMs,
+            ) { res ->
+                // persist each result as it lands
+                serverDao.updateProbeResult(
+                    res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
+                )
+                onProgress(res)
+            }
+        } finally {
+            serverDao.clearTesting(servers.map { it.id })
         }
-        results
+    }
+
+    suspend fun testLatenciesForProfile(
+        profileId: Long,
+        vpnRunning: Boolean,
+        coreAccess: LatencyProbeService.CoreAccess? = null,
+        coreTags: Map<Long, String> = emptyMap(),
+        timeoutMs: Long = 15_000,
+        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
+    ) {
+        val probe = LatencyProbeService()
+        val servers = serverDao.getByProfile(profileId)
+        if (servers.isEmpty()) return
+        serverDao.setTesting(servers.map { it.id })
+        try {
+            probe.probeAll(
+                servers = servers,
+                vpnRunning = vpnRunning,
+                coreAccess = coreAccess,
+                coreTags = coreTags,
+                timeoutMs = timeoutMs,
+            ) { res ->
+                serverDao.updateProbeResult(
+                    res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
+                )
+                onProgress(res)
+            }
+        } finally {
+            serverDao.clearTesting(servers.map { it.id })
+        }
     }
 
     suspend fun testLatency(serverId: Long, timeoutMs: Long = 5000): Int? = withContext(Dispatchers.IO) {

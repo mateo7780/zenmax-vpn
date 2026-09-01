@@ -36,21 +36,116 @@ class LibboxRunner(
     private val vpnService: VpnService
 ) : PlatformInterface, CommandServerHandler {
 
+    /**
+     * Abstraction exposed to [com.zenmax.vpn.engine.LatencyProbeService] so the
+     * probe layer can read live outbound delay snapshots pushed by the sing-box
+     * core, without coupling to the libbox CommandClient internals.
+     */
+    data class OutboundInfo(val tag: String, val delayMs: Int)
+
+    /**
+     * Callback so the UI / SingBoxManager can be notified of live outbound probe
+     * delays pushed by the core over SubscribeOutbounds.
+     */
+    interface ProbeListener { fun onProbeProgress(tag: String, delayMs: Int) }
+    private val probeListeners = java.util.concurrent.CopyOnWriteArraySet<ProbeListener>()
+
     companion object {
         private const val TAG = "LibboxRunner"
         private const val CONFIG_FILE = "sing-box-config.json"
     }
 
     private var commandServer: CommandServer? = null
+    private var commandClient: io.nekohasekai.libbox.CommandClient? = null
+    private var commandClientConnected = false
     private var tunPfd: android.os.ParcelFileDescriptor? = null
-    private val running = AtomicBoolean(false)
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
     private var libboxInitialized = false
 
-    private val interfaceListeners = mutableSetOf<InterfaceUpdateListener>()
+    /** Live snapshot of outbound delays, updated by the core via writeOutbounds. */
+    private val _outbounds = kotlinx.coroutines.flow.MutableStateFlow<List<OutboundInfo>>(emptyList())
+    val outbounds: kotlinx.coroutines.flow.StateFlow<List<OutboundInfo>> = _outbounds
+
+    private val interfaceListeners = java.util.concurrent.CopyOnWriteArraySet<InterfaceUpdateListener>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val connectivityManager by lazy {
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+
+    /** Lazily-attach a CommandClient (connected in start(), disconnected in stop()). */
+    private fun attachCommandClient(onConnected: () -> Unit) {
+        if (commandClient != null) return
+        try {
+            val handler = object : io.nekohasekai.libbox.CommandClientHandler {
+                override fun connected() {
+                    commandClientConnected = true
+                    LogCollector.i(TAG, "CommandClient connected")
+                    onConnected()
+                }
+                override fun disconnected(message: String) {
+                    commandClientConnected = false
+                    LogCollector.w(TAG, "CommandClient disconnected: $message")
+                }
+                override fun writeOutbounds(iterator: io.nekohasekai.libbox.OutboundGroupItemIterator) {
+                    val list = mutableListOf<OutboundInfo>()
+                    while (iterator.hasNext()) {
+                        try {
+                            val item = iterator.next()
+                            list.add(OutboundInfo(item.tag, item.urlTestDelay))
+                        } catch (_: Exception) { break }
+                    }
+                    _outbounds.value = list
+                    list.forEach { probeListeners.forEach { l -> l.onProbeProgress(it.tag, it.delayMs) } }
+                }
+                override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {
+                    // groups carry nested OutboundGroupItem; we only need delay snapshots,
+                    // which arrive via writeOutbounds. No-op here.
+                }
+                override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {}
+                override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator) {}
+                override fun clearLogs() {}
+                override fun setDefaultLogLevel(level: Int) {}
+                override fun initializeClashMode(m: io.nekohasekai.libbox.StringIterator, mode: String) {}
+                override fun updateClashMode(mode: String) {}
+                override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {}
+            }
+            val opts = io.nekohasekai.libbox.CommandClientOptions()
+            val client = io.nekohasekai.libbox.CommandClient(handler, opts)
+            client.connect()
+            commandClient = client
+            LogCollector.i(TAG, "CommandClient created + connected")
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "attachCommandClient failed: ${e.message}")
+        }
+    }
+
+    private fun detachCommandClient() {
+        try { commandClient?.disconnect() } catch (_: Exception) {}
+        commandClient = null
+        commandClientConnected = false
+    }
+
+    fun addProbeListener(l: ProbeListener) { probeListeners.add(l) }
+    fun removeProbeListener(l: ProbeListener) { probeListeners.remove(l) }
+
+    /**
+     * Issue a real url-test against the running sing-box core for the outbound
+     * with the given tag.  Delegates to [commandClient.urlTest].
+     *
+     * Should be called on a background thread — the core performs a real HTTP
+     * request to `https://www.gstatic.com/generate_204` through the outbound.
+     */
+    fun urlTest(tag: String): Result<Unit> = try {
+        val client = commandClient
+        if (client == null || !commandClientConnected) {
+            Result.failure(IllegalStateException("CommandClient not connected"))
+        } else {
+            client.urlTest(tag)
+            Result.success(Unit)
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     fun start(configJson: String) {
@@ -80,6 +175,8 @@ class LibboxRunner(
             LogCollector.i(TAG, "Calling startOrReloadService...")
             commandServer!!.startOrReloadService(configJson, OverrideOptions())
             running.set(true)
+            // attach CommandClient (libbox 1.14 in-process gRPC) for url-test probing
+            attachCommandClient { _outbounds.value = emptyList() }
             LogCollector.i(TAG, "libbox sing-box STARTED ✓")
         } catch (e: Exception) {
             running.set(false)
@@ -92,6 +189,7 @@ class LibboxRunner(
     fun stop() {
         if (!running.getAndSet(false)) return
         LogCollector.i(TAG, "Stopping...")
+        detachCommandClient()
         try { commandServer?.closeService() } catch (e: Exception) {
             LogCollector.e(TAG, "Error closing service: ${e.message}")
         }
