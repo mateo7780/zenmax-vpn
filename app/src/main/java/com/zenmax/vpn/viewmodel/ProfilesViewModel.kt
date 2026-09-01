@@ -77,6 +77,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun toggleProfileEnabled(profile: Profile) {
+        viewModelScope.launch {
+            val newVal = !profile.isEnabled
+            profileDao.setEnabled(profile.id, newVal)
+            // keep UI in sync — Room Flow will emit new list automatically
+        }
+    }
+
     fun refreshProfile(profile: Profile) {
         viewModelScope.launch {
             _isLoading.value = true

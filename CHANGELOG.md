@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.34] - 2026-09-01
+### Added
+- **سوییچ فعال/غیرفعال پروفایل:** هر کارت پروفایل حالا سوییچ «فعال» دارد (روشن/خاموش). خاموش = `isEnabled=false` در DB، Badge میشه `off`، دکمه `⚡ Test` غیرفعال و پیام توضیح. `ProfileDao.setEnabled(id, enabled)` + `ProfilesViewModel.toggleProfileEnabled()` اضافه شد.
+
 ## [1.0.33] - 2026-09-01
 ### Fixed
 - **ریشه پینگ 0 کاذب (سالم ولی timeout):** TLS handshake سرد با `TrustManager` پیش‌فرض، سرورهای Reality/insecure را حتی با TCP باز، به خاطر cert نامعتبر `0` می‌کرد → بعضی `timeout`ها واقعا کانکت می‌شدن. فیکس: `SSLContext` با `trust-all X509TrustManager` + `endpointIdentification=null` + SNI، و اگر handshake باز هم فیل شد ولی TCP بازه، **TCP latency برگردونده میشه** نه `0`. برای HY2/TUIC (QUIC/UDP) تست UDP (`DatagramSocket.connect`) با fallback به TCP — دیگه TCP-only false-negative ندارن.

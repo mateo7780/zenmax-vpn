@@ -43,4 +43,7 @@ interface ProfileDao {
 
     @Query("UPDATE profiles SET lastUpdated = :timestamp, serverCount = :count, contentHash = :hash WHERE id = :id")
     suspend fun updateSyncMeta(id: Long, timestamp: Long, count: Int, hash: String?)
+
+    @Query("UPDATE profiles SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
 }

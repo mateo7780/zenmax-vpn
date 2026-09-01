@@ -67,6 +67,7 @@ fun ProfilesScreen(
                             onEdit = { editTarget = profile },
                             onDelete = { confirmDelete = profile },
                             onRefresh = { vm.refreshProfile(profile) },
+                            onToggle = { vm.toggleProfileEnabled(profile) },
                             onViewServers = onNavigateToServers,
                             onProbe = {
                                 vm.probeProfileServers(
@@ -111,6 +112,7 @@ private fun ProfileCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onRefresh: () -> Unit,
+    onToggle: () -> Unit,
     onProbe: () -> Unit,
     onViewServers: () -> Unit
 ) {
@@ -122,20 +124,29 @@ private fun ProfileCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = if (profile.isEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(profile.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                Badge { Text(profile.serverCount.toString() + " nodes") }
+                Badge(containerColor = if (profile.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline) { Text(if (profile.isEnabled) profile.serverCount.toString() + " nodes" else "off") }
             }
             Spacer(Modifier.height(6.dp))
             Text(dateStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
+            // فعال/غیرفعال سوییچ
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("فعال", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (profile.isEnabled) "روشن" else "خاموش", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = profile.isEnabled, onCheckedChange = { onToggle() })
+            }
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sync") }
-                // ⚡ per-profile bulk latency test
+                // ⚡ per-profile bulk latency test — disabled when profile off
                 FilledTonalButton(
                     onClick = onProbe,
-                    enabled = !isProbing && profile.serverCount > 0,
+                    enabled = !isProbing && profile.serverCount > 0 && profile.isEnabled,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                 ) {
@@ -154,6 +165,10 @@ private fun ProfileCard(
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Text("Testing ${profile.serverCount} servers…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            if (!profile.isEnabled) {
+                Spacer(Modifier.height(6.dp))
+                Text("این پروفایل غیرفعال است — سرورهایش در Auto و لیست اصلی نادیده گرفته می‌شوند.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }
