@@ -61,7 +61,7 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
         }
     }
     // Last resort: strip binary chars but keep readable Persian/emoji part
-    val cleaned = n.replace(Regex("[\uFFFD\u25A7]"), "").replace("�", "").replace("⬧", "").replace(Regex("[\x00-\x1F\x7F-\x9F]"), "").trim()
+    val cleaned = n.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
     if (cleaned.length >= 2) return cleaned
     return s.address
 }

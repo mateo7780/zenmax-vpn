@@ -27,7 +27,7 @@ class ZenMaxApplication : Application() {
                         val bytes = last.traceInputStream?.readBytes()?.take(8000)?.toByteArray()
                         if (bytes != null && bytes.isNotEmpty()) {
                             // trace is binary tombstone, try decode as utf8 and also hex preview
-                            val text = String(bytes, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E\\n\\r]"), ".").take(8000)
+                            val text = String(bytes, Charsets.UTF_8).replace(Regex("[^\u0020-\u007E\n\r]"), ".").take(8000)
                             LogCollector.e("App", "trace (sanitized):\n$text")
                         }
                     } catch (_: Exception) {}

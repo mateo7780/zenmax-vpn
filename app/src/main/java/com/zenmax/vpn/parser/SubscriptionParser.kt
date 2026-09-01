@@ -484,7 +484,7 @@ class SubscriptionParser(
             if (isValidDisplayName(repaired) && repaired.length >= 2) return repaired
         } catch (_: Exception) {}
         // Last resort: strip binary chars but keep readable part (Persian/emoji/spaces)
-        val cleaned = t.replace(Regex("[\uFFFD\u25A7]"), "").replace(Regex("[\x00-\x1F\x7F-\x9F]"), "").replace("�", "").trim()
+        val cleaned = t.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
         if (cleaned.length >= 2 && cleaned.any { it.code > 0x20 }) return cleaned
         // Only if nothing readable remains, fallback to host:port
         return fallback
