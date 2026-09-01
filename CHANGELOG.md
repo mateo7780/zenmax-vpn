@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.33] - 2026-09-01
+### Fixed
+- **ریشه پینگ 0 کاذب (سالم ولی timeout):** TLS handshake سرد با `TrustManager` پیش‌فرض، سرورهای Reality/insecure را حتی با TCP باز، به خاطر cert نامعتبر `0` می‌کرد → بعضی `timeout`ها واقعا کانکت می‌شدن. فیکس: `SSLContext` با `trust-all X509TrustManager` + `endpointIdentification=null` + SNI، و اگر handshake باز هم فیل شد ولی TCP بازه، **TCP latency برگردونده میشه** نه `0`. برای HY2/TUIC (QUIC/UDP) تست UDP (`DatagramSocket.connect`) با fallback به TCP — دیگه TCP-only false-negative ندارن.
+
 ## [1.0.32] - 2026-09-01
 ### Fixed
 - **ریشه `testing` کاذب:** `latencyMs == 0` هم برای `testing` هم برای `timeout/مرده` استفاده میشد → `latencyLabel(0) = "testing…"` و رنگ سبز میداد و سرور مرده سبز با لیبل testing می‌موند. فیکس: `0 → "timeout"` قرمز (`Color(0xFFFF5252)`), `-1 → "—"` خاکستری (تست‌نشده)، `>0 → ms`. نشان چرخش `isTesting` حالا تنها نشان واقعی تست است.

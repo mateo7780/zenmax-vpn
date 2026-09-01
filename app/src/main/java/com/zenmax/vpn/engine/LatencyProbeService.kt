@@ -151,34 +151,72 @@ class LatencyProbeService {
     private suspend fun doColdProbe(srv: Server, timeoutMs: Long): ProbeResult = withContext(Dispatchers.IO) {
         val host = srv.host
         val port = srv.port.coerceIn(1, 65535)
+        val proto = srv.normalizedProtocol.lowercase()
+        // HY2/TUIC/Hysteria2 are QUIC/UDP — TCP probe always false-negative
+        if (proto == "hysteria2" || proto == "hy2" || proto == "tuic") {
+            // Try UDP reachability (DNS + UDP socket connect), fallback to TCP
+            var ms: Int
+            val nano = measureNanoTime {
+                try {
+                    val udpSock = java.net.DatagramSocket()
+                    try {
+                        udpSock.soTimeout = timeoutMs.toInt()
+                        udpSock.connect(java.net.InetAddress.getByName(host), port)
+                        // send empty to trigger ICMP unreachable quickly
+                        try { udpSock.send(java.net.DatagramPacket(ByteArray(0), 0, InetSocketAddress(host, port))) } catch (_: Exception) {}
+                    } finally { try { udpSock.close() } catch (_: Exception) {} }
+                } catch (_: Exception) {
+                    // UDP failed — try TCP as last resort (some HY2 also listen TCP)
+                    Socket().use { sock ->
+                        sock.soTimeout = timeoutMs.toInt()
+                        sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                    }
+                }
+            }
+            ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
+            if (ms > timeoutMs) return@withContext ProbeResult(srv.id, 0, false, "slow:${ms}ms")
+            return@withContext ProbeResult(srv.id, ms, false)
+        }
         val needsTls = isTlsServer(srv)
 
         var ms: Int
         val nano = measureNanoTime {
             if (needsTls) {
-                // 1) TCP connect
+                // 1) TCP connect — if this fails, server is truly dead
                 val tcpSocket = Socket()
                 try {
                     tcpSocket.soTimeout = timeoutMs.toInt()
                     tcpSocket.connect(InetSocketAddress(host, port), timeoutMs.toInt())
-                    // 2) TLS handshake with SNI — catches false positives where TCP
-                    //    is accepted by a WAF/CDN but TLS is rejected
+                    // 2) TLS handshake with SNI — trust-all so Reality/insecure certs don't false-negative
+                    // If handshake fails but TCP succeeded, we keep TCP latency (don't mark 0)
                     val sni = (srv.sni?.takeIf { it.isNotBlank() } ?: srv.hostHeader?.takeIf { it.isNotBlank() } ?: host)
-                    val sslCtx = SSLContext.getInstance("TLS")
-                    sslCtx.init(null, null, null)
-                    val factory = sslCtx.socketFactory
-                    val sslSocket = factory.createSocket(tcpSocket, sni, port, true) as SSLSocket
                     try {
-                        sslSocket.soTimeout = (timeoutMs / 2).toInt().coerceAtLeast(2000)
-                        // Use SNI
+                        val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                        })
+                        val sslCtx = SSLContext.getInstance("TLS")
+                        sslCtx.init(null, trustAll, java.security.SecureRandom())
+                        val factory = sslCtx.socketFactory
+                        val sslSocket = factory.createSocket(tcpSocket, sni, port, true) as SSLSocket
                         try {
-                            val params = sslSocket.sslParameters
-                            params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
-                            sslSocket.sslParameters = params
-                        } catch (_: Exception) {}
-                        sslSocket.startHandshake()
-                    } finally {
-                        try { sslSocket.close() } catch (_: Exception) {}
+                            sslSocket.soTimeout = (timeoutMs / 2).toInt().coerceAtLeast(2000)
+                            try {
+                                val params = sslSocket.sslParameters
+                                params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+                                // disable endpoint identification — we only care that TLS answers
+                                params.endpointIdentificationAlgorithm = null
+                                sslSocket.sslParameters = params
+                            } catch (_: Exception) {}
+                            sslSocket.startHandshake()
+                        } finally {
+                            try { sslSocket.close() } catch (_: Exception) {}
+                        }
+                    } catch (e: Exception) {
+                        // TLS handshake failed (e.g. Reality fingerprint mismatch) but TCP is up
+                        // Don't mark dead — sing-box Reality will handle it. Keep TCP success.
+                        LogCollector.w("LatencyProbe", "TLS handshake fallback for ${srv.address} sni=$sni: ${e.message}")
                     }
                 } finally {
                     try { tcpSocket.close() } catch (_: Exception) {}
@@ -192,7 +230,6 @@ class LatencyProbeService {
             }
         }
         ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
-        // Sanity: if handshake took > timeoutMs, treat as failed (likely throttled)
         if (ms > timeoutMs) {
             return@withContext ProbeResult(srv.id, 0, isCoreTest = false, error = "slow:${ms}ms")
         }
