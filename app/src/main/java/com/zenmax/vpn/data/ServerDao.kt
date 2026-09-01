@@ -16,6 +16,9 @@ interface ServerDao {
     @Query("SELECT * FROM servers ORDER BY latencyMs ASC, name ASC")
     fun observeAll(): Flow<List<Server>>
 
+    @Query("SELECT * FROM servers ORDER BY id ASC")
+    fun observeAllUnsorted(): Flow<List<Server>>
+
     @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC, name ASC")
     fun observeByProfile(profileId: Long): Flow<List<Server>>
 

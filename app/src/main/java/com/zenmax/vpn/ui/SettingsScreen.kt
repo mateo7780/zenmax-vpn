@@ -15,6 +15,16 @@ object AppSettings {
     const val PREFS = "zenmax_settings"
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
     const val KEY_AUTO_CONNECT = "auto_connect"
+    const val KEY_SORT_BY_PING = "sort_by_ping"
+
+    fun isSortByPingEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SORT_BY_PING, false)
+
+    fun setSortByPingEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_SORT_BY_PING, enabled).apply()
+    }
 
     fun isAggressiveFragmentEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -27,7 +27,18 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
+    var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     val fastest = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+
+    // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
+    val displayedServers = remember(servers, sortByPing) {
+        if (!sortByPing) servers
+        else servers.sortedWith(compareBy(
+            { if (it.latencyMs <= 0) 1 else 0 }, // تست‌نشده/ناموفق آخر
+            { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
+            { it.name.lowercase() }
+        ))
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) }) { padding ->
         if (servers.isEmpty()) {
@@ -77,7 +88,30 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                         }
                     }
                 }
-                items(servers, key = { it.id }) { s ->
+                // سورت بر اساس پینگ — toggle
+                item(key = "sort_toggle") {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("مرتب‌سازی بر اساس پینگ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (sortByPing) "کمترین ping اول • تست‌نشده آخر" else "ترتیب پیش‌فرض (درج)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = sortByPing, onCheckedChange = {
+                                sortByPing = it
+                                AppSettings.setSortByPingEnabled(ctx, it)
+                            })
+                        }
+                    }
+                }
+                items(displayedServers, key = { it.id }) { s ->
                     ServerRow(s, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }

@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.31] - 2026-09-01
+### Added
+- **سورت بر اساس پینگ (Servers):** سوییچ «مرتب‌سازی بر اساس پینگ» در بالای لیست Servers. خاموش: ترتیب درج اولیه، روشن: کمترین `latencyMs` اول و `0/-1` (تست‌نشده/ناموفق) آخر؛ انتخاب در `SharedPreferences` ذخیره می‌شود (`sort_by_ping`).
+
 ## [1.0.30] - 2026-09-01
 ### Fixed
 - **کندی تست پروفایل:** تایم‌اوت هر سرور `5s → 3s` و هم‌زمانی `10 → 20` شد؛ برای ۱۲۲ سرور از ~۸۰ ثانیه به ~۳۰ ثانیه کاهش یافت. هر پراب با `withTimeout` محدود است.
