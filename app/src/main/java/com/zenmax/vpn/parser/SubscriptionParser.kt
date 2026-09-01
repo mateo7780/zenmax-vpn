@@ -466,24 +466,28 @@ class SubscriptionParser(
     private fun sanitizeTag(rawDecoded: String, fallback: String): String {
         val t = rawDecoded.trim()
         if (t.isEmpty()) return fallback
-        if (!isValidDisplayName(t)) {
-            // Try base64 decode of the tag (some providers base64 the remark)
-            try {
-                val b64 = t.replace("\s", "")
-                // Only try if looks like base64
-                if (b64.length >= 8 && b64.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
-                    val decoded = try { 
-                        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                        String(bytes, Charsets.UTF_8).trim()
-                    } catch (_: Exception) { null }
-                    if (decoded != null && isValidDisplayName(decoded) && decoded.length in 2..64) return decoded
-                }
-            } catch (_: Exception) {}
-            return fallback
-        }
-        // Also if decoded still very short but contains binary fragments like Rg6...
-        if (t.length < 64 && t.contains("�")) return fallback
-        return t
+        if (isValidDisplayName(t)) return t
+        // Try base64 decode of the tag (some providers base64 the remark)
+        try {
+            val b64 = t.filterNot { it.isWhitespace() }
+            if (b64.length >= 8 && b64.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                val decoded = try {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    String(bytes, Charsets.UTF_8).trim()
+                } catch (_: Exception) { null }
+                if (decoded != null && isValidDisplayName(decoded) && decoded.length in 2..64) return decoded
+            }
+        } catch (_: Exception) {}
+        // Try ISO-8859-1 -> UTF-8 repair (mojibake like Ã  Ø)
+        try {
+            val repaired = String(t.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+            if (isValidDisplayName(repaired) && repaired.length >= 2) return repaired
+        } catch (_: Exception) {}
+        // Last resort: strip binary chars but keep readable part (Persian/emoji/spaces)
+        val cleaned = t.replace(Regex("[\uFFFD\u25A7]"), "").replace(Regex("[\x00-\x1F\x7F-\x9F]"), "").replace("�", "").trim()
+        if (cleaned.length >= 2 && cleaned.any { it.code > 0x20 }) return cleaned
+        // Only if nothing readable remains, fallback to host:port
+        return fallback
     }
 
     private fun parseQuery(query: String): Map<String, String> {
@@ -516,7 +520,7 @@ class SubscriptionParser(
 
     private fun padBase64(s: String): String {
         // Add missing padding; also strip whitespace/newlines
-        val clean = s.replace("\\s".toRegex(), "")
+        val clean = s.filterNot { it.isWhitespace() }
         val rem = clean.length % 4
         return if (rem == 0) clean else clean + "=".repeat(4 - rem)
     }
@@ -526,7 +530,7 @@ class SubscriptionParser(
         val trimmed = s.trim()
         if (trimmed.length < 20) return null
         // Must be plausible base64 chars only (allow whitespace/newlines)
-        val stripped = trimmed.replace("\\s".toRegex(), "")
+        val stripped = trimmed.filterNot { it.isWhitespace() }
         if (!stripped.matches(Regex("^[A-Za-z0-9+/_-]+=*\$"))) return null
         return base64DecodeToString(stripped)
     }

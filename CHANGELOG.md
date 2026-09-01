@@ -3,6 +3,11 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.20] - 2026-09-01
+### Fixed
+- **نام سرورها (Karing-parity)**: هر نامی که ذخیره شده (فارسی/ایموجی/انگلیسی) حالا درست خونده میشه — `+` حفظ میشه، یکبار URL-decode، تلاش Base64، ترمیم mojibake `ISO-8859-1→UTF-8` (مثل `Ã`/`Â`)، و در آخر فقط کاراکترهای باینری `�`/`⬧` پاک میشن نه کل اسم. فقط اگه واقعاً چیزی نمونه می‌ره رو `host:port`. قبلاً هر تگ با یه `⬧` می‌افتاد رو IP.
+- **بیلد فیکس**: خطای `Illegal escape '\s'` در `SubscriptionParser:472` با `filterNot { isWhitespace() }` حل شد.
+
 ## [1.0.19] - 2026-09-01
 
 ### Fixed — Server name handling exactly like Karing

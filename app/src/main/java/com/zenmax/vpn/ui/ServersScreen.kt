@@ -51,37 +51,43 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
 
 private fun displayName(s: Server): String {
     val n = s.name.trim()
-    // Strict garble detection: ANY replacement/block/control char → treat as invalid
-    val looksGarbled = n.contains("�") || n.contains("⬧") || n.contains("\uFFFD") || n.contains("\u25A7") ||
+    if (n.isEmpty()) return s.address
+    val looksGarbled = n.contains("�") || n.contains("⬧") ||
         n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
         n.any { it.code in 0x7F..0x9F }
-    if (looksGarbled || n.isEmpty()) {
-        // Try fresh decode from rawUri, but validate it too
-        val raw = s.rawUri
-        if (raw.contains("#")) {
-            val rawTag = raw.substringAfter("#")
-            if (rawTag.isNotEmpty()) {
-                try {
-                    val escaped = rawTag.replace("+", "%2B")
-                    val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
-                    if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧") && decoded.all { it.code >= 0x20 || it in "\n\r\t" }) {
-                        // Also try base64 of tag if needed
-                        if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
-                            try {
-                                val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
-                                val asStr = String(b, Charsets.UTF_8).trim()
-                                if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
-                            } catch (_: Exception) {}
-                        }
-                        return decoded
+    if (!looksGarbled) return n
+    // Try fresh decode from rawUri
+    val raw = s.rawUri
+    if (raw.contains("#")) {
+        val rawTag = raw.substringAfter("#")
+        if (rawTag.isNotEmpty()) {
+            try {
+                val escaped = rawTag.replace("+", "%2B")
+                val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
+                if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧")) {
+                    if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                        try {
+                            val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
+                            val asStr = String(b, Charsets.UTF_8).trim()
+                            if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
+                        } catch (_: Exception) {}
                     }
-                } catch (_: Exception) {}
-            }
+                    // Try ISO-8859-1 repair
+                    if (decoded.contains("Ã") || decoded.contains("Â")) {
+                        try {
+                            val repaired = String(decoded.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+                            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
+                        } catch (_: Exception) {}
+                    }
+                    return decoded
+                }
+            } catch (_: Exception) {}
         }
-        // Fallback to host:port — never show binary
-        return s.address
     }
-    return n.ifEmpty { s.address }
+    // Last resort: strip binary chars but keep readable Persian/emoji part
+    val cleaned = n.replace(Regex("[\uFFFD\u25A7]"), "").replace("�", "").replace("⬧", "").replace(Regex("[\x00-\x1F\x7F-\x9F]"), "").trim()
+    if (cleaned.length >= 2) return cleaned
+    return s.address
 }
 
 @Composable
