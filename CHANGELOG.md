@@ -3,6 +3,11 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.32] - 2026-09-01
+### Fixed
+- **ریشه `testing` کاذب:** `latencyMs == 0` هم برای `testing` هم برای `timeout/مرده` استفاده میشد → `latencyLabel(0) = "testing…"` و رنگ سبز میداد و سرور مرده سبز با لیبل testing می‌موند. فیکس: `0 → "timeout"` قرمز (`Color(0xFFFF5252)`), `-1 → "—"` خاکستری (تست‌نشده)، `>0 → ms`. نشان چرخش `isTesting` حالا تنها نشان واقعی تست است.
+- **پینگ سبز ولی کانکت فیل:** توضیح ریشه — تست سرد (VPN خاموش) فقط `TCP + TLS handshake با SNI` را چک می‌کند، `UUID/Reality/password` چک نمی‌شود؛ پس سبز کاذب ممکن است. تست واقعی فقط با VPN روشن از `libbox urlTest → generate_204` است که کل outbound را می‌سنجد.
+
 ## [1.0.31] - 2026-09-01
 ### Added
 - **سورت بر اساس پینگ (Servers):** سوییچ «مرتب‌سازی بر اساس پینگ» در بالای لیست Servers. خاموش: ترتیب درج اولیه، روشن: کمترین `latencyMs` اول و `0/-1` (تست‌نشده/ناموفق) آخر؛ انتخاب در `SharedPreferences` ذخیره می‌شود (`sort_by_ping`).

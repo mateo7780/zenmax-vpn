@@ -139,10 +139,11 @@ fun ZenMaxTheme(
     )
 }
 
-/** Latency color helper used across screens */
+/** Latency color/label — 0 = failed/timeout (dead), -1 = not tested */
 @Composable
 fun latencyColor(latencyMs: Int): Color = when {
-    latencyMs < 0 -> MaterialTheme.colorScheme.outline
+    latencyMs < 0 -> MaterialTheme.colorScheme.outline // not tested
+    latencyMs == 0 -> Color(0xFFFF5252) // dead/timeout → red
     latencyMs < 150 -> Color(0xFF00C853)
     latencyMs < 300 -> Color(0xFFFFAB00)
     else -> Color(0xFFFF5252)
@@ -150,6 +151,6 @@ fun latencyColor(latencyMs: Int): Color = when {
 
 fun latencyLabel(latencyMs: Int): String = when {
     latencyMs < 0 -> "—"
-    latencyMs == 0 -> "testing…"
+    latencyMs == 0 -> "timeout"
     else -> "${latencyMs}ms"
 }
