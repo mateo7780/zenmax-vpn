@@ -165,12 +165,14 @@ class Repository(
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 5_000,
+        timeoutMs: Long = 3_000,
         onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
     ) {
         val probe = LatencyProbeService()
         val servers = serverDao.getByProfile(profileId)
         if (servers.isEmpty()) return
+        // Clear previous results first — user wants fresh test from scratch
+        serverDao.resetLatenciesForProfile(profileId)
         serverDao.setTesting(servers.map { it.id })
         try {
             probe.probeAll(

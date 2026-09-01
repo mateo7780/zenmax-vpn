@@ -52,7 +52,7 @@ class LatencyProbeService {
         vpnRunning: Boolean,
         coreAccess: CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 5_000,
+        timeoutMs: Long = 3_000,
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         if (servers.isEmpty()) return
@@ -116,7 +116,7 @@ class LatencyProbeService {
         timeoutMs: Long,
         onResult: suspend (ProbeResult) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val concurrency = min(10, servers.size)
+        val concurrency = min(20, servers.size)
         val sem = Semaphore(concurrency)
         val jobs = servers.map { srv ->
             async(Dispatchers.IO + CoroutineName("tcp:${srv.id}")) {

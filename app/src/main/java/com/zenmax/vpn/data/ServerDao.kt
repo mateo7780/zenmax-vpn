@@ -111,4 +111,7 @@ interface ServerDao {
 
     @Query("UPDATE servers SET latencyDirty = 1 WHERE id IN (:ids)")
     suspend fun markDirty(ids: List<Long>)
+
+    @Query("UPDATE servers SET latencyMs = -1, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
+    suspend fun resetLatenciesForProfile(profileId: Long)
 }

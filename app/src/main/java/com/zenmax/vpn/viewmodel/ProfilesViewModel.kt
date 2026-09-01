@@ -132,7 +132,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 5_000,
+        timeoutMs: Long = 3_000,
     ) {
         if (_isProbing.value) return
         viewModelScope.launch {
@@ -170,7 +170,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 5_000,
+        timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
     ) {
         if (_probingProfileIds.value.contains(profileId)) return
