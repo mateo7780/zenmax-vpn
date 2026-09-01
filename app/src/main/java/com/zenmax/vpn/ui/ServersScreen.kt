@@ -5,7 +5,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -79,7 +78,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                     }
                 }
                 items(servers, key = { it.id }) { s ->
-                    ServerRow(s, onTest = { vm.testLatency(s) }, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }
         }
@@ -141,7 +140,7 @@ private fun displayName(s: Server): String {
 }
 
 @Composable
-private fun ServerRow(s: Server, onTest: () -> Unit, onSelect: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
@@ -153,16 +152,14 @@ private fun ServerRow(s: Server, onTest: () -> Unit, onSelect: () -> Unit, onDel
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
                     if (s.isSelected) Badge { Text("active") }
+                    if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Badge(containerColor = latencyColor(s.latencyMs)) { Text(latencyLabel(s.latencyMs), color = MaterialTheme.colorScheme.onPrimary) }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(onClick = onTest, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Refresh, contentDescription = "Test", modifier = Modifier.size(18.dp)) }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
-                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
             }
         }
         Row(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

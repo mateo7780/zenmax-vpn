@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.29] - 2026-09-01
+### Fixed
+- **ریشه‌ای پینگ کاذب:** تست سرد قبلاً فقط `TCP connect` بود → سرور مرده هم که CDN/WAF پورت رو باز نگه داشته بود `200ms` مثبت کاذب می‌داد. حالا برای هر سرور TLS/Reality/Trojan/HY2/TUIC بعد از TCP، **هندشیک TLS با SNI** هم انجام میشه؛ اگر هندشیک رد بشه نتیجه `0` (قرمز) برمی‌گرده. پورت‌های غیر-TLS همچنان TCP هستن. تایم‌اوت کل پراب از `15s` به `5s` کاهش یافت.
+- **گیر کردن روی testing:** `Socket.connect` تایم‌اوت DNS رو پوشش نمیده → بعضی هاست‌ها برای همیشه `isTesting=1` می‌موندن. حالا کل پراب هر سرور با `withTimeout(timeout+2s)` محدود شده و `core urlTest` هم `8s` تایم‌اوت دارد؛ `finally` همیشه `clearTesting` می‌کند.
+- **دکمه اضافی:** دکمه دایره‌ای ریست کنار هر سرور در `ServersScreen` حذف شد — تست فقط از طریق دکمه ⚡ هر پروفایل (یا Auto) انجام می‌شود؛ کارت سرور حالا فقط `Use/Delete` + نشان `testing` دارد.
+
 ## [1.0.28] - 2026-09-01
 ### Added
 - **اتوکانکت (Auto-Connect):** سرور مجازی «⚡ Auto — بهترین سرور» در Home و بالای لیست Servers. وقتی روشنه، اتصال به‌طور خودکار سریع‌ترین سرور قابل دسترس (`latencyMs > 0` کمترین) را انتخاب می‌کند — بعد از هر تست گروهی هم auto به‌روزرسانی می‌شود.

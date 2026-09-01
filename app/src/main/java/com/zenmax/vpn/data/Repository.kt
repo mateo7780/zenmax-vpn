@@ -134,7 +134,7 @@ class Repository(
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 15_000,
+        timeoutMs: Long = 5_000,
         onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
     ) {
         val probe = LatencyProbeService()
@@ -165,7 +165,7 @@ class Repository(
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 15_000,
+        timeoutMs: Long = 5_000,
         onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
     ) {
         val probe = LatencyProbeService()

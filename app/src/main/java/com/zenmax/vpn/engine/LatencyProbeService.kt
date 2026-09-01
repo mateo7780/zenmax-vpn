@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Semaphore
 import java.net.InetSocketAddress
 import java.net.Socket
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import kotlin.math.min
 import kotlin.system.measureNanoTime
 
@@ -23,16 +25,13 @@ import kotlin.system.measureNanoTime
  *     completes — exactly mirroring Karing / SFA "url-test" semantics. Concurrency
  *     is capped at 10 like Karing / SFA.
  *
- *  2) **VPN-inactive path (cold probe):** When the service is stopped we fall back to
- *     a lightweight concurrent TCP-connect test per server (host:port) using Java
- *     sockets.  This keeps the ⚡ button useful when the VPN is disconnected.
- *
- * Results are emitted as [ProbeResult] via the [onResult] callback (a suspend lambda
- * so callers can persist each result to Room without blocking the probe coroutines).
+ *  2) **VPN-inactive path (cold probe):** When the service is stopped we do a
+ *     stricter check than plain TCP: TCP connect + (if TLS) TLS handshake with SNI.
+ *     This eliminates the false-positive where a CDN/WAF accepts TCP but rejects
+ *     the VPN's TLS/Reality handshake. DNS+connect is wrapped in withTimeout so
+ *     a stuck DNS never leaves isTesting=1 forever.
  */
 class LatencyProbeService {
-
-    // ── Public result model ───────────────────────────────────────
 
     data class ProbeResult(
         val serverId: Long,
@@ -41,44 +40,22 @@ class LatencyProbeService {
         val error: String? = null,
     )
 
-    /**
-     * Abstraction so [LatencyProbeService] is testable / decoupled from
-     * `LibboxRunner`.
-     */
     interface CoreAccess {
-        /** Issue a real url-test for the outbound identified by [tag]. */
         suspend fun urlTest(tag: String): Result<Unit>
-
-        /** Live stream of (tag, delayMs) entries pushed by the core after each test. */
         val outbounds: StateFlow<List<CoreOutboundInfo>>
     }
 
     data class CoreOutboundInfo(val tag: String, val delayMs: Int)
 
-    /**
-     * Run a full probe sweep and emit every result live via [onResult].
-     *
-     * @param servers   servers to test
-     * @param vpnRunning whether the sing-box core is currently running (VPN active)
-     * @param coreAccess accessor that provides urlTest + outbounds stream (LibboxRunner).
-     *                   May be null to force the cold path.
-     * @param coreTags  map of server.id → outbound tag known to the running core config.
-     *                  Required only when [vpnRunning] == true.
-     * @param timeoutMs per-server timeout for the cold TCP fallback (core url-test
-     *                  timeout is governed by the sing-box config, not this value).
-     * @param onResult  suspend callback called for each finished probe (completion
-     *                  order ≠ server order); called on the probe's coroutine.
-     */
     suspend fun probeAll(
         servers: List<Server>,
         vpnRunning: Boolean,
         coreAccess: CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 15_000,
+        timeoutMs: Long = 5_000,
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         if (servers.isEmpty()) return
-
         if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
             probeViaCore(servers, coreAccess, coreTags, onResult)
         } else {
@@ -86,15 +63,12 @@ class LatencyProbeService {
         }
     }
 
-    // ── Core path — libbox urlTest ──────────────────────────────────
-
     private suspend fun probeViaCore(
         servers: List<Server>,
         core: CoreAccess,
         coreTags: Map<Long, String>,
         onResult: suspend (ProbeResult) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        // Concurrent url-test: 10 at a time like Karing / SFA.
         val sem = Semaphore(10)
         val jobs = servers.map { srv ->
             val tag = coreTags[srv.id] ?: srv.address
@@ -114,13 +88,17 @@ class LatencyProbeService {
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         try {
-            val res = core.urlTest(tag)
+            // Guard core urlTest with timeout — don't let one stuck tag block forever
+            val res = withTimeoutOrNull(8_000L) { core.urlTest(tag) }
+            if (res == null) {
+                onResult(ProbeResult(srv.id, 0, true, error = "urlTest timeout"))
+                return
+            }
             if (res.isSuccess) {
-                // After urlTest() returns, the core has pushed the latest delay for
-                // this tag into the outbounds stream — read the most recent snapshot.
                 val histMs = core.outbounds.value
                     .lastOrNull { it.tag == tag }
                     ?.delayMs ?: 0
+                // 0 from core means failed/unreachable — keep as 0
                 onResult(ProbeResult(srv.id, histMs, true))
             } else {
                 val err = res.exceptionOrNull()
@@ -131,7 +109,7 @@ class LatencyProbeService {
         }
     }
 
-    // ── Cold path — TCP connect ping ────────────────────────────────
+    // ── Cold path — TCP + optional TLS handshake ────────────────────────
 
     private suspend fun probeCold(
         servers: List<Server>,
@@ -156,19 +134,82 @@ class LatencyProbeService {
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         try {
-            val nano = measureNanoTime {
-                Socket().use { sock ->
-                    sock.connect(InetSocketAddress(srv.host, srv.port.coerceIn(1, 65535)), timeoutMs.toInt())
-                }
+            // Whole probe (DNS + TCP + TLS) is bounded — prevents stuck "testing"
+            val result = withTimeoutOrNull(timeoutMs + 2_000L) {
+                doColdProbe(srv, timeoutMs)
             }
-            val ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
-            onResult(ProbeResult(srv.id, ms, isCoreTest = false))
+            if (result == null) {
+                onResult(ProbeResult(srv.id, 0, isCoreTest = false, error = "timeout"))
+            } else {
+                onResult(result)
+            }
         } catch (e: Exception) {
             onResult(ProbeResult(srv.id, 0, isCoreTest = false, error = e.message ?: e.toString()))
         }
     }
 
-    // ── Semaphore helper ────────────────────────────────────────────
+    private suspend fun doColdProbe(srv: Server, timeoutMs: Long): ProbeResult = withContext(Dispatchers.IO) {
+        val host = srv.host
+        val port = srv.port.coerceIn(1, 65535)
+        val needsTls = isTlsServer(srv)
+
+        var ms: Int
+        val nano = measureNanoTime {
+            if (needsTls) {
+                // 1) TCP connect
+                val tcpSocket = Socket()
+                try {
+                    tcpSocket.soTimeout = timeoutMs.toInt()
+                    tcpSocket.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                    // 2) TLS handshake with SNI — catches false positives where TCP
+                    //    is accepted by a WAF/CDN but TLS is rejected
+                    val sni = (srv.sni?.takeIf { it.isNotBlank() } ?: srv.hostHeader?.takeIf { it.isNotBlank() } ?: host)
+                    val sslCtx = SSLContext.getInstance("TLS")
+                    sslCtx.init(null, null, null)
+                    val factory = sslCtx.socketFactory
+                    val sslSocket = factory.createSocket(tcpSocket, sni, port, true) as SSLSocket
+                    try {
+                        sslSocket.soTimeout = (timeoutMs / 2).toInt().coerceAtLeast(2000)
+                        // Use SNI
+                        try {
+                            val params = sslSocket.sslParameters
+                            params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+                            sslSocket.sslParameters = params
+                        } catch (_: Exception) {}
+                        sslSocket.startHandshake()
+                    } finally {
+                        try { sslSocket.close() } catch (_: Exception) {}
+                    }
+                } finally {
+                    try { tcpSocket.close() } catch (_: Exception) {}
+                }
+            } else {
+                // Plain TCP/TLS-less (e.g. some SS, plain WS) — TCP is enough
+                Socket().use { sock ->
+                    sock.soTimeout = timeoutMs.toInt()
+                    sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                }
+            }
+        }
+        ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
+        // Sanity: if handshake took > timeoutMs, treat as failed (likely throttled)
+        if (ms > timeoutMs) {
+            return@withContext ProbeResult(srv.id, 0, isCoreTest = false, error = "slow:${ms}ms")
+        }
+        ProbeResult(srv.id, ms, isCoreTest = false)
+    }
+
+    private fun isTlsServer(s: Server): Boolean {
+        val sec = s.security?.lowercase() ?: ""
+        if (sec == "tls" || sec == "reality") return true
+        if (!s.publicKey.isNullOrBlank() || !s.sni.isNullOrBlank()) return true
+        // Trojan/Hysteria2/TUIC are always TLS
+        val proto = s.normalizedProtocol.lowercase()
+        if (proto == "trojan" || proto == "hysteria2" || proto == "tuic") return true
+        // VLESS with flow or fingerprint implies TLS
+        if (proto == "vless" && (!s.flow.isNullOrBlank() || !s.fingerprint.isNullOrBlank())) return true
+        return false
+    }
 
     private suspend inline fun <T> Semaphore.withPermit(crossinline block: suspend () -> T): T {
         acquire()
