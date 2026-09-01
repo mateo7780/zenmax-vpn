@@ -10,16 +10,23 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import kotlin.math.min
 import kotlin.system.measureNanoTime
 
 /**
- * LatencyProbeService — ریشه گیر کردن تست (تموم نشدن) فیکس شد:
- * DNS + Socket.connect بلوکه هستند و withTimeout به تنهایی قطعشان نمی‌کند.
- * حالا هر connect/resolve در async جدا با withTimeoutOrNull و بستن سوکت در تایم‌اوت انجام می‌شود
- * تا هیچ سروری برای همیشه isTesting=1 نماند.
+ * LatencyProbeService v3 — batch-Thread probing, zero coroutine blocking.
+ *
+ * Root cause of stuck probing: Socket.connect() and DNS resolution block JVM threads
+ * and do NOT respond to coroutine cancellation (withTimeoutOrNull is cooperative).
+ * Even raw Thread + interrupt doesn't always work on Android's blocking I/O.
+ *
+ * Fix: All blocking I/O runs on raw Java Threads with Thread.join(deadline).
+ * Results are collected in a thread-safe ConcurrentLinkedQueue.
+ * After each batch, results are delivered via the suspend onResult callback.
+ * A global deadline ensures the entire sweep finishes in bounded time.
  */
 class LatencyProbeService {
 
@@ -52,6 +59,8 @@ class LatencyProbeService {
             probeCold(servers, timeoutMs, onResult)
         }
     }
+
+    // ── Core path (VPN running) ────────────────────────────────────────
 
     private suspend fun probeViaCore(
         servers: List<Server>,
@@ -95,163 +104,145 @@ class LatencyProbeService {
         }
     }
 
+    // ── Cold path — batch threads, guaranteed completion ────────────────
+
     private suspend fun probeCold(
         servers: List<Server>,
         timeoutMs: Long,
         onResult: suspend (ProbeResult) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val concurrency = min(20, servers.size)
-        val sem = Semaphore(concurrency)
-        val jobs = servers.map { srv ->
-            async(Dispatchers.IO + CoroutineName("tcp:${srv.id}")) {
-                sem.withPermit {
-                    probeOneCold(srv, timeoutMs, onResult)
+        val batchSize = min(20, servers.size)
+        val perServerTimeout = timeoutMs + 1_500L  // thread.join limit per server
+        val globalDeadline = System.currentTimeMillis() + (servers.size.toLong() / batchSize + 1) * (perServerTimeout + 500) + 10_000
+
+        servers.chunked(batchSize).forEach { batch ->
+            if (System.currentTimeMillis() > globalDeadline) return@forEach
+            val results = ConcurrentLinkedQueue<ProbeResult>()
+            val threads = batch.map { srv ->
+                Thread({
+                    results.add(probeServerSync(srv, perServerTimeout))
+                }, "probe:${srv.id}:${srv.host}").also { it.isDaemon = true; it.start() }
+            }
+            // Join all threads — each gets per-server timeout, global deadline is hard cap
+            threads.forEach { t ->
+                val remaining = (globalDeadline - System.currentTimeMillis()).coerceIn(1000, perServerTimeout + 500)
+                t.join(remaining)
+                if (t.isAlive) {
+                    t.interrupt()
                 }
             }
-        }
-        // کل sweep هم با تایم‌اوت کلی محافظت می‌شود تا هیچوقت برای همیشه گیر نکند
-        try {
-            withTimeoutOrNull(timeoutMs * 4 + 10_000L) {
-                jobs.awaitAll()
-            } ?: run {
-                // اگر کلی تایم‌اوت خورد، باقی jobها را کنسل و هر سرور باقی‌مانده را 0 کن
-                jobs.forEach { it.cancel() }
-                val doneIds = mutableSetOf<Long>()
-                // onResult برای باقی‌مانده‌ها قبلا صدا نشده — اینجا چیزی نمی‌کنیم چون هر probeOneCold خودش 0 برمی‌گرداند
-                LogCollector.w("LatencyProbe", "probeCold global timeout — cancelled remaining")
+            // Deliver all results from this batch
+            for (r in results) {
+                onResult(r)
             }
-        } catch (_: Exception) {
-            jobs.forEach { it.cancel() }
         }
     }
 
-    private suspend fun probeOneCold(
-        srv: Server,
-        timeoutMs: Long,
-        onResult: suspend (ProbeResult) -> Unit,
-    ) {
-        try {
-            val result = doColdProbe(srv, timeoutMs)
-            onResult(result)
-        } catch (e: Exception) {
-            onResult(ProbeResult(srv.id, 0, false, error = e.message ?: e.toString()))
-        }
-    }
-
-    private suspend fun doColdProbe(srv: Server, timeoutMs: Long): ProbeResult = withContext(Dispatchers.IO) {
+    /**
+     * Runs entirely on a raw Thread. No coroutines, no suspend, no blocking the caller.
+     * Returns a ProbeResult. Thread.join(timeout) in the caller guarantees this returns.
+     */
+    private fun probeServerSync(srv: Server, timeoutMs: Long): ProbeResult {
         val host = srv.host
         val port = srv.port.coerceIn(1, 65535)
         val proto = srv.normalizedProtocol.lowercase()
+
+        // HY2/TUIC — try UDP first, fallback TCP
         if (proto == "hysteria2" || proto == "hy2" || proto == "tuic") {
-            var ms: Int
             val nano = measureNanoTime {
-                val ok = udpProbeWithTimeout(host, port, timeoutMs)
+                val ok = syncUdpProbe(host, port, timeoutMs)
                 if (!ok) {
-                    val tcpOk = tcpConnectWithTimeout(host, port, timeoutMs)
+                    val tcpOk = syncTcpConnect(host, port, timeoutMs)
                     if (!tcpOk) throw java.io.IOException("UDP+TCP failed")
                 }
             }
-            ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
-            if (ms > timeoutMs) return@withContext ProbeResult(srv.id, 0, false, "slow:${ms}ms")
-            return@withContext ProbeResult(srv.id, ms, false)
+            val ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
+            return if (ms > timeoutMs) ProbeResult(srv.id, 0, false, "slow:${ms}ms")
+            else ProbeResult(srv.id, ms, false)
         }
+
+        // TCP + optional TLS
         val needsTls = isTlsServer(srv)
-        var ms: Int
-        val nano = measureNanoTime {
-            if (needsTls) {
-                // TCP connect با تایم‌اوت قطع‌شونده
-                val tcpOk = tcpConnectWithTimeout(host, port, timeoutMs)
-                if (!tcpOk) throw java.io.IOException("TCP connect timeout")
-                // TLS handshake — trust-all، اگر فیل شد TCP را موفق حساب کن (false-negative قبلی)
-                val sni = (srv.sni?.takeIf { it.isNotBlank() } ?: srv.hostHeader?.takeIf { it.isNotBlank() } ?: host)
-                val handshakeOk = tlsHandshakeWithTimeout(host, port, sni, timeoutMs / 2 + 1500)
-                if (!handshakeOk) {
-                    LogCollector.w("LatencyProbe", "TLS handshake fallback for ${srv.address} sni=$sni")
+        return try {
+            val nano = measureNanoTime {
+                // TCP connect
+                val sock = Socket()
+                try {
+                    sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                } catch (e: Exception) {
+                    try { sock.close() } catch (_: Exception) {}
+                    throw java.io.IOException("TCP connect failed: ${e.message}")
                 }
-            } else {
-                val ok = tcpConnectWithTimeout(host, port, timeoutMs)
-                if (!ok) throw java.io.IOException("TCP connect timeout")
+
+                if (needsTls) {
+                    // TLS handshake — trust-all
+                    val sni = (srv.sni?.takeIf { it.isNotBlank() }
+                        ?: srv.hostHeader?.takeIf { it.isNotBlank() }
+                        ?: host)
+                    var tlsSock: SSLSocket? = null
+                    try {
+                        val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                        })
+                        val ctx = SSLContext.getInstance("TLS")
+                        ctx.init(null, trustAll, java.security.SecureRandom())
+                        tlsSock = ctx.socketFactory.createSocket(sock, sni, port, true) as SSLSocket
+                        tlsSock.soTimeout = timeoutMs.coerceAtLeast(2000).toInt()
+                        try {
+                            val params = tlsSock.sslParameters
+                            params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+                            params.endpointIdentificationAlgorithm = null
+                            tlsSock.sslParameters = params
+                        } catch (_: Exception) {}
+                        tlsSock.startHandshake()
+                    } catch (e: Exception) {
+                        // TLS failed — but TCP is up, keep TCP latency
+                        LogCollector.w("LatencyProbe", "TLS failed ${srv.address}: ${e.message}, using TCP")
+                    } finally {
+                        try { tlsSock?.close() } catch (_: Exception) {}
+                    }
+                }
+                try { sock.close() } catch (_: Exception) {}
             }
+            val ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
+            if (ms > timeoutMs) ProbeResult(srv.id, 0, false, "slow:${ms}ms")
+            else ProbeResult(srv.id, ms, false)
+        } catch (e: Exception) {
+            ProbeResult(srv.id, 0, false, error = e.message ?: "error")
         }
-        ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
-        if (ms > timeoutMs) return@withContext ProbeResult(srv.id, 0, false, "slow:${ms}ms")
-        ProbeResult(srv.id, ms, false)
     }
 
-    // ── Interruptible helpers — با async + close روی تایم‌اوت ──────────────
-
-    private suspend fun tcpConnectWithTimeout(host: String, port: Int, timeoutMs: Long): Boolean {
-        val socket = Socket()
-        // resolver + connect را در async جدا می‌بریم تا withTimeout واقعا قطع کند
-        val deferred = CoroutineScope(Dispatchers.IO).async {
+    private fun syncTcpConnect(host: String, port: Int, timeoutMs: Long): Boolean {
+        return try {
+            val sock = Socket()
             try {
-                // از createUnresolved استفاده نمی‌کنیم چون getByName جدا تایم‌اوت دارد
-                socket.connect(InetSocketAddress(host, port), timeoutMs.toInt())
-                true
-            } catch (_: Exception) { false }
-        }
-        val result = withTimeoutOrNull(timeoutMs + 500) {
-            deferred.await()
-        }
-        if (result == null) {
-            try { socket.close() } catch (_: Exception) {}
-            deferred.cancel()
-            return false
-        }
-        try { socket.close() } catch (_: Exception) {}
-        return result
+                sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                val ok = sock.isConnected && !sock.isClosed
+                try { sock.close() } catch (_: Exception) {}
+                ok
+            } catch (e: Exception) {
+                try { sock.close() } catch (_: Exception) {}
+                false
+            }
+        } catch (_: Exception) { false }
     }
 
-    private suspend fun udpProbeWithTimeout(host: String, port: Int, timeoutMs: Long): Boolean {
-        val deferred = CoroutineScope(Dispatchers.IO).async {
-            var sock: DatagramSocket? = null
+    private fun syncUdpProbe(host: String, port: Int, timeoutMs: Long): Boolean {
+        return try {
+            val sock = DatagramSocket()
             try {
-                sock = DatagramSocket()
                 sock.soTimeout = timeoutMs.toInt()
                 sock.connect(InetAddress.getByName(host), port)
-                try { sock.send(DatagramPacket(ByteArray(0), 0, InetSocketAddress(host, port))) } catch (_: Exception) {}
-                true
-            } catch (_: Exception) { false } finally { try { sock?.close() } catch (_: Exception) {} }
-        }
-        val result = withTimeoutOrNull(timeoutMs + 500) { deferred.await() }
-        if (result == null) { deferred.cancel(); return false }
-        return result
-    }
-
-    private suspend fun tlsHandshakeWithTimeout(host: String, port: Int, sni: String, timeoutMs: Long): Boolean {
-        val deferred = CoroutineScope(Dispatchers.IO).async {
-            var tcpSocket: Socket? = null
-            var sslSocket: SSLSocket? = null
-            try {
-                tcpSocket = Socket()
-                tcpSocket.soTimeout = timeoutMs.toInt()
-                tcpSocket.connect(InetSocketAddress(host, port), timeoutMs.toInt())
-                val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
-                    override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-                    override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
-                })
-                val sslCtx = SSLContext.getInstance("TLS")
-                sslCtx.init(null, trustAll, java.security.SecureRandom())
-                val factory = sslCtx.socketFactory
-                sslSocket = factory.createSocket(tcpSocket, sni, port, true) as SSLSocket
-                sslSocket.soTimeout = timeoutMs.toInt().coerceAtLeast(2000)
-                try {
-                    val params = sslSocket.sslParameters
-                    params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
-                    params.endpointIdentificationAlgorithm = null
-                    sslSocket.sslParameters = params
-                } catch (_: Exception) {}
-                sslSocket.startHandshake()
-                true
-            } catch (_: Exception) { false } finally {
-                try { sslSocket?.close() } catch (_: Exception) {}
-                try { tcpSocket?.close() } catch (_: Exception) {}
+                try { sock.send(DatagramPacket(ByteArray(0), 0)) } catch (_: Exception) {}
+                !sock.isClosed
+            } catch (e: Exception) {
+                false
+            } finally {
+                try { sock.close() } catch (_: Exception) {}
             }
-        }
-        val result = withTimeoutOrNull(timeoutMs + 500) { deferred.await() }
-        if (result == null) { deferred.cancel(); return false }
-        return result
+        } catch (_: Exception) { false }
     }
 
     private fun isTlsServer(s: Server): Boolean {

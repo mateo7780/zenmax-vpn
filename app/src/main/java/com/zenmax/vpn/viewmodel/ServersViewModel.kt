@@ -12,8 +12,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     private val db = (app as ZenMaxApplication).database
     private val serverDao = db.serverDao()
 
-    // خام (ترتیب درج) — سورت در UI بر اساس toggle انجام میشه
-    val servers: StateFlow<List<Server>> = serverDao.observeAllUnsorted()
+    // فقط سرورهای پروفایل‌های فعال — غیرفعال‌ها از لیست حذف می‌شوند
+    val servers: StateFlow<List<Server>> = serverDao.observeAllEnabled()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun deleteServer(server: Server) {

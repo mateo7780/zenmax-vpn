@@ -157,6 +157,7 @@ class Repository(
             }
         } finally {
             serverDao.clearTesting(servers.map { it.id })
+            serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
         }
     }
 
@@ -189,6 +190,7 @@ class Repository(
             }
         } finally {
             serverDao.clearTesting(servers.map { it.id })
+            serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
         }
     }
 

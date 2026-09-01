@@ -19,6 +19,9 @@ interface ServerDao {
     @Query("SELECT * FROM servers ORDER BY id ASC")
     fun observeAllUnsorted(): Flow<List<Server>>
 
+    @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE p.isEnabled = 1 ORDER BY s.id ASC")
+    fun observeAllEnabled(): Flow<List<Server>>
+
     @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC, name ASC")
     fun observeByProfile(profileId: Long): Flow<List<Server>>
 
@@ -79,7 +82,7 @@ interface ServerDao {
     @Query("SELECT * FROM servers ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastest(): Server?
 
-    @Query("SELECT * FROM servers WHERE latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
+    @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.latencyMs > 0 AND p.isEnabled = 1 ORDER BY s.latencyMs ASC LIMIT 1")
     suspend fun getFastestReachable(): Server?
 
     @Query("SELECT * FROM servers WHERE profileId = :profileId AND latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
@@ -111,6 +114,9 @@ interface ServerDao {
 
     @Query("UPDATE servers SET isTesting = 0 WHERE id IN (:ids)")
     suspend fun clearTesting(ids: List<Long>)
+
+    @Query("UPDATE servers SET isTesting = 0 WHERE isTesting = 1")
+    suspend fun clearAllTesting()
 
     @Query("UPDATE servers SET latencyDirty = 1 WHERE id IN (:ids)")
     suspend fun markDirty(ids: List<Long>)
