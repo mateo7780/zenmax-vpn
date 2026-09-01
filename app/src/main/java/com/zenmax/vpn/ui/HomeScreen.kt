@@ -27,21 +27,19 @@ import com.zenmax.vpn.viewmodel.ServersViewModel
 
 private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     val n = s.name.trim()
-    val looksGarbled = n.contains("Ã") || n.contains("Â") || n.contains("Ø") || n.contains("�")
+    val looksGarbled = n.contains("�") || n.contains("⬧") || n.any { it.code < 0x20 && it != '\n' && it != '\r' } || n.any { it.code in 0x7F..0x9F }
     if (looksGarbled || n.isEmpty()) {
         val raw = s.rawUri
         if (raw.contains("#")) {
             val rawTag = raw.substringAfter("#")
             if (rawTag.isNotEmpty()) {
-                return try { URLDecoder.decode(rawTag.replace("+", "%2B"), "UTF-8").trim().ifEmpty { n } } catch (_: Exception) { n }
+                try {
+                    val decoded = URLDecoder.decode(rawTag.replace("+", "%2B"), "UTF-8").trim()
+                    if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧")) return decoded
+                } catch (_: Exception) {}
             }
         }
-        if (looksGarbled) {
-            try {
-                val fixed = String(n.toByteArray(charset("ISO-8859-1")), Charsets.UTF_8).trim()
-                if (fixed.isNotEmpty() && !fixed.contains("�")) return fixed
-            } catch (_: Exception) {}
-        }
+        return s.address
     }
     return n.ifEmpty { s.address }
 }

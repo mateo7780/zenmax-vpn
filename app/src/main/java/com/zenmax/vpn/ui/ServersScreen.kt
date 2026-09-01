@@ -51,27 +51,35 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
 
 private fun displayName(s: Server): String {
     val n = s.name.trim()
-    // If name looks garbled (mojibake: contains Ã Â Ø or �) or is empty, try to recover from rawUri fragment
-    val looksGarbled = n.contains("Ã") || n.contains("Â") || n.contains("Ø") || n.contains("�") || n.contains("ï»¿")
-    if (looksGarbled || n.isEmpty() || n == s.host || n == s.address) {
-        // Try to extract fresh tag from rawUri
+    // Strict garble detection: ANY replacement/block/control char → treat as invalid
+    val looksGarbled = n.contains("�") || n.contains("⬧") || n.contains("\uFFFD") || n.contains("\u25A7") ||
+        n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
+        n.any { it.code in 0x7F..0x9F }
+    if (looksGarbled || n.isEmpty()) {
+        // Try fresh decode from rawUri, but validate it too
         val raw = s.rawUri
         if (raw.contains("#")) {
             val rawTag = raw.substringAfter("#")
             if (rawTag.isNotEmpty()) {
-                return try {
+                try {
                     val escaped = rawTag.replace("+", "%2B")
-                    URLDecoder.decode(escaped, "UTF-8").trim().ifEmpty { n }
-                } catch (_: Exception) { n }
+                    val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
+                    if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧") && decoded.all { it.code >= 0x20 || it in "\n\r\t" }) {
+                        // Also try base64 of tag if needed
+                        if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                            try {
+                                val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
+                                val asStr = String(b, Charsets.UTF_8).trim()
+                                if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
+                            } catch (_: Exception) {}
+                        }
+                        return decoded
+                    }
+                } catch (_: Exception) {}
             }
         }
-        // Try mojibake fix: reinterpret as ISO-8859-1 bytes -> UTF-8
-        if (looksGarbled) {
-            try {
-                val fixed = String(n.toByteArray(charset("ISO-8859-1")), Charsets.UTF_8).trim()
-                if (fixed.isNotEmpty() && !fixed.contains("�") && fixed.length <= n.length * 2) return fixed
-            } catch (_: Exception) {}
-        }
+        // Fallback to host:port — never show binary
+        return s.address
     }
     return n.ifEmpty { s.address }
 }

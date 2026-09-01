@@ -183,7 +183,8 @@ class SubscriptionParser(
             val host = o.optString("add", "").ifEmpty { return null }
             val port = o.optString("port", "443").toIntOrNull() ?: 443
             val rawTag = o.optString("ps", "$host:$port").ifEmpty { "$host:$port" }
-            val tag = if (rawTag.contains("%")) decodeTag(rawTag) else rawTag
+            val rawDecoded = if (rawTag.contains("%")) decodeTag(rawTag) else rawTag
+            val tag = sanitizeTag(rawDecoded, "$host:$port")
             Server(
                 protocol = Server.PROTOCOL_VMESS,
                 name = tag,
@@ -225,7 +226,7 @@ class SubscriptionParser(
 
             Server(
                 protocol = Server.PROTOCOL_VLESS,
-                name = tag.ifEmpty { "$host:$port" },
+                name = sanitizeTag(tag, "$host:$port"),
                 host = host,
                 port = port,
                 uuid = uuid,
@@ -264,7 +265,7 @@ class SubscriptionParser(
 
             Server(
                 protocol = Server.PROTOCOL_TROJAN,
-                name = tag.ifEmpty { "$host:$port" },
+                name = sanitizeTag(tag, "$host:$port"),
                 host = host,
                 port = port,
                 password = password,
@@ -311,7 +312,7 @@ class SubscriptionParser(
                 val port = hostPort.substringAfter(":", "8388").toIntOrNull() ?: 8388
                 return Server(
                     protocol = Server.PROTOCOL_SS,
-                    name = tag.ifEmpty { "$host:$port" },
+                    name = sanitizeTag(tag, "$host:$port"),
                     host = host,
                     port = port,
                     method = method,
@@ -343,7 +344,7 @@ class SubscriptionParser(
 
             Server(
                 protocol = Server.PROTOCOL_SS,
-                name = tag.ifEmpty { "$host:$port" },
+                name = sanitizeTag(tag, "$host:$port"),
                 host = host,
                 port = port,
                 method = method,
@@ -372,7 +373,7 @@ class SubscriptionParser(
 
             Server(
                 protocol = if (uri.startsWith("hy2://", ignoreCase = true)) Server.PROTOCOL_HY2 else Server.PROTOCOL_HYSTERIA2,
-                name = tag.ifEmpty { "$host:$port" },
+                name = sanitizeTag(tag, "$host:$port"),
                 host = host,
                 port = port,
                 password = auth,
@@ -417,7 +418,7 @@ class SubscriptionParser(
 
             Server(
                 protocol = Server.PROTOCOL_TUIC,
-                name = tag.ifEmpty { "$host:$port" },
+                name = sanitizeTag(tag, "$host:$port"),
                 host = host,
                 port = port,
                 uuid = uuid,
@@ -437,14 +438,52 @@ class SubscriptionParser(
 
     private fun decodeTag(rawTag: String): String {
         if (rawTag.isEmpty()) return ""
-        // Fragment part: '+' should stay '+', not become space. URLDecoder turns '+' -> space, so escape it first.
-        // Also handle double-encoded or raw UTF-8 gracefully.
         val escaped = rawTag.replace("+", "%2B")
         return try {
             URLDecoder.decode(escaped, "UTF-8")
         } catch (_: Exception) {
             rawTag
         }
+    }
+
+    private fun isValidDisplayName(s: String): Boolean {
+        if (s.isEmpty()) return false
+        // If contains ANY replacement/block char → immediately invalid (binary tag)
+        if (s.contains("�") || s.contains("⬧") || s.contains("\uFFFD") || s.contains("\u25A7")) return false
+        for (ch in s) {
+            val code = ch.code
+            if (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') return false
+            if (code in 0x7F..0x9F) return false
+            if (code == 0x25A7) return false // ⬧
+            if (code == 0xFFFD) return false // �
+        }
+        // Also reject if looks like base64 garbage mixed with binary symbols
+        // Valid names are: letters/digits/Persian/emoji/spaces and -_.()[] etc.
+        // If string contains control-like mix, reject
+        return true
+    }
+
+    private fun sanitizeTag(rawDecoded: String, fallback: String): String {
+        val t = rawDecoded.trim()
+        if (t.isEmpty()) return fallback
+        if (!isValidDisplayName(t)) {
+            // Try base64 decode of the tag (some providers base64 the remark)
+            try {
+                val b64 = t.replace("\s", "")
+                // Only try if looks like base64
+                if (b64.length >= 8 && b64.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                    val decoded = try { 
+                        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        String(bytes, Charsets.UTF_8).trim()
+                    } catch (_: Exception) { null }
+                    if (decoded != null && isValidDisplayName(decoded) && decoded.length in 2..64) return decoded
+                }
+            } catch (_: Exception) {}
+            return fallback
+        }
+        // Also if decoded still very short but contains binary fragments like Rg6...
+        if (t.length < 64 && t.contains("�")) return fallback
+        return t
     }
 
     private fun parseQuery(query: String): Map<String, String> {

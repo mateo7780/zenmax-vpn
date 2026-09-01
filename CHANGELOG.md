@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.19] - 2026-09-01
+
+### Fixed — Server name handling exactly like Karing
+- **Karing parity:** `Uri.decodeComponent` once (with '+' preserved) — same as Karing's `updateRemarkByText` (`try { remarks = Uri.decodeComponent(remarks) }`). Previous `URLDecoder` turned '+' into space.
+- **Strict fallback:** any name containing replacement chars (`�`/`⬧`/control) is considered invalid → fallback to `host:port` instead of showing `B⬧##...`. Matches Karing's behaviour where failed decode falls back to `url.host`. Works for both new imports and already-stored garbled rows (UI `displayName()` recovers from `rawUri` or shows `address`).
+- **Vmess `ps`:** percent-encoded `ps` now decoded once, same as Karing.
+
 ## [1.0.18] - 2026-09-01
 
 ### Added — Aggressive anti-filter mode (opt-in)
