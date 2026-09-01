@@ -32,14 +32,16 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     val looksGarbled = n.contains("�") || n.contains("⬧") ||
         n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
         n.any { it.code in 0x7F..0x9F }
-    // Repair mojibake like ð🇧ð🇪 before returning
+    // Repair mojibake: try ISO first (control-byte case), then strip ð (emoji case)
     if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
-        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
-        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
         try {
             val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
+            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧") && repaired.all { it.code >= 0x20 && it.code !in 0x7F..0x9F }) return repaired
         } catch (_: Exception) {}
+        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+        val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+        if (cleanedStripped.length >= 2) return cleanedStripped
+        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
     }
     if (!looksGarbled) return n
     // Try fresh decode from rawUri

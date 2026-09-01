@@ -466,18 +466,18 @@ class SubscriptionParser(
     private fun sanitizeTag(rawDecoded: String, fallback: String): String {
         var t = rawDecoded.trim()
         if (t.isEmpty()) return fallback
-        // Mojibake repair: provider sent UTF-8 flag bytes mis-decoded as latin (ð + flag)
-        // e.g. "ð🇧ð🇪" -> "🇧🇪", "ð🇦ð🇪" -> "🇦🇪"
+        // Mojibake repair: flag bytes F0 9F 87 xx mis-decoded as ð + control
+        // Try ISO_8859_1 -> UTF-8 first (for control-byte case), then strip ð for emoji case
         if (t.contains("ð") || t.contains("Ã") || t.contains("Â")) {
-            val stripped = t.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
-            // stripped for flags will be valid emoji, for ÃÂ mojibake try ISO repair
-            if (stripped.isNotEmpty() && isValidDisplayName(stripped)) return stripped
             try {
                 val repaired = String(t.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-                if (isValidDisplayName(repaired) && repaired.length >= 2) return repaired
+                if (repaired.isNotEmpty() && isValidDisplayName(repaired) && repaired.length >= 2) return repaired
             } catch (_: Exception) {}
-            // Also try stripped after ISO
-            if (stripped.length >= 2) return stripped
+            val stripped = t.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+            if (stripped.length >= 2 && isValidDisplayName(stripped)) return stripped
+            // Fallback stripped even if isValid false but no control
+            val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+            if (cleanedStripped.length >= 2) return cleanedStripped
         }
         if (isValidDisplayName(t)) return t
         // Try base64 decode of the tag (some providers base64 the remark)

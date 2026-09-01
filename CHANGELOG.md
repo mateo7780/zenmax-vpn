@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.24] - 2026-09-01
+### Fixed
+- **پرچم‌ها (ریشه‌ای)**: ترتیب ترمیم عوض شد — اول `ISO_8859_1→UTF_8` (برای حالت `ð\x9F\x87...` با کنترل‌کد)، بعد `strip ð` (برای حالت `ð🇩ð🇪` با ایموجی). قبلاً `strip` زود برمی‌گشت و هنوز کنترل‌کد داشت.
+
 ## [1.0.23] - 2026-09-01
 ### Added
 - **اسم طولانی**: کارت سرور `maxLines=1` با `…` می‌مونه و با تپ روی اسم، دیالوگ «Server name» کل اسم (📊/پرچم/فارسی طولانی) رو نشون میده — هم در Home و هم در Servers.
