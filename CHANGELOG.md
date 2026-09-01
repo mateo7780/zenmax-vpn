@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.35] - 2026-09-01
+### Fixed
+- **ریشه گیر کردن تست (تموم نشدن):** `Socket.connect` و `InetAddress.getByName` بلوکه هستند و `withTimeout` به تنهایی قطعشان نمی‌کند → DNS کند یا سرور نیمه‌مرده، ترد را برای 15-20 ثانیه نگه می‌داشت و `awaitAll` هیچوقت تمام نمی‌شد و `isTesting=1` می‌ماند. فیکس: هر `connect`/resolve در `async(Dispatchers.IO)` جدا با `withTimeoutOrNull(timeout+500ms)` و بستن سوکت در تایم‌اوت؛ `probeCold` هم تایم‌اوت کلی `4*timeout+10s` دارد و باقی jobها را کنسل می‌کند. حالا هیچ سروری تست را برای همیشه گیر نمی‌اندازد.
+
 ## [1.0.34] - 2026-09-01
 ### Added
 - **سوییچ فعال/غیرفعال پروفایل:** هر کارت پروفایل حالا سوییچ «فعال» دارد (روشن/خاموش). خاموش = `isEnabled=false` در DB، Badge میشه `off`، دکمه `⚡ Test` غیرفعال و پیام توضیح. `ProfileDao.setEnabled(id, enabled)` + `ProfilesViewModel.toggleProfileEnabled()` اضافه شد.
