@@ -16,6 +16,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
+import java.net.URLDecoder
 import com.zenmax.vpn.viewmodel.ServersViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,10 +42,38 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
         }
     }
     confirmDelete?.let { s ->
-        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + s.name + "?") },
+        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?") },
             confirmButton = { TextButton(onClick = { vm.deleteServer(s); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }
+}
+
+
+private fun displayName(s: Server): String {
+    val n = s.name.trim()
+    // If name looks garbled (mojibake: contains Ã Â Ø or �) or is empty, try to recover from rawUri fragment
+    val looksGarbled = n.contains("Ã") || n.contains("Â") || n.contains("Ø") || n.contains("�") || n.contains("ï»¿")
+    if (looksGarbled || n.isEmpty() || n == s.host || n == s.address) {
+        // Try to extract fresh tag from rawUri
+        val raw = s.rawUri
+        if (raw.contains("#")) {
+            val rawTag = raw.substringAfter("#")
+            if (rawTag.isNotEmpty()) {
+                return try {
+                    val escaped = rawTag.replace("+", "%2B")
+                    URLDecoder.decode(escaped, "UTF-8").trim().ifEmpty { n }
+                } catch (_: Exception) { n }
+            }
+        }
+        // Try mojibake fix: reinterpret as ISO-8859-1 bytes -> UTF-8
+        if (looksGarbled) {
+            try {
+                val fixed = String(n.toByteArray(charset("ISO-8859-1")), Charsets.UTF_8).trim()
+                if (fixed.isNotEmpty() && !fixed.contains("�") && fixed.length <= n.length * 2) return fixed
+            } catch (_: Exception) {}
+        }
+    }
+    return n.ifEmpty { s.address }
 }
 
 @Composable
@@ -53,10 +82,10 @@ private fun ServerRow(s: Server, onTest: () -> Unit, onSelect: () -> Unit, onDel
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(s.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (s.isSelected) Badge { Text("active") }
                 }
-                Text(s.address + ":" + s.port + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {

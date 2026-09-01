@@ -12,6 +12,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -140,8 +141,10 @@ class ZenVpnService : VpnService() {
                     protocol = SingBoxManager.Protocol.VMESS
                 )
 
-                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name}...")
-                val config = singBoxManager!!.generateConfig(targetServer)
+                val enableFragment = AppSettings.isAggressiveFragmentEnabled(this@ZenVpnService)
+                if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
+                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment)...")
+                val config = singBoxManager!!.generateConfig(targetServer, enableFragment)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)

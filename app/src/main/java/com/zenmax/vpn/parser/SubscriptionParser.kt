@@ -182,7 +182,8 @@ class SubscriptionParser(
             val o = JSONObject(jsonStr)
             val host = o.optString("add", "").ifEmpty { return null }
             val port = o.optString("port", "443").toIntOrNull() ?: 443
-            val tag = o.optString("ps", "$host:$port").ifEmpty { "$host:$port" }
+            val rawTag = o.optString("ps", "$host:$port").ifEmpty { "$host:$port" }
+            val tag = if (rawTag.contains("%")) decodeTag(rawTag) else rawTag
             Server(
                 protocol = Server.PROTOCOL_VMESS,
                 name = tag,
@@ -210,7 +211,7 @@ class SubscriptionParser(
         // vless://uuid@host:port?params#tag
         return try {
             val withoutScheme = uri.substringAfter("://")
-            val tag = URLDecoder.decode(withoutScheme.substringAfter("#", ""), "UTF-8")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authorityAndPath = beforeFragment.substringBefore("?")
@@ -250,7 +251,7 @@ class SubscriptionParser(
         // trojan://password@host:port?params#tag
         return try {
             val withoutScheme = uri.substringAfter("://")
-            val tag = URLDecoder.decode(withoutScheme.substringAfter("#", ""), "UTF-8")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authority = beforeFragment.substringBefore("?")
@@ -286,7 +287,7 @@ class SubscriptionParser(
         // SIP022 / plain: ss://method:password@host:port#tag (userInfo NOT base64)
         return try {
             val withoutScheme = uri.substringAfter("://")
-            val tag = URLDecoder.decode(withoutScheme.substringAfter("#", ""), "UTF-8")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val params = parseQuery(queryPart)
@@ -358,7 +359,7 @@ class SubscriptionParser(
         // hy2:// or hysteria2://auth@host:port?obfs=&obfs-password=&sni=&insecure=&pinSHA256=#tag
         return try {
             val withoutScheme = uri.substringAfter("://")
-            val tag = URLDecoder.decode(withoutScheme.substringAfter("#", ""), "UTF-8")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authority = beforeFragment.substringBefore("?")
@@ -391,7 +392,7 @@ class SubscriptionParser(
         // tuic://uuid:password@host:port?congestion_control=&alpn=&sni=&allow_insecure=&udp_relay_mode=#tag
         return try {
             val withoutScheme = uri.substringAfter("://")
-            val tag = URLDecoder.decode(withoutScheme.substringAfter("#", ""), "UTF-8")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authority = beforeFragment.substringBefore("?")
@@ -432,6 +433,19 @@ class SubscriptionParser(
     }
 
     // ── Helpers ─────────────────────────────────────────────────
+
+
+    private fun decodeTag(rawTag: String): String {
+        if (rawTag.isEmpty()) return ""
+        // Fragment part: '+' should stay '+', not become space. URLDecoder turns '+' -> space, so escape it first.
+        // Also handle double-encoded or raw UTF-8 gracefully.
+        val escaped = rawTag.replace("+", "%2B")
+        return try {
+            URLDecoder.decode(escaped, "UTF-8")
+        } catch (_: Exception) {
+            rawTag
+        }
+    }
 
     private fun parseQuery(query: String): Map<String, String> {
         if (query.isEmpty()) return emptyMap()

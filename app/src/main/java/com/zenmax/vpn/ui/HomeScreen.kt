@@ -19,9 +19,32 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
+import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ServersViewModel
+
+
+private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
+    val n = s.name.trim()
+    val looksGarbled = n.contains("Ã") || n.contains("Â") || n.contains("Ø") || n.contains("�")
+    if (looksGarbled || n.isEmpty()) {
+        val raw = s.rawUri
+        if (raw.contains("#")) {
+            val rawTag = raw.substringAfter("#")
+            if (rawTag.isNotEmpty()) {
+                return try { URLDecoder.decode(rawTag.replace("+", "%2B"), "UTF-8").trim().ifEmpty { n } } catch (_: Exception) { n }
+            }
+        }
+        if (looksGarbled) {
+            try {
+                val fixed = String(n.toByteArray(charset("ISO-8859-1")), Charsets.UTF_8).trim()
+                if (fixed.isNotEmpty() && !fixed.contains("�")) return fixed
+            } catch (_: Exception) {}
+        }
+    }
+    return n.ifEmpty { s.address }
+}
 
 @Composable
 fun HomeScreen(
@@ -192,9 +215,9 @@ fun HomeScreen(
         Spacer(Modifier.height(24.dp))
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(selected?.name ?: "No server selected", style = MaterialTheme.typography.titleMedium)
+                Text(selected?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    selected?.let { it.address + ":" + it.port + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
+                    selected?.let { it.address + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

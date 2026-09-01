@@ -26,11 +26,12 @@ import com.zenmax.vpn.ZenMaxApplication
 sealed class Screen(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
     data object Profiles : Screen("profiles", "Profiles", Icons.Outlined.List, Icons.Filled.List)
-    data object Servers : Screen("servers", "Servers", Icons.Outlined.Settings, Icons.Filled.Settings)
-    data object Logs : Screen("logs", "Logs", Icons.Outlined.List, Icons.Filled.List)
+    data object Servers : Screen("servers", "Servers", Icons.Outlined.List, Icons.Filled.List)
+    data object Logs : Screen("logs", "Logs", Icons.Outlined.Home, Icons.Filled.Home)
+    data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen.Logs)
+val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen.Logs, Screen.Settings)
 
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
@@ -49,6 +50,7 @@ fun AppNavHost(navController: NavHostController, startDestination: String = Scre
         composable(Screen.Profiles.route) { ProfilesScreen(onNavigateToServers = { navController.navigate(Screen.Servers.route) }) }
         composable(Screen.Servers.route) { ServersScreen() }
         composable(Screen.Logs.route) { LogsScreen() }
+        composable(Screen.Settings.route) { SettingsScreen() }
     }
 }
 

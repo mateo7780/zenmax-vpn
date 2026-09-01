@@ -141,7 +141,7 @@ class SingBoxManager(private val context: Context) {
      *    is slow through the tunnel; rejecting it forces browsers onto TCP+TLS
      *    where throughput is far better (same as Karing's default behaviour).
      */
-    fun generateConfig(server: VpnServer): String {
+    fun generateConfig(server: VpnServer, enableFragment: Boolean = false): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
         val config = JSONObject()
 
@@ -224,7 +224,7 @@ class SingBoxManager(private val context: Context) {
 
         // Outbounds: proxy + direct + block.
         config.put("outbounds", JSONArray().apply {
-            put(buildOutbound(server))
+            put(buildOutbound(server, enableFragment))
             put(JSONObject().apply {
                 put("type", "direct")
                 put("tag", "direct")
@@ -270,7 +270,7 @@ class SingBoxManager(private val context: Context) {
 
     // ── Outbound builders (shapes verified against sing-box 1.13.21) ──────────
 
-    private fun buildOutbound(server: VpnServer): JSONObject {
+    private fun buildOutbound(server: VpnServer, enableFragment: Boolean = false): JSONObject {
         return when (server.protocol) {
             Protocol.VMESS -> JSONObject().apply {
                 put("type", "vmess")
@@ -281,7 +281,7 @@ class SingBoxManager(private val context: Context) {
                 put("alter_id", server.alterId)
                 put("security", server.security.ifEmpty { "auto" })
                 addTransport(server)
-                addTls(server, force = false)
+                addTls(server, force = false, enableFragment = enableFragment)
             }
             Protocol.VLESS -> JSONObject().apply {
                 put("type", "vless")
@@ -291,7 +291,7 @@ class SingBoxManager(private val context: Context) {
                 put("uuid", server.uuid)
                 if (server.flow.isNotEmpty()) put("flow", server.flow)
                 addTransport(server)
-                addTls(server, force = false)
+                addTls(server, force = false, enableFragment = enableFragment)
             }
             Protocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
@@ -300,7 +300,7 @@ class SingBoxManager(private val context: Context) {
                 put("server_port", server.port)
                 put("password", server.password.ifEmpty { server.uuid })
                 addTransport(server)
-                addTls(server, force = false)
+                addTls(server, force = false, enableFragment = enableFragment)
             }
             Protocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
@@ -392,7 +392,7 @@ class SingBoxManager(private val context: Context) {
      *    doesn't specify one (`fp=`). Reality keeps its own handshake and must
      *    NOT be uTLS-fragmented, so both defaults are skipped for Reality.
      */
-    private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null) {
+    private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null, enableFragment: Boolean = false) {
         val rawPk = s.publicKey.trim()
         val isValidPk = rawPk.length >= 20 && !rawPk.equals("enabled", ignoreCase = true) && !rawPk.equals("true", ignoreCase = true) && !rawPk.equals("1", ignoreCase = true)
         val reality = isValidPk
@@ -419,6 +419,7 @@ class SingBoxManager(private val context: Context) {
                 // Applied on ALL plain-TLS outbounds — Iran's DPI throttles upload
                 // by SNI classification (net4people #171).
                 put("record_fragment", true)
+                if (enableFragment) put("fragment", true)
             }
             if (reality) {
                 // Reality REQUIRES uTLS enabled (sing-box check: "uTLS is required
@@ -440,9 +441,9 @@ class SingBoxManager(private val context: Context) {
     }
 
     /** Generate config for the first server in a list (convenience). */
-    fun generateConfigForServers(servers: List<VpnServer>): String {
+    fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false): String {
         require(servers.isNotEmpty()) { "Server list is empty" }
-        return generateConfig(servers.first())
+        return generateConfig(servers.first(), enableFragment)
     }
 
     /**

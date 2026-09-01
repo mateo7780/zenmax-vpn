@@ -3,6 +3,19 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.18] - 2026-09-01
+
+### Added — Aggressive anti-filter mode (opt-in)
+- **Settings screen (new):** bottom nav now has 5 tabs — Home / Profiles / Servers / Logs / **Settings**.
+- **TCP `fragment` toggle (default OFF):** when enabled, `tls.fragment: true` is added to all **plain-TLS** outbounds (VLESS/VMess/Trojan). Splits TCP packets + 50-200ms jitter so DPI must reassemble the stream — the extra S-rank bypass for "اختلال سراسری". `record_fragment` stays always-on (fast, covers 80% SNI-throttle cases). Reality outbounds never get fragmented (same skip as `record_fragment`).
+- Wiring: `AppSettings` (`zenmax_settings` SharedPreferences) + `SingBoxManager.generateConfig(..., enableFragment)` + `ZenVpnService` reads the pref at connect time.
+
+### Fixed — Server name display
+- **`ServersScreen` / `HomeScreen` double-port bug:** `Server.address` is already `host:port`; code did `address + ":" + port` → `host:port:port`. Fixed to `address` only. Server names (`remark`/`ps`/`#tag`) now show correctly.
+
+### Verified
+- Config still passes `sing-box check` for all 7 shapes; new `fragment` field is inside `tls` (boolean, sing-box 1.12+) — only on plain-TLS.
+
 ## [1.0.17] - 2026-08-31
 
 ### Changed — YouTube Shorts / feed latency in browsers
