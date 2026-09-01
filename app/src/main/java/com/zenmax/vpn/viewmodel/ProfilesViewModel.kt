@@ -106,6 +106,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _isProbing = MutableStateFlow(false)
     val isProbing: StateFlow<Boolean> = _isProbing
 
+    // per-profile probing set for UI (shows spinner only on that card)
+    private val _probingProfileIds = MutableStateFlow<Set<Long>>(emptySet())
+    val probingProfileIds: StateFlow<Set<Long>> = _probingProfileIds
+
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
@@ -154,6 +158,58 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 _isProbing.value = false
                 if (errored != null) _probeError.value = errored
                 probeResults.value = results.toList()
+            }
+        }
+    }
+
+    /**
+     * Probe only servers belonging to [profileId] — used by the ⚡ button on each profile card.
+     */
+    fun probeProfileServers(
+        profileId: Long,
+        vpnRunning: Boolean,
+        coreAccess: LatencyProbeService.CoreAccess? = null,
+        coreTags: Map<Long, String> = emptyMap(),
+        timeoutMs: Long = 15_000,
+        autoSelectFastest: Boolean = false,
+    ) {
+        if (_probingProfileIds.value.contains(profileId)) return
+        viewModelScope.launch {
+            _probingProfileIds.value = _probingProfileIds.value + profileId
+            _isProbing.value = true
+            _probeError.value = null
+            val repo = Repository(db)
+            val results = mutableListOf<ProbeResult>()
+            var errored: String? = null
+            try {
+                repo.testLatenciesForProfile(
+                    profileId = profileId,
+                    vpnRunning = vpnRunning,
+                    coreAccess = coreAccess,
+                    coreTags = coreTags,
+                    timeoutMs = timeoutMs,
+                ) { res ->
+                    results.add(0, res)
+                    probeResults.value = results.toList()
+                }
+                if (autoSelectFastest) {
+                    val fastest = repo.getServersByProfile(profileId)
+                        .filter { it.latencyMs > 0 }
+                        .minByOrNull { it.latencyMs }
+                    if (fastest != null) {
+                        serverDao.clearSelection()
+                        serverDao.selectById(fastest.id)
+                    }
+                }
+            } catch (e: Exception) {
+                errored = e.message ?: "Probe failed"
+                _probeError.value = errored
+            } finally {
+                _probingProfileIds.value = _probingProfileIds.value - profileId
+                _isProbing.value = _probingProfileIds.value.isNotEmpty()
+                if (errored != null) _probeError.value = errored
+                // keep merged results
+                probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
             }
         }
     }

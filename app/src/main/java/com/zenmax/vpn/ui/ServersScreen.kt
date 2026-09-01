@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -11,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -25,6 +27,9 @@ import com.zenmax.vpn.viewmodel.ServersViewModel
 fun ServersScreen(vm: ServersViewModel = viewModel()) {
     val servers by vm.servers.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
+    val ctx = LocalContext.current
+    var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
+    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) }) { padding ->
         if (servers.isEmpty()) {
@@ -36,6 +41,44 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
             }
         } else {
             LazyColumn(modifier = Modifier.padding(padding), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Auto-connect virtual row
+                item(key = "auto_header") {
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.elevatedCardColors(
+                            containerColor = if (autoEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Filled.Bolt, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text("⚡ Auto — بهترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("ON") }
+                                }
+                                Text(
+                                    fastest?.let { displayName(it) + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "روشن کن تا سریع‌ترین سرور خودکار انتخاب شود",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Switch(checked = autoEnabled, onCheckedChange = {
+                                    autoEnabled = it
+                                    AppSettings.setAutoConnectEnabled(ctx, it)
+                                })
+                                if (fastest != null) {
+                                    Button(
+                                        onClick = { vm.selectServer(fastest) },
+                                        enabled = !fastest.isSelected,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text(if (fastest.isSelected) "Selected" else "Use Fastest", style = MaterialTheme.typography.labelSmall) }
+                                }
+                            }
+                        }
+                    }
+                }
                 items(servers, key = { it.id }) { s ->
                     ServerRow(s, onTest = { vm.testLatency(s) }, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
@@ -56,7 +99,6 @@ private fun displayName(s: Server): String {
     val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
         n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
         n.any { it.code in 0x7F..0x9F } || (n.length > 16 && !n.contains(" ") && n.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$")))
-    // Repair mojibake: try ISO first (control-byte case), then strip ð (emoji case)
     if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
         try {
             val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
@@ -68,7 +110,6 @@ private fun displayName(s: Server): String {
         if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
     }
     if (!looksGarbled) return n
-    // Try fresh decode from rawUri
     val raw = s.rawUri
     if (raw.contains("#")) {
         val rawTag = raw.substringAfter("#")
@@ -84,7 +125,6 @@ private fun displayName(s: Server): String {
                             if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
                         } catch (_: Exception) {}
                     }
-                    // Try ISO-8859-1 repair
                     if (decoded.contains("Ã") || decoded.contains("Â")) {
                         try {
                             val repaired = String(decoded.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
@@ -96,7 +136,6 @@ private fun displayName(s: Server): String {
             } catch (_: Exception) {}
         }
     }
-    // Last resort: strip binary chars but keep readable Persian/emoji part
     val cleaned = n.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
     if (cleaned.length >= 2) return cleaned
     return s.address
@@ -104,7 +143,7 @@ private fun displayName(s: Server): String {
 
 @Composable
 private fun ServerRow(s: Server, onTest: () -> Unit, onSelect: () -> Unit, onDelete: () -> Unit) {
-    var showFullName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var showFullName by remember { mutableStateOf(false) }
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
             confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })

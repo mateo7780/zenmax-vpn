@@ -79,6 +79,12 @@ interface ServerDao {
     @Query("SELECT * FROM servers WHERE latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastestReachable(): Server?
 
+    @Query("SELECT * FROM servers WHERE profileId = :profileId AND latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
+    suspend fun getFastestReachableByProfile(profileId: Long): Server?
+
+    @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC LIMIT 1")
+    suspend fun getFastestByProfile(profileId: Long): Server?
+
     // ── Live probe state ────────────────────────────────────────────
 
     @Query("SELECT * FROM servers ORDER BY latencyMs ASC, name ASC")

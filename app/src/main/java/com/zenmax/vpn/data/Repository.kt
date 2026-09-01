@@ -160,6 +160,36 @@ class Repository(
         }
     }
 
+    suspend fun testLatenciesForProfile(
+        profileId: Long,
+        vpnRunning: Boolean,
+        coreAccess: LatencyProbeService.CoreAccess? = null,
+        coreTags: Map<Long, String> = emptyMap(),
+        timeoutMs: Long = 15_000,
+        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
+    ) {
+        val probe = LatencyProbeService()
+        val servers = serverDao.getByProfile(profileId)
+        if (servers.isEmpty()) return
+        serverDao.setTesting(servers.map { it.id })
+        try {
+            probe.probeAll(
+                servers = servers,
+                vpnRunning = vpnRunning,
+                coreAccess = coreAccess,
+                coreTags = coreTags,
+                timeoutMs = timeoutMs,
+            ) { res ->
+                serverDao.updateProbeResult(
+                    res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
+                )
+                onProgress(res)
+            }
+        } finally {
+            serverDao.clearTesting(servers.map { it.id })
+        }
+    }
+
     suspend fun testLatency(serverId: Long, timeoutMs: Long = 5000): Int? = withContext(Dispatchers.IO) {
         val server = serverDao.getById(serverId) ?: return@withContext null
         val latency = parser.testLatency(server.host, server.port, timeoutMs)

@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -12,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -29,9 +31,13 @@ fun ProfilesScreen(
     val profiles by vm.profiles.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
     val error by vm.error.collectAsState()
+    val probingIds by vm.probingProfileIds.collectAsState()
+    val probeError by vm.probeError.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
+    val ctx = LocalContext.current
+    val autoEnabled = remember { AppSettings.isAutoConnectEnabled(ctx) }
 
     Scaffold(
         topBar = {
@@ -58,16 +64,29 @@ fun ProfilesScreen(
                     items(profiles, key = { it.id }) { profile ->
                         ProfileCard(
                             profile = profile,
+                            isProbing = probingIds.contains(profile.id),
                             onEdit = { editTarget = profile },
                             onDelete = { confirmDelete = profile },
                             onRefresh = { vm.refreshProfile(profile) },
-                            onViewServers = onNavigateToServers
+                            onViewServers = onNavigateToServers,
+                            onProbe = {
+                                vm.probeProfileServers(
+                                    profileId = profile.id,
+                                    vpnRunning = false,
+                                    autoSelectFastest = autoEnabled
+                                )
+                            }
                         )
                     }
                 }
             }
-            error?.let {
-                Snackbar(modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp), action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text(it) }
+            Column(modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                error?.let {
+                    Snackbar(action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text(it) }
+                }
+                probeError?.let {
+                    Snackbar(action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text("Probe: $it") }
+                }
             }
         }
     }
@@ -87,7 +106,15 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ProfileCard(profile: Profile, onEdit: () -> Unit, onDelete: () -> Unit, onRefresh: () -> Unit, onViewServers: () -> Unit) {
+private fun ProfileCard(
+    profile: Profile,
+    isProbing: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onRefresh: () -> Unit,
+    onProbe: () -> Unit,
+    onViewServers: () -> Unit
+) {
     val dateStr = remember(profile.lastUpdated) {
         if (profile.lastUpdated == 0L) "Never synced"
         else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(profile.lastUpdated))
@@ -104,10 +131,30 @@ private fun ProfileCard(profile: Profile, onEdit: () -> Unit, onDelete: () -> Un
             Spacer(Modifier.height(6.dp))
             Text(dateStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sync") }
+                // ⚡ per-profile bulk latency test
+                FilledTonalButton(
+                    onClick = onProbe,
+                    enabled = !isProbing && profile.serverCount > 0,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    if (isProbing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.Bolt, null, Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isProbing) "..." else "⚡ Test")
+                }
                 OutlinedButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Edit") }
                 OutlinedButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Icon(Icons.Filled.Delete, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Delete") }
+            }
+            if (isProbing) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("Testing ${profile.serverCount} servers…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
