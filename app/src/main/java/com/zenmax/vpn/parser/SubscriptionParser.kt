@@ -520,18 +520,39 @@ class SubscriptionParser(
     }
 
     private fun base64DecodeToString(b64: String): String? {
-        return try {
-            val padded = padBase64(b64.trim())
-            val bytes = Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
-                .let { if (it.isEmpty()) Base64.decode(padded, Base64.DEFAULT) else it }
-            String(bytes, Charsets.UTF_8).takeIf { it.isNotEmpty() }
-        } catch (_: Exception) {
+        val s = b64.trim().filterNot { it.isWhitespace() }
+        if (s.isEmpty()) return null
+        // ROOT FIX: android.util.Base64 SKIPS characters outside the selected
+        // alphabet instead of failing, so decoding standard base64 ('+' '/')
+        // with URL_SAFE silently drops them and shifts every following byte —
+        // corrupting the whole subscription (122 lines -> ~34 mangled ones).
+        // Decode with the alphabet the input actually uses; when ambiguous,
+        // decode both ways and keep the result containing the most share links.
+        val hasStd = s.any { it == '+' || it == '/' }
+        val hasUrl = s.any { it == '-' || it == '_' }
+        val flags = ArrayList<Int>(6)
+        if (hasStd) flags.add(Base64.DEFAULT)
+        if (hasUrl) flags.add(Base64.URL_SAFE)
+        flags.add(Base64.DEFAULT)
+        flags.add(Base64.URL_SAFE)
+        flags.add(Base64.DEFAULT or Base64.NO_PADDING or Base64.NO_WRAP)
+        flags.add(Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+        val linkRegex = Regex("(?i)\\b(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic)://")
+        var best: String? = null
+        var bestScore = Float.MIN_VALUE
+        for (f in flags) {
             try {
-                val padded = padBase64(b64.trim())
-                val bytes = Base64.decode(padded, Base64.DEFAULT)
-                String(bytes, Charsets.UTF_8).takeIf { it.isNotEmpty() }
-            } catch (_: Exception) { null }
+                val text = String(Base64.decode(padBase64(s), f), Charsets.UTF_8)
+                if (text.isEmpty()) continue
+                val links = linkRegex.findAll(text).count()
+                var printable = 0
+                for (ch in text) { val c = ch.code; if ((c in 0x20..0x7E) || c >= 0xA0) printable++ }
+                val score = links * 1000f + printable.toFloat() / text.length
+                if (score > bestScore) { bestScore = score; best = text }
+            } catch (_: Exception) {}
         }
+        return best
     }
 
     private fun padBase64(s: String): String {
