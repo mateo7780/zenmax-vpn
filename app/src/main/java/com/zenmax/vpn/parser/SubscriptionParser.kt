@@ -448,6 +448,9 @@ class SubscriptionParser(
 
     private fun isValidDisplayName(s: String): Boolean {
         if (s.isEmpty()) return false
+        // Binary garbage like RBSV7FR... with &/&&/{ etc — never a human name
+        if (s.contains("&") || s.contains("{") || s.contains("}") ) return false
+        if (s.length > 16 && !s.contains(" ") && !s.contains("📊") && !s.contains("📅") && s.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$"))) return false
         // If contains ANY replacement/block char → immediately invalid (binary tag)
         if (s.contains("�") || s.contains("⬧") || s.contains("\uFFFD") || s.contains("\u25A7")) return false
         for (ch in s) {

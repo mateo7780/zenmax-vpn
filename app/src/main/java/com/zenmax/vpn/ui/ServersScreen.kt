@@ -53,9 +53,9 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
 private fun displayName(s: Server): String {
     val n = s.name.trim()
     if (n.isEmpty()) return s.address
-    val looksGarbled = n.contains("�") || n.contains("⬧") ||
+    val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
         n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
-        n.any { it.code in 0x7F..0x9F }
+        n.any { it.code in 0x7F..0x9F } || (n.length > 16 && !n.contains(" ") && n.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$")))
     // Repair mojibake: try ISO first (control-byte case), then strip ð (emoji case)
     if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
         try {
