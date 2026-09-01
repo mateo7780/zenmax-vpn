@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +80,7 @@ fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
     serversVm: ServersViewModel = viewModel()
 ) {
+    var showFullName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val ctx = LocalContext.current
     var isConnected by remember { mutableStateOf(false) }
     val servers by serversVm.servers.collectAsState()
@@ -243,7 +245,8 @@ fun HomeScreen(
         Spacer(Modifier.height(24.dp))
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(selected?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium)
+                if (showFullName && selected != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayNameHome(selected)) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
+                Text(selected?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.clickable { if (selected != null) showFullName = true })
                 Text(
                     selected?.let { it.address + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
