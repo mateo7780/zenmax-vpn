@@ -464,8 +464,21 @@ class SubscriptionParser(
     }
 
     private fun sanitizeTag(rawDecoded: String, fallback: String): String {
-        val t = rawDecoded.trim()
+        var t = rawDecoded.trim()
         if (t.isEmpty()) return fallback
+        // Mojibake repair: provider sent UTF-8 flag bytes mis-decoded as latin (ð + flag)
+        // e.g. "ð🇧ð🇪" -> "🇧🇪", "ð🇦ð🇪" -> "🇦🇪"
+        if (t.contains("ð") || t.contains("Ã") || t.contains("Â")) {
+            val stripped = t.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+            // stripped for flags will be valid emoji, for ÃÂ mojibake try ISO repair
+            if (stripped.isNotEmpty() && isValidDisplayName(stripped)) return stripped
+            try {
+                val repaired = String(t.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+                if (isValidDisplayName(repaired) && repaired.length >= 2) return repaired
+            } catch (_: Exception) {}
+            // Also try stripped after ISO
+            if (stripped.length >= 2) return stripped
+        }
         if (isValidDisplayName(t)) return t
         // Try base64 decode of the tag (some providers base64 the remark)
         try {

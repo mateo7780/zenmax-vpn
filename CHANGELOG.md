@@ -3,6 +3,10 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.22] - 2026-09-01
+### Fixed
+- **پرچم‌ها**: `ð🇧ð🇪`/`ð🇦ð🇪` که ناشی از mojibake بایت‌ UTF-8 پرچم بود حالا با `replace("ð","")` به `🇧🇪`/`🇦🇪` اصلی ترمیم میشه — هم در parser (ذخیره) و هم در displayName (نمایش رکوردهای قبلی بدون re-import).
+
 ## [1.0.21] - 2026-09-01
 ### Fixed
 - **ریشه بیلد**: همه `\x` غیرمجاز کاتلین (`[\x00-\x1F]` etc) به `\u0000` و `filter { it.code }` تبدیل شد — شامل `ZenMaxApplication.kt` هم.

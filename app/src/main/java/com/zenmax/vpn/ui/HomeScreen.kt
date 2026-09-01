@@ -31,6 +31,15 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     val looksGarbled = n.contains("�") || n.contains("⬧") ||
         n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
         n.any { it.code in 0x7F..0x9F }
+    // Repair mojibake like ð🇧ð🇪 before returning
+    if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
+        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
+        try {
+            val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
+        } catch (_: Exception) {}
+    }
     if (!looksGarbled) return n
     // Try fresh decode from rawUri
     val raw = s.rawUri
