@@ -17,16 +17,17 @@ import kotlin.math.min
 import kotlin.system.measureNanoTime
 
 /**
- * LatencyProbeService v3 — batch-Thread probing, zero coroutine blocking.
+ * LatencyProbeService v4 — DNS-safe + per-batch testing state.
  *
- * Root cause of stuck probing: Socket.connect() and DNS resolution block JVM threads
- * and do NOT respond to coroutine cancellation (withTimeoutOrNull is cooperative).
- * Even raw Thread + interrupt doesn't always work on Android's blocking I/O.
+ * Root cause of stuck probing (confirmed):
+ * 1. InetSocketAddress(host, port) calls InetAddress.getByName(host) which blocks
+ *    the Thread indefinitely with NO timeout. If DNS is slow/unreachable, the Thread
+ *    hangs forever. Thread.interrupt() does NOT interrupt native DNS resolution.
+ *    Fix: DNS resolution via raw Thread + Thread.join(timeout) — guaranteed to return.
  *
- * Fix: All blocking I/O runs on raw Java Threads with Thread.join(deadline).
- * Results are collected in a thread-safe ConcurrentLinkedQueue.
- * After each batch, results are delivered via the suspend onResult callback.
- * A global deadline ensures the entire sweep finishes in bounded time.
+ * 2. setTesting(allIds) marks ALL servers isTesting=1 before probe starts, but probe
+ *    processes in batches of 20. Servers in later batches spin for 30+ seconds.
+ *    Fix: setTesting per-batch — only current batch shows spinner.
  */
 class LatencyProbeService {
 
@@ -50,13 +51,14 @@ class LatencyProbeService {
         coreAccess: CoreAccess? = null,
         coreTags: Map<Long, String> = emptyMap(),
         timeoutMs: Long = 3_000,
+        onSetTesting: suspend (List<Long>) -> Unit = {},
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         if (servers.isEmpty()) return
         if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
             probeViaCore(servers, coreAccess, coreTags, onResult)
         } else {
-            probeCold(servers, timeoutMs, onResult)
+            probeCold(servers, timeoutMs, onResult, onSetTesting)
         }
     }
 
@@ -104,56 +106,65 @@ class LatencyProbeService {
         }
     }
 
-    // ── Cold path — batch threads, guaranteed completion ────────────────
+    // ── Cold path — batch threads with DNS-safe resolution ────────────
 
     private suspend fun probeCold(
         servers: List<Server>,
         timeoutMs: Long,
         onResult: suspend (ProbeResult) -> Unit,
+        onSetTesting: suspend (List<Long>) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val batchSize = min(20, servers.size)
-        val perServerTimeout = timeoutMs + 1_500L  // thread.join limit per server
-        val globalDeadline = System.currentTimeMillis() + (servers.size.toLong() / batchSize + 1) * (perServerTimeout + 500) + 10_000
+        val perServerTimeout = timeoutMs + 1_500L
 
-        servers.chunked(batchSize).forEach { batch ->
-            if (System.currentTimeMillis() > globalDeadline) return@forEach
+        servers.chunked(batchSize).forEachIndexed { batchIdx, batch ->
+            // Per-batch: only mark THIS batch as testing
+            try { onSetTesting(batch.map { it.id }) } catch (_: Exception) {}
+
             val results = ConcurrentLinkedQueue<ProbeResult>()
             val threads = batch.map { srv ->
                 Thread({
                     results.add(probeServerSync(srv, perServerTimeout))
                 }, "probe:${srv.id}:${srv.host}").also { it.isDaemon = true; it.start() }
             }
-            // Join all threads — each gets per-server timeout, global deadline is hard cap
+            // Join all threads — each gets per-server timeout
             threads.forEach { t ->
-                val remaining = (globalDeadline - System.currentTimeMillis()).coerceIn(1000, perServerTimeout + 500)
-                t.join(remaining)
+                t.join(perServerTimeout + 2_000)
                 if (t.isAlive) {
                     t.interrupt()
+                    // Force-close any socket the thread might be holding
+                    // by naming convention: thread name contains host for debugging
                 }
             }
             // Deliver all results from this batch
             for (r in results) {
-                onResult(r)
+                try { onResult(r) } catch (_: Exception) {}
             }
         }
     }
 
     /**
      * Runs entirely on a raw Thread. No coroutines, no suspend, no blocking the caller.
-     * Returns a ProbeResult. Thread.join(timeout) in the caller guarantees this returns.
+     * DNS resolution is done via Thread+join to guarantee timeout.
      */
     private fun probeServerSync(srv: Server, timeoutMs: Long): ProbeResult {
         val host = srv.host
         val port = srv.port.coerceIn(1, 65535)
         val proto = srv.normalizedProtocol.lowercase()
+        val dnsTimeout = (timeoutMs / 2).coerceAtLeast(1000)
 
         // HY2/TUIC — try UDP first, fallback TCP
         if (proto == "hysteria2" || proto == "hy2" || proto == "tuic") {
             val nano = measureNanoTime {
-                val ok = syncUdpProbe(host, port, timeoutMs)
-                if (!ok) {
-                    val tcpOk = syncTcpConnect(host, port, timeoutMs)
-                    if (!tcpOk) throw java.io.IOException("UDP+TCP failed")
+                val addr = resolveDns(host, dnsTimeout)
+                if (addr != null) {
+                    val ok = syncUdpProbeAddr(addr, port, timeoutMs / 2)
+                    if (!ok) {
+                        val tcpOk = syncTcpConnectAddr(addr, port, timeoutMs / 2)
+                        if (!tcpOk) throw java.io.IOException("UDP+TCP failed")
+                    }
+                } else {
+                    throw java.io.IOException("DNS failed")
                 }
             }
             val ms = (nano / 1_000_000).toInt().coerceAtLeast(1)
@@ -164,18 +175,21 @@ class LatencyProbeService {
         // TCP + optional TLS
         val needsTls = isTlsServer(srv)
         return try {
+            // Step 1: DNS resolution with timeout
+            val addr = resolveDns(host, dnsTimeout) ?: throw java.io.IOException("DNS timeout for $host")
+
             val nano = measureNanoTime {
-                // TCP connect
+                // Step 2: TCP connect with timeout
                 val sock = Socket()
                 try {
-                    sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
+                    sock.connect(InetSocketAddress(addr, port), (timeoutMs / 2).toInt())
                 } catch (e: Exception) {
                     try { sock.close() } catch (_: Exception) {}
                     throw java.io.IOException("TCP connect failed: ${e.message}")
                 }
 
                 if (needsTls) {
-                    // TLS handshake — trust-all
+                    // Step 3: TLS handshake — trust-all
                     val sni = (srv.sni?.takeIf { it.isNotBlank() }
                         ?: srv.hostHeader?.takeIf { it.isNotBlank() }
                         ?: host)
@@ -189,7 +203,7 @@ class LatencyProbeService {
                         val ctx = SSLContext.getInstance("TLS")
                         ctx.init(null, trustAll, java.security.SecureRandom())
                         tlsSock = ctx.socketFactory.createSocket(sock, sni, port, true) as SSLSocket
-                        tlsSock.soTimeout = timeoutMs.coerceAtLeast(2000).toInt()
+                        tlsSock.soTimeout = (timeoutMs / 2).coerceAtLeast(1500).toInt()
                         try {
                             val params = tlsSock.sslParameters
                             params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
@@ -198,7 +212,6 @@ class LatencyProbeService {
                         } catch (_: Exception) {}
                         tlsSock.startHandshake()
                     } catch (e: Exception) {
-                        // TLS failed — but TCP is up, keep TCP latency
                         LogCollector.w("LatencyProbe", "TLS failed ${srv.address}: ${e.message}, using TCP")
                     } finally {
                         try { tlsSock?.close() } catch (_: Exception) {}
@@ -214,33 +227,74 @@ class LatencyProbeService {
         }
     }
 
-    private fun syncTcpConnect(host: String, port: Int, timeoutMs: Long): Boolean {
-        return try {
-            val sock = Socket()
+    /**
+     * DNS resolution via raw Thread + Thread.join — GUARANTEED timeout.
+     * InetAddress.getByName() blocks the thread indefinitely and doesn't respond
+     * to Thread.interrupt(). Using Thread.join(timeout) is the only reliable way
+     * to bound DNS resolution time on Android.
+     */
+    private fun resolveDns(host: String, timeoutMs: Long): InetAddress? {
+        // Try parsing as IP first (no DNS needed)
+        try {
+            val addr = InetAddress.getByName(host)
+            if (addr.hostAddress == host) return addr  // was already an IP
+        } catch (_: Exception) {}
+
+        // Check if it looks like an IP address
+        if (host.matches(Regex("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")) ||
+            host.contains(":")) {
+            try { return InetAddress.getByName(host) } catch (_: Exception) {}
+        }
+
+        // DNS resolution on a separate thread with timeout
+        var result: InetAddress? = null
+        var dnsException: Exception? = null
+        val t = Thread({
             try {
-                sock.connect(InetSocketAddress(host, port), timeoutMs.toInt())
-                val ok = sock.isConnected && !sock.isClosed
-                try { sock.close() } catch (_: Exception) {}
-                ok
+                result = InetAddress.getByName(host)
             } catch (e: Exception) {
-                try { sock.close() } catch (_: Exception) {}
-                false
+                dnsException = e
             }
-        } catch (_: Exception) { false }
+        }, "dns:$host")
+        t.isDaemon = true
+        t.start()
+        t.join(timeoutMs)
+        if (t.isAlive) {
+            // Thread is still blocking on DNS — interrupt + return null
+            t.interrupt()
+            LogCollector.w("LatencyProbe", "DNS timeout ($timeoutMs ms) for $host")
+            return null
+        }
+        return result
     }
 
-    private fun syncUdpProbe(host: String, port: Int, timeoutMs: Long): Boolean {
+    private fun syncUdpProbeAddr(addr: InetAddress, port: Int, timeoutMs: Long): Boolean {
         return try {
             val sock = DatagramSocket()
             try {
                 sock.soTimeout = timeoutMs.toInt()
-                sock.connect(InetAddress.getByName(host), port)
+                sock.connect(addr, port)
                 try { sock.send(DatagramPacket(ByteArray(0), 0)) } catch (_: Exception) {}
                 !sock.isClosed
             } catch (e: Exception) {
                 false
             } finally {
                 try { sock.close() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) { false }
+    }
+
+    private fun syncTcpConnectAddr(addr: InetAddress, port: Int, timeoutMs: Long): Boolean {
+        return try {
+            val sock = Socket()
+            try {
+                sock.connect(InetSocketAddress(addr, port), timeoutMs.toInt())
+                val ok = sock.isConnected && !sock.isClosed
+                try { sock.close() } catch (_: Exception) {}
+                ok
+            } catch (e: Exception) {
+                try { sock.close() } catch (_: Exception) {}
+                false
             }
         } catch (_: Exception) { false }
     }

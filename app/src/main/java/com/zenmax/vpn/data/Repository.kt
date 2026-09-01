@@ -140,7 +140,7 @@ class Repository(
         val probe = LatencyProbeService()
         val servers = serverDao.getAll()
         if (servers.isEmpty()) return
-        serverDao.setTesting(servers.map { it.id })
+        // No bulk setTesting — probe sets isTesting per-batch via onSetTesting callback
         try {
             probe.probeAll(
                 servers = servers,
@@ -148,15 +148,14 @@ class Repository(
                 coreAccess = coreAccess,
                 coreTags = coreTags,
                 timeoutMs = timeoutMs,
+                onSetTesting = { ids -> serverDao.setTesting(ids) },
             ) { res ->
-                // persist each result as it lands
                 serverDao.updateProbeResult(
                     res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
                 )
                 onProgress(res)
             }
         } finally {
-            serverDao.clearTesting(servers.map { it.id })
             serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
         }
     }
@@ -174,7 +173,7 @@ class Repository(
         if (servers.isEmpty()) return
         // Clear previous results first — user wants fresh test from scratch
         serverDao.resetLatenciesForProfile(profileId)
-        serverDao.setTesting(servers.map { it.id })
+        // No bulk setTesting — probe sets isTesting per-batch via onSetTesting callback
         try {
             probe.probeAll(
                 servers = servers,
@@ -182,6 +181,7 @@ class Repository(
                 coreAccess = coreAccess,
                 coreTags = coreTags,
                 timeoutMs = timeoutMs,
+                onSetTesting = { ids -> serverDao.setTesting(ids) },
             ) { res ->
                 serverDao.updateProbeResult(
                     res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
@@ -189,7 +189,6 @@ class Repository(
                 onProgress(res)
             }
         } finally {
-            serverDao.clearTesting(servers.map { it.id })
             serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
         }
     }
