@@ -5,7 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -143,7 +143,7 @@ private fun ProfileCard(
                     if (isProbing) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Filled.Bolt, null, Modifier.size(16.dp))
+                        Icon(Icons.Filled.FlashOn, null, Modifier.size(16.dp))
                     }
                     Spacer(Modifier.width(4.dp))
                     Text(if (isProbing) "..." else "⚡ Test")
