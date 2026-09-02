@@ -85,16 +85,34 @@ class ProbeCoreRunner(private val context: Context) {
             delayMap.clear()
             outboundsSnapshot.set(emptyList())
             startCore(chunk)
-            // Parallel urlTests — each polls delayMap for its own tag
-            coroutineScope {
-                val semaphore = kotlinx.coroutines.sync.Semaphore(PARALLEL_URLTEST)
-                val deferred = chunk.map { t ->
-                    async {
-                        semaphore.acquire()
-                        try { urlTestOne(t) } finally { semaphore.release() }
-                    }
+            // Single group urlTest — the urltest group will test all members in parallel
+            // and push per-outbound delays via writeOutbounds. Poll until all tags appear or timeout.
+            val client = commandClient
+            if (client == null) {
+                return@withContext chunk.map { ProbeOutcome(it.serverId, 0, "client null") }
+            }
+            try {
+                client.urlTest("probe-group")
+                LogCollector.i(TAG, "urlTest probe-group triggered for ${chunk.size} servers")
+            } catch (e: Exception) {
+                LogCollector.e(TAG, "urlTest probe-group failed: ${e.message}")
+            }
+            // Poll delayMap until all expected tags have a result or timeout
+            val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS + 4000L
+            while (System.currentTimeMillis() < deadline) {
+                val allDone = chunk.all { delayMap.containsKey("p${it.serverId}") || outboundsSnapshot.get().any { s -> s.first == "p${it.serverId}" } }
+                if (allDone) break
+                Thread.sleep(200)
+            }
+            // Build results from delayMap / snapshot
+            chunk.map { t ->
+                val tag = "p${t.serverId}"
+                val d = delayMap[tag] ?: outboundsSnapshot.get().firstOrNull { it.first == tag }?.second
+                when {
+                    d == null -> ProbeOutcome(t.serverId, 0, "no result (timeout)")
+                    d > 0 -> ProbeOutcome(t.serverId, d)
+                    else -> ProbeOutcome(t.serverId, 0, "delay=0")
                 }
-                deferred.awaitAll()
             }
         } finally {
             stopCore()
@@ -238,11 +256,22 @@ class ProbeCoreRunner(private val context: Context) {
                             list.add(item.tag to item.urlTestDelay)
                             // Keep ConcurrentHashMap hot — O(1) lookup per urlTest
                             delayMap[item.tag] = item.urlTestDelay
+                            LogCollector.d(TAG, "writeOutbounds: ${item.tag} -> ${item.urlTestDelay}ms")
                         } catch (_: Exception) { break }
                     }
                     outboundsSnapshot.set(list)
                 }
-                override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {}
+                override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {
+                    // Some libbox builds push urltest results via groups stream
+                    while (iterator.hasNext()) {
+                        try {
+                            val g = iterator.next()
+                            // g.tag is the group tag (probe-group), not individual members
+                            // Individual member delays still come via writeOutbounds, but log for debugging
+                            LogCollector.d(TAG, "writeGroups: ${g.tag}")
+                        } catch (_: Exception) { break }
+                    }
+                }
                 override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {}
                 override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator) {}
                 override fun clearLogs() {}
@@ -253,6 +282,9 @@ class ProbeCoreRunner(private val context: Context) {
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
+            // Also subscribe to groups — urltest delays for group members may arrive via writeGroups
+            try { opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroups) } catch (_: Exception) {}
+
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client
@@ -267,9 +299,22 @@ class ProbeCoreRunner(private val context: Context) {
      */
     private fun buildProbeConfig(targets: List<ProbeTarget>): String {
         val outbounds = JSONArray()
+        val probeTags = mutableListOf<String>()
         for (t in targets) {
             outbounds.put(buildOutbound(t))
+            probeTags.add("p${t.serverId}")
         }
+        // urltest group that wraps all probe outbounds — this is what urlTest() actually tests.
+        // Without it, calling urlTest on a single vmess/vless outbound has no URL to fetch
+        // and never produces a delay (hence 0 alive).
+        outbounds.put(JSONObject().apply {
+            put("type", "urltest")
+            put("tag", "probe-group")
+            put("outbounds", JSONArray(probeTags))
+            put("url", "https://www.gstatic.com/generate_204")
+            put("interval", "10m")
+            put("tolerance", 50)
+        })
         outbounds.put(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
         outbounds.put(JSONObject().apply { put("type", "block"); put("tag", "block") })
 
