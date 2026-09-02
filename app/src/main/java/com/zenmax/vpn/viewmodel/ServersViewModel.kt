@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Server
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -22,8 +23,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectServer(server: Server) {
         viewModelScope.launch {
-            serverDao.clearSelection()
-            serverDao.selectById(server.id)
+            // RC-05: atomic select to prevent race between concurrent selects
+            db.withTransaction {
+                serverDao.clearSelection()
+                serverDao.selectById(server.id)
+            }
         }
     }
 

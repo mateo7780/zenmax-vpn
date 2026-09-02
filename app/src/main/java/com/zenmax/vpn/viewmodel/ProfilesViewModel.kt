@@ -11,7 +11,11 @@ import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.engine.LatencyProbeService.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.*
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Application-scoped CoroutineScope for probe operations.
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.*
 object ProbeScope {
     private val supervisorJob = SupervisorJob()
     val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + supervisorJob)
+    fun cancelAll() { supervisorJob.cancelChildren() }
 }
 
 class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
@@ -125,8 +130,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    // Track active probe job for cancellation
+    // RC-04: per-profile jobs + global lock to prevent overwrite race
+    private val probeMutex = Mutex()
     private var activeProbeJob: Job? = null
+    private val activeJobs = ConcurrentHashMap<Long, Job>()
 
     fun probeAllServers(
         vpnRunning: Boolean,
@@ -174,8 +181,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         autoSelectFastest: Boolean = false,
     ) {
         if (_probingProfileIds.value.contains(profileId)) return
-        // Use Application scope so probe survives navigation / ViewModel clearing
-        activeProbeJob = ProbeScope.scope.launch {
+        val job = ProbeScope.scope.launch {
             _probingProfileIds.value = _probingProfileIds.value + profileId
             _isProbing.value = true
             _probeError.value = null
@@ -184,26 +190,45 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
-                // REAL protocol-level probe first (boots a temp sing-box core and
-                // does real handshakes — dead/blocked servers get NO delay).
-                // Falls back to cold TCP probe if the core can't start.
-                val realOk = repo.testLatenciesForProfileReal(
-                    profileId = profileId,
-                    timeoutMs = timeoutMs,
-                ) { res ->
-                    results.add(0, res)
-                    probeResults.value = results.toList()
-                }
-                if (!realOk) {
-                    repo.testLatenciesForProfile(
+                // Tunnel-only probing: ProbeCoreRunner does real protocol handshakes
+                // via a temp sing-box core (no cold TCP fallback). If it fails,
+                // we surface the error instead of returning fake TCP pings.
+                // When VPN is running, probeViaCore (urlTest via active tunnel)
+                // is used elsewhere — both paths are tunnel/real-protocol only.
+                try {
+                    repo.testLatenciesForProfileReal(
                         profileId = profileId,
-                        vpnRunning = vpnRunning,
-                        coreAccess = coreAccess,
-                        coreTags = coreTags,
                         timeoutMs = timeoutMs,
                     ) { res ->
                         results.add(0, res)
                         probeResults.value = results.toList()
+                    }
+                } catch (e: Exception) {
+                    // ProbeCoreRunner failed — no cold fallback. Surface error.
+                    // If caller provided active tunnel access, try tunnel urlTest
+                    // as alternative before giving up.
+                    if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
+                        repo.testLatenciesForProfile(
+                            profileId = profileId,
+                            vpnRunning = true,
+                            coreAccess = coreAccess,
+                            coreTags = coreTags,
+                            timeoutMs = timeoutMs,
+                        ) { res ->
+                            results.add(0, res)
+                            probeResults.value = results.toList()
+                        }
+                    } else {
+                        // Surface the real libbox error (e.g. cache-file timeout) instead of generic VPN message
+                        val msg = e.message ?: "probe failed"
+                        if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
+                            throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید یا VPN را یکبار روشن/خاموش کنید", e)
+                        } else {
+                            throw IllegalStateException(
+                                "تست فقط از داخل تونل انجام می‌شود — ابتدا VPN را روشن کنید. ($msg)",
+                                e
+                            )
+                        }
                     }
                 }
                 if (autoSelectFastest) {
@@ -211,8 +236,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         .filter { it.latencyMs > 0 }
                         .minByOrNull { it.latencyMs }
                     if (fastest != null) {
-                        serverDao.clearSelection()
-                        serverDao.selectById(fastest.id)
+                        db.withTransaction {
+                            serverDao.clearSelection()
+                            serverDao.selectById(fastest.id)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -221,12 +248,15 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 errored = e.message ?: "Probe failed"
                 _probeError.value = errored
             } finally {
+                activeJobs.remove(profileId)
                 _probingProfileIds.value = _probingProfileIds.value - profileId
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
                 probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
             }
         }
+        activeJobs[profileId] = job
+        activeProbeJob = job
     }
 
     /**
@@ -235,7 +265,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelProbe() {
         activeProbeJob?.cancel()
         activeProbeJob = null
+        for ((_, j) in activeJobs) j.cancel()
+        activeJobs.clear()
+        ProbeScope.cancelAll()
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
+    }
+    override fun onCleared() {
+        cancelProbe()
+        super.onCleared()
     }
 }

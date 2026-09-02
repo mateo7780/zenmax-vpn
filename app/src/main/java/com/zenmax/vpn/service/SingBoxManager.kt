@@ -34,10 +34,11 @@ class SingBoxManager(private val context: Context) {
         data object Stopped : State()
     }
 
-    var state: State = State.Idle
+    @Volatile var state: State = State.Idle
         private set
 
-    private var runner: LibboxRunner? = null
+    @Volatile private var runner: LibboxRunner? = null
+    private val runnerLock = Any()
 
     enum class Protocol { VMESS, VLESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD }
 
@@ -472,7 +473,9 @@ class SingBoxManager(private val context: Context) {
             state = State.Connecting
             LogCollector.i(TAG, "Starting sing-box (libbox)... config=${configJson.length} bytes")
 
-            if (runner == null) runner = LibboxRunner(context, vpnService)
+            synchronized(runnerLock) {
+                if (runner == null) runner = LibboxRunner(context, vpnService)
+            }
             runner!!.start(configJson)
 
             state = State.Connected
@@ -487,9 +490,10 @@ class SingBoxManager(private val context: Context) {
     }
 
     suspend fun stop() = withContext(Dispatchers.IO) {
+        val r: LibboxRunner?
+        synchronized(runnerLock) { r = runner; runner = null }
         try {
-            runner?.stop()
-            runner = null
+            r?.stop()
             state = State.Stopped
             Log.i(TAG, "sing-box stopped")
             LogCollector.i(TAG, "sing-box engine stopped")
@@ -501,9 +505,10 @@ class SingBoxManager(private val context: Context) {
 
     /** Blocking stop for onDestroy() — safe to call from any thread, no coroutines needed. */
     fun runnerStopBlocking() {
+        val r: LibboxRunner?
+        synchronized(runnerLock) { r = runner; runner = null }
         try {
-            runner?.stop()
-            runner = null
+            r?.stop()
             state = State.Stopped
             LogCollector.i(TAG, "sing-box engine stopped (blocking)")
         } catch (e: Exception) {

@@ -5,8 +5,11 @@ import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -18,11 +21,17 @@ import okhttp3.OkHttpClient
 class Repository(
     private val db: AppDatabase,
     private val context: Context? = null,
-    private val okHttp: OkHttpClient = defaultClient(),
+    private val okHttp: OkHttpClient = OkHttpClient.Builder().build(),
     private val parser: SubscriptionParser = SubscriptionParser(okHttp)
 ) {
     private val profileDao get() = db.profileDao()
     private val serverDao get() = db.serverDao()
+    // RC-06: per-profile sync mutex
+    private val syncMutexes = mutableMapOf<Long, Mutex>()
+    private val syncGlobalLock = Any()
+    private fun mutexFor(id: Long): Mutex = synchronized(syncGlobalLock) {
+        syncMutexes.getOrPut(id) { Mutex() }
+    }
 
     // ── Observables ─────────────────────────────────────────────
 
@@ -94,18 +103,19 @@ class Repository(
             }
         }
 
-        db.withTransaction {
-            // Replace servers for this profile
-            serverDao.deleteByProfile(pid)
-            if (servers.isNotEmpty()) {
-                val toInsert = servers.map { it.copy(profileId = pid) }
-                serverDao.insertAll(toInsert)
+        // RC-06: serialize concurrent syncs on same profile
+        mutexFor(pid).withLock {
+            db.withTransaction {
+                serverDao.deleteByProfile(pid)
+                if (servers.isNotEmpty()) {
+                    val toInsert = servers.map { it.copy(profileId = pid) }
+                    serverDao.insertAll(toInsert)
+                }
+                val hash = servers.hashCode().toString()
+                profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
             }
-            val hash = servers.hashCode().toString()
-            profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
         }
 
-        // Return freshly persisted list
         Result.success(serverDao.getByProfile(pid))
     }
 
@@ -124,13 +134,13 @@ class Repository(
         serverDao.getByProfile(profileId).ifEmpty { toInsert }
     }
 
-    // ── Latency (real url-test via libbox core OR cold TCP ping) ───
+    // ── Latency (tunnel-only urlTest — no cold TCP fallback) ───────────
 
     /**
      * Probe sweep driven by the UI ⚡ button.
      *
-     * Delegates to [LatencyProbeService] which selects the real url-test path when the
-     * sing-box core is running, or falls back to concurrent TCP ping when it isn't.
+     * Delegates to [LatencyProbeService] which probes ONLY via the active tunnel's
+     * urlTest. No cold TCP fallback — requires vpnRunning + coreAccess.
      * Every finished probe is persisted via [ServerDao.updateProbeResult] and delivered
      * to the UI live.
      */
@@ -203,8 +213,8 @@ class Repository(
      * real urlTest() calls. A server only gets a delay if the FULL protocol
      * handshake succeeds through the proxy — exactly what auto-connect needs.
      *
-     * Falls back to the cold TCP probe when no context is available (unit tests)
-     * or when the probe core fails to start.
+     * No fallback — if the probe core fails, the error is propagated so the UI
+     * can show "VPN required" instead of silently returning fake TCP pings.
      */
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
@@ -266,8 +276,8 @@ class Repository(
             LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {
-            LogCollector.e("Repository", "probe-core FAILED: ${e.message} — falling back to cold TCP")
-            return false
+            LogCollector.e("Repository", "probe-core FAILED: ${e.message} — no fallback (tunnel-only)")
+            throw e
         } finally {
             serverDao.clearAllTesting()
         }
@@ -290,15 +300,4 @@ class Repository(
     }
 }
 
-// Extension to allow Room withTransaction without extra dependency
-private suspend fun AppDatabase.withTransaction(block: suspend () -> Unit) {
-    // Use Room's transaction via runInTransaction; wrap suspend by blocking.
-    val db = openHelper.writableDatabase
-    db.beginTransaction()
-    try {
-        block()
-        db.setTransactionSuccessful()
-    } finally {
-        db.endTransaction()
-    }
-}
+// Room withTransaction via androidx.room.withTransaction is used directly

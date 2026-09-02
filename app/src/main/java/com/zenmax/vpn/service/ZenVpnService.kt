@@ -69,8 +69,12 @@ class ZenVpnService : VpnService() {
     }
 
     private var singBoxManager: SingBoxManager? = null
-    private var vpnJob: Job? = null
+    @Volatile private var vpnJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
+    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vpnLock = Any()
+    @Volatile private var lastStartMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -114,6 +118,7 @@ class ZenVpnService : VpnService() {
         LogCollector.i(TAG, "Service destroyed")
         stopVpnSync()
         serviceScope.cancel()
+        teardownScope.cancel()
         super.onDestroy()
     }
 
@@ -122,9 +127,17 @@ class ZenVpnService : VpnService() {
     // ------------------------------------------------------------------
 
     private fun startVpn(server: SingBoxManager.VpnServer?) {
-        if (vpnJob?.isActive == true) {
-            LogCollector.w(TAG, "VPN already running — ignoring")
-            return
+        synchronized(vpnLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastStartMs < 800) {
+                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
+                return
+            }
+            lastStartMs = now
+            if (vpnJob?.isActive == true) {
+                LogCollector.w(TAG, "VPN already running — ignoring")
+                return
+            }
         }
 
         LogCollector.i(TAG, "Starting VPN for ${server?.name ?: "unknown"}...")
@@ -165,11 +178,20 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
-        LogCollector.i(TAG, "Stopping VPN...")
-        vpnJob?.cancel()
-        vpnJob = null
-
-        serviceScope.launch(Dispatchers.IO) {
+        synchronized(vpnLock) {
+            if (vpnJob == null) {
+                LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
+                broadcastStatus("disconnected", "Disconnected")
+                stopForegroundCompat()
+                stopSelf()
+                return
+            }
+            LogCollector.i(TAG, "Stopping VPN...")
+            vpnJob?.cancel()
+            vpnJob = null
+        }
+        // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
+        teardownScope.launch {
             stopEngine()
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()
@@ -293,19 +315,15 @@ class ZenVpnService : VpnService() {
 
     @Suppress("DEPRECATION")
     private fun updateNotification(text: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                LogCollector.w(TAG, "POST_NOTIFICATIONS not granted — skipping notify()")
-                return
-            }
-        }
+        // Foreground service notifications are exempt from POST_NOTIFICATIONS on Android 13+;
+        // skipping the update left the notification stuck on "Connecting..." causing sync drift.
         try {
             val nm = getSystemService(android.app.NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(text))
         } catch (e: SecurityException) {
             LogCollector.w(TAG, "notify SecurityException: ${e.message}")
+            // Fallback: try updating via startForeground again
+            try { startForeground(NOTIFICATION_ID, buildNotification(text)) } catch (_: Exception) {}
         }
     }
 
