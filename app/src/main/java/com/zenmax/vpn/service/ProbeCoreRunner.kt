@@ -282,9 +282,6 @@ class ProbeCoreRunner(private val context: Context) {
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
-            // Also subscribe to groups — urltest delays for group members may arrive via writeGroups
-            try { opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroups) } catch (_: Exception) {}
-
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client
