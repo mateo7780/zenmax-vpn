@@ -121,7 +121,14 @@ class ZenVpnService : VpnService() {
     // TUN + sing-box
     // ------------------------------------------------------------------
 
+    private var lastStartMs = 0L
     private fun startVpn(server: SingBoxManager.VpnServer?) {
+        val now = System.currentTimeMillis()
+        if (now - lastStartMs < 800) {
+            LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
+            return
+        }
+        lastStartMs = now
         if (vpnJob?.isActive == true) {
             LogCollector.w(TAG, "VPN already running — ignoring")
             return
@@ -165,6 +172,14 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
+        // Prevent double-stop race from rapid clicks
+        if (vpnJob == null) {
+            LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
+            broadcastStatus("disconnected", "Disconnected")
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
         LogCollector.i(TAG, "Stopping VPN...")
         vpnJob?.cancel()
         vpnJob = null

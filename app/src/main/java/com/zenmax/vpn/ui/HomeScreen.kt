@@ -3,10 +3,6 @@ package com.zenmax.vpn.ui
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Build
 import android.widget.Toast
@@ -29,6 +25,7 @@ import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ServersViewModel
+import com.zenmax.vpn.viewmodel.VpnViewModel
 
 private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     val n = s.name.trim()
@@ -80,39 +77,14 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
 @Composable
 fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
-    serversVm: ServersViewModel = viewModel()
+    serversVm: ServersViewModel = viewModel(),
+    vpnVm: VpnViewModel = viewModel()
 ) {
     var showFullName by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
-    var isConnected by remember { mutableStateOf(false) }
-    // Sync with real VPN service state via broadcast (fixes system VPN toggle + notification drift)
-    DisposableEffect(ctx) {
-        // Initialize from last known status (in case service already connected before compose)
-        // We can't query service directly, so listen and also check via broadcast sticky
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
-                val status = intent.getStringExtra(ZenVpnService.EXTRA_STATUS)
-                val newConnected = status == "connected" || status == "connecting"
-                val wasConnected = isConnected
-                isConnected = newConnected
-                LogCollector.i("HomeScreen", "VPN status broadcast: $status -> isConnected=$newConnected (was $wasConnected)")
-            }
-        }
-        val filter = IntentFilter(ZenVpnService.BROADCAST_STATUS)
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.registerReceiver(receiver, filter)
-            }
-        } catch (e: Exception) {
-            LogCollector.e("HomeScreen", "registerReceiver failed: ${e.message}")
-        }
-        onDispose {
-            try { ctx.unregisterReceiver(receiver) } catch (_: Exception) {}
-        }
-    }
+    val vpnState by vpnVm.state.collectAsState()
+    val isConnected = vpnState is VpnViewModel.VpnState.Connected
+    val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -169,7 +141,12 @@ fun HomeScreen(
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
+        if (!vpnVm.canAct()) {
+            Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
+            return
+        }
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
+        vpnVm.setConnecting()
         val vpnServer = toVpnServer(server)
         val intent = ZenVpnService.connectIntent(ctx, vpnServer)
         try {
@@ -178,12 +155,10 @@ fun HomeScreen(
             } else {
                 ctx.startService(intent)
             }
-            isConnected = true
-            LogCollector.i("HomeScreen", "VPN service started successfully")
+            LogCollector.i("HomeScreen", "VPN service start requested")
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
             Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
-            isConnected = false
         }
     }
 
@@ -203,12 +178,16 @@ fun HomeScreen(
         } else {
             LogCollector.w("HomeScreen", "VPN permission DENIED by user")
             Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
-            isConnected = false
         }
     }
 
     fun disconnect() {
+        if (!vpnVm.canAct()) {
+            Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
+            return
+        }
         LogCollector.i("HomeScreen", "Disconnecting VPN")
+        vpnVm.setDisconnecting()
         val intent = ZenVpnService.disconnectIntent(ctx)
         try {
             ctx.startService(intent)
@@ -216,8 +195,6 @@ fun HomeScreen(
             LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
             try { ctx.stopService(ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
         }
-        // Optimistic UI — will be confirmed by broadcast; if disconnect fails, broadcast will set back to true
-        isConnected = false
     }
 
     fun checkAndConnect() {
@@ -256,11 +233,20 @@ fun HomeScreen(
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Text("ZenMax VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        Text(
-            if (isConnected) "Connected" else "Disconnected",
-            style = MaterialTheme.typography.titleMedium,
-            color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        val statusText = when (vpnState) {
+            is VpnViewModel.VpnState.Connected -> "Connected"
+            is VpnViewModel.VpnState.Connecting -> "Connecting..."
+            is VpnViewModel.VpnState.Disconnecting -> "Disconnecting..."
+            is VpnViewModel.VpnState.Failed -> "Failed"
+            else -> "Disconnected"
+        }
+        val statusColor = when (vpnState) {
+            is VpnViewModel.VpnState.Connected -> MaterialTheme.colorScheme.primary
+            is VpnViewModel.VpnState.Connecting, is VpnViewModel.VpnState.Disconnecting -> MaterialTheme.colorScheme.secondary
+            is VpnViewModel.VpnState.Failed -> MaterialTheme.colorScheme.error
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Text(statusText, style = MaterialTheme.typography.titleMedium, color = statusColor)
         Spacer(Modifier.height(16.dp))
         // Auto-connect toggle card
         if (servers.isNotEmpty()) {
@@ -321,11 +307,21 @@ fun HomeScreen(
                     onClick = {
                         if (isConnected) disconnect() else checkAndConnect()
                     },
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
-                ) { Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium) }
+                ) {
+                    if (isBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                        }
+                    } else {
+                        Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
