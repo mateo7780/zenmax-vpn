@@ -3,6 +3,10 @@ package com.zenmax.vpn.ui
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Build
 import android.widget.Toast
@@ -81,6 +85,34 @@ fun HomeScreen(
     var showFullName by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var isConnected by remember { mutableStateOf(false) }
+    // Sync with real VPN service state via broadcast (fixes system VPN toggle + notification drift)
+    DisposableEffect(ctx) {
+        // Initialize from last known status (in case service already connected before compose)
+        // We can't query service directly, so listen and also check via broadcast sticky
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                val status = intent.getStringExtra(ZenVpnService.EXTRA_STATUS)
+                val newConnected = status == "connected" || status == "connecting"
+                val wasConnected = isConnected
+                isConnected = newConnected
+                LogCollector.i("HomeScreen", "VPN status broadcast: $status -> isConnected=$newConnected (was $wasConnected)")
+            }
+        }
+        val filter = IntentFilter(ZenVpnService.BROADCAST_STATUS)
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(receiver, filter)
+            }
+        } catch (e: Exception) {
+            LogCollector.e("HomeScreen", "registerReceiver failed: ${e.message}")
+        }
+        onDispose {
+            try { ctx.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
     val servers by serversVm.servers.collectAsState()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -182,8 +214,9 @@ fun HomeScreen(
             ctx.startService(intent)
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
-            ctx.stopService(ZenVpnService.disconnectIntent(ctx))
+            try { ctx.stopService(ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
         }
+        // Optimistic UI — will be confirmed by broadcast; if disconnect fails, broadcast will set back to true
         isConnected = false
     }
 

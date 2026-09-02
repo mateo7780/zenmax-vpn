@@ -293,19 +293,15 @@ class ZenVpnService : VpnService() {
 
     @Suppress("DEPRECATION")
     private fun updateNotification(text: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                LogCollector.w(TAG, "POST_NOTIFICATIONS not granted — skipping notify()")
-                return
-            }
-        }
+        // Foreground service notifications are exempt from POST_NOTIFICATIONS on Android 13+;
+        // skipping the update left the notification stuck on "Connecting..." causing sync drift.
         try {
             val nm = getSystemService(android.app.NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(text))
         } catch (e: SecurityException) {
             LogCollector.w(TAG, "notify SecurityException: ${e.message}")
+            // Fallback: try updating via startForeground again
+            try { startForeground(NOTIFICATION_ID, buildNotification(text)) } catch (_: Exception) {}
         }
     }
 
