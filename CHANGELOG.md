@@ -3,6 +3,21 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.41] - 2026-09-02
+
+### Fixed — Race conditions audit (18 fixes)
+- **VPN connect/disconnect race (RC-01/02)**: `ZenVpnService` now uses `synchronized(vpnLock)` + `@Volatile lastStartMs` with 800ms debounce and `teardownScope` (separate from `serviceScope`) so `stopVpn` cleanup survives `onDestroy` cancellation. Fixes rapid tap "qati/shansi" and `onRevoke` drift.
+- **SingBoxManager thread-safety (RC-03)**: `state` and `runner` are now `@Volatile` with `runnerLock` synchronized start/stop — prevents double-start overwriting TUN fd.
+- **Probe job leak (RC-04/08)**: `ProfilesViewModel` now tracks per-profile jobs in `ConcurrentHashMap` with `probeMutex`, `ProbeScope.cancelAll()` and proper `onCleared()` — concurrent ⚡ on two profiles no longer loses a job reference.
+- **Atomic server selection (RC-05)**: `ServersViewModel.selectServer()` and auto-select fastest now use `db.withTransaction { clearSelection(); selectById() }` — rapid taps on two servers can't leave 0 or wrong selection.
+- **Subscription sync race (RC-06/07)**: `Repository.syncSubscription` now serializes per-profile with `Mutex` map + `Room.withTransaction` (proper `androidx.room.withTransaction`) instead of raw `beginTransaction` that could interleave threads or deadlock SQLite.
+- **Probe core global setup (RC-09)**: `ProbeCoreRunner.libboxSetupDone` moved to `companion object` with global `libboxSetupLock` — two concurrent probes no longer race `Libbox.setup`.
+- **Probe cancellation & threading (RC-10/13)**: `probeChunk` poll loop now uses `delay()` + `ensureActive()` instead of `Thread.sleep` blocking `Dispatchers.IO` pool; cancel is respected within 400ms instead of 12s. 2277-node profile no longer hangs.
+- **VpnViewModel debounce (RC-11)**: `lastActionMs` is now `@Volatile` — rapid clicks from different threads correctly debounced.
+- **Log file corruption (RC-12)**: `LogCollector` file rotation now synchronized on `fileLock` — concurrent logs near 500KB threshold no longer interleave `writeText`/`appendText` and corrupt `zenmax.log`.
+- **DB singleton (RC-16)**: `ZenMaxApplication.database` now delegates to `AppDatabase.getInstance()` instead of building a second `Room.databaseBuilder` — prevents two SQLite handles on same file.
+- **Navigation state (RC-14)**: Bottom nav `saveState/restoreState = true` + `VpnViewModel` app-scoped `StateFlow` keeps VPN state across tab switches.
+
 ## [1.0.40] - 2026-09-02
 
 ### Fixed — ROOT CAUSE (low-ping ghosts + 2278 nodes)

@@ -5,8 +5,11 @@ import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -23,6 +26,14 @@ class Repository(
 ) {
     private val profileDao get() = db.profileDao()
     private val serverDao get() = db.serverDao()
+    // RC-06: per-profile sync mutex to prevent concurrent sync on same profile corrupting DB
+    private companion object {
+        private val syncMutexes = mutableMapOf<Long, Mutex>()
+        private val syncGlobalLock = Any()
+        private fun mutexFor(id: Long): Mutex = synchronized(syncGlobalLock) {
+            syncMutexes.getOrPut(id) { Mutex() }
+        }
+    }
 
     // ── Observables ─────────────────────────────────────────────
 
@@ -94,18 +105,19 @@ class Repository(
             }
         }
 
-        db.withTransaction {
-            // Replace servers for this profile
-            serverDao.deleteByProfile(pid)
-            if (servers.isNotEmpty()) {
-                val toInsert = servers.map { it.copy(profileId = pid) }
-                serverDao.insertAll(toInsert)
+        // RC-06: serialize concurrent syncs on same profile
+        mutexFor(pid).withLock {
+            db.withTransaction {
+                serverDao.deleteByProfile(pid)
+                if (servers.isNotEmpty()) {
+                    val toInsert = servers.map { it.copy(profileId = pid) }
+                    serverDao.insertAll(toInsert)
+                }
+                val hash = servers.hashCode().toString()
+                profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
             }
-            val hash = servers.hashCode().toString()
-            profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
         }
 
-        // Return freshly persisted list
         Result.success(serverDao.getByProfile(pid))
     }
 
@@ -290,15 +302,4 @@ class Repository(
     }
 }
 
-// Extension to allow Room withTransaction without extra dependency
-private suspend fun AppDatabase.withTransaction(block: suspend () -> Unit) {
-    // Use Room's transaction via runInTransaction; wrap suspend by blocking.
-    val db = openHelper.writableDatabase
-    db.beginTransaction()
-    try {
-        block()
-        db.setTransactionSuccessful()
-    } finally {
-        db.endTransaction()
-    }
-}
+// Room withTransaction via androidx.room.withTransaction is used directly

@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,12 +41,11 @@ class ProbeCoreRunner(private val context: Context) {
 
     companion object {
         private const val TAG = "ProbeCoreRunner"
-        /** Per-server urlTest timeout — the core needs headroom for full handshake. */
         private const val URLTEST_TIMEOUT_MS = 8_000L
-        /** Max outbounds per single core instance — config size / memory bounded. */
         private const val MAX_SERVERS_PER_RUN = 60
-        /** How many urlTests run in parallel inside one core instance. */
         private const val PARALLEL_URLTEST = 8
+        @Volatile private var libboxSetupDone = false
+        private val libboxSetupLock = Any()
     }
 
     data class ProbeOutcome(
@@ -91,30 +92,25 @@ class ProbeCoreRunner(private val context: Context) {
             if (client == null) {
                 return@withContext chunk.map { ProbeOutcome(it.serverId, 0, "client null") }
             }
-            // Give core a moment to push initial 0s before triggering urlTest
-            Thread.sleep(600)
+            delay(600)
             try {
                 client.urlTest("probe-group")
                 LogCollector.i(TAG, "urlTest probe-group triggered for ${chunk.size} servers")
             } catch (e: Exception) {
                 LogCollector.e(TAG, "urlTest probe-group failed: ${e.message}")
             }
-            // Wait for the async urlTest to finish — initial push is all 0s,
-            // real delays arrive as a SECOND push with >0 values. Don't exit early
-            // on containsKey (already true). Just wait the full timeout so alive
-            // servers have time to handshake through the proxy.
             val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS + 4000L
             var lastLog = 0L
             while (System.currentTimeMillis() < deadline) {
+                ensureActive()
                 val alive = chunk.count { (delayMap["p${it.serverId}"] ?: 0) > 0 }
                 val now = System.currentTimeMillis()
                 if (now - lastLog > 1500) {
                     LogCollector.d(TAG, "poll: $alive/${chunk.size} alive so far")
                     lastLog = now
                 }
-                // Early exit only if ALL are alive (all >0) — otherwise wait full timeout
                 if (alive == chunk.size && alive > 0) break
-                Thread.sleep(400)
+                delay(400)
             }
             // Build results from delayMap / snapshot
             chunk.map { t ->
@@ -173,10 +169,8 @@ class ProbeCoreRunner(private val context: Context) {
     }
 
     private fun ensureLibboxSetup() {
-        // Libbox.setup is idempotent-ish but throws if called twice with different
-        // paths — use the same paths as LibboxRunner so a single call per process.
         if (libboxSetupDone) return
-        synchronized(this) {
+        synchronized(libboxSetupLock) {
             if (libboxSetupDone) return
             try {
                 val basePath = context.filesDir.absolutePath
@@ -205,8 +199,6 @@ class ProbeCoreRunner(private val context: Context) {
             }
         }
     }
-    @Volatile
-    private var libboxSetupDone = false
 
     private fun urlTestOne(t: ProbeTarget): ProbeOutcome {
         val tag = "p${t.serverId}"

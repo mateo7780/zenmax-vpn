@@ -37,7 +37,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     val isConnected: Boolean get() = _state.value is VpnState.Connected
     val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting
 
-    private var lastActionMs = 0L
+    @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
 
     private val receiver = object : BroadcastReceiver() {

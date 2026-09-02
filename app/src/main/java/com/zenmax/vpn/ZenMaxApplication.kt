@@ -51,9 +51,7 @@ class ZenMaxApplication : Application() {
     }
 
     val database by lazy {
-        Room.databaseBuilder(this, AppDatabase::class.java, "zenmax.db")
-            .fallbackToDestructiveMigration()
-            .build()
+        AppDatabase.getInstance(this)
     }
     val featureFlags by lazy { FeatureFlags }
 }

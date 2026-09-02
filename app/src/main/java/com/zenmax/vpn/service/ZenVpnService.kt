@@ -69,8 +69,12 @@ class ZenVpnService : VpnService() {
     }
 
     private var singBoxManager: SingBoxManager? = null
-    private var vpnJob: Job? = null
+    @Volatile private var vpnJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
+    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vpnLock = Any()
+    @Volatile private var lastStartMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -114,6 +118,7 @@ class ZenVpnService : VpnService() {
         LogCollector.i(TAG, "Service destroyed")
         stopVpnSync()
         serviceScope.cancel()
+        teardownScope.cancel()
         super.onDestroy()
     }
 
@@ -121,17 +126,18 @@ class ZenVpnService : VpnService() {
     // TUN + sing-box
     // ------------------------------------------------------------------
 
-    private var lastStartMs = 0L
     private fun startVpn(server: SingBoxManager.VpnServer?) {
-        val now = System.currentTimeMillis()
-        if (now - lastStartMs < 800) {
-            LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
-            return
-        }
-        lastStartMs = now
-        if (vpnJob?.isActive == true) {
-            LogCollector.w(TAG, "VPN already running — ignoring")
-            return
+        synchronized(vpnLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastStartMs < 800) {
+                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
+                return
+            }
+            lastStartMs = now
+            if (vpnJob?.isActive == true) {
+                LogCollector.w(TAG, "VPN already running — ignoring")
+                return
+            }
         }
 
         LogCollector.i(TAG, "Starting VPN for ${server?.name ?: "unknown"}...")
@@ -172,19 +178,20 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
-        // Prevent double-stop race from rapid clicks
-        if (vpnJob == null) {
-            LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
-            broadcastStatus("disconnected", "Disconnected")
-            stopForegroundCompat()
-            stopSelf()
-            return
+        synchronized(vpnLock) {
+            if (vpnJob == null) {
+                LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
+                broadcastStatus("disconnected", "Disconnected")
+                stopForegroundCompat()
+                stopSelf()
+                return
+            }
+            LogCollector.i(TAG, "Stopping VPN...")
+            vpnJob?.cancel()
+            vpnJob = null
         }
-        LogCollector.i(TAG, "Stopping VPN...")
-        vpnJob?.cancel()
-        vpnJob = null
-
-        serviceScope.launch(Dispatchers.IO) {
+        // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
+        teardownScope.launch {
             stopEngine()
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()

@@ -65,22 +65,23 @@ object LogCollector {
         if (t != null) add("E", tag, t.stackTraceToString().take(4000))
     }
 
+    private val fileLock = Any()
     private fun add(level: String, tag: String, msg: String) {
         val entry = Entry(time = sdf.format(Date()), tag = tag, level = level, message = msg)
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)
-        // Also log to logcat + file (best-effort, never crash here)
         try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
-        try {
-            val f = filesDir?.let { File(it, LOG_FILE) } ?: return
-            val line = entry.format() + "\n"
-            // Append, rotate if > 500KB
-            if (f.exists() && f.length() > 500 * 1024) {
-                val lines = f.readLines().takeLast(300)
-                f.writeText(lines.joinToString("\n") + "\n")
-            }
-            f.appendText(line)
-        } catch (_: Exception) {}
+        synchronized(fileLock) {
+            try {
+                val f = filesDir?.let { File(it, LOG_FILE) } ?: return
+                val line = entry.format() + "\n"
+                if (f.exists() && f.length() > 500 * 1024) {
+                    val lines = f.readLines().takeLast(300)
+                    f.writeText(lines.joinToString("\n") + "\n")
+                }
+                f.appendText(line)
+            } catch (_: Exception) {}
+        }
     }
 
     private fun flushSync() {
