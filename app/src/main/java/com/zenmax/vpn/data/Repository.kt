@@ -124,13 +124,13 @@ class Repository(
         serverDao.getByProfile(profileId).ifEmpty { toInsert }
     }
 
-    // ── Latency (real url-test via libbox core OR cold TCP ping) ───
+    // ── Latency (tunnel-only urlTest — no cold TCP fallback) ───────────
 
     /**
      * Probe sweep driven by the UI ⚡ button.
      *
-     * Delegates to [LatencyProbeService] which selects the real url-test path when the
-     * sing-box core is running, or falls back to concurrent TCP ping when it isn't.
+     * Delegates to [LatencyProbeService] which probes ONLY via the active tunnel's
+     * urlTest. No cold TCP fallback — requires vpnRunning + coreAccess.
      * Every finished probe is persisted via [ServerDao.updateProbeResult] and delivered
      * to the UI live.
      */
@@ -203,8 +203,8 @@ class Repository(
      * real urlTest() calls. A server only gets a delay if the FULL protocol
      * handshake succeeds through the proxy — exactly what auto-connect needs.
      *
-     * Falls back to the cold TCP probe when no context is available (unit tests)
-     * or when the probe core fails to start.
+     * No fallback — if the probe core fails, the error is propagated so the UI
+     * can show "VPN required" instead of silently returning fake TCP pings.
      */
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
@@ -266,8 +266,8 @@ class Repository(
             LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {
-            LogCollector.e("Repository", "probe-core FAILED: ${e.message} — falling back to cold TCP")
-            return false
+            LogCollector.e("Repository", "probe-core FAILED: ${e.message} — no fallback (tunnel-only)")
+            throw e
         } finally {
             serverDao.clearAllTesting()
         }

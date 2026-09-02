@@ -184,26 +184,39 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
-                // REAL protocol-level probe first (boots a temp sing-box core and
-                // does real handshakes — dead/blocked servers get NO delay).
-                // Falls back to cold TCP probe if the core can't start.
-                val realOk = repo.testLatenciesForProfileReal(
-                    profileId = profileId,
-                    timeoutMs = timeoutMs,
-                ) { res ->
-                    results.add(0, res)
-                    probeResults.value = results.toList()
-                }
-                if (!realOk) {
-                    repo.testLatenciesForProfile(
+                // Tunnel-only probing: ProbeCoreRunner does real protocol handshakes
+                // via a temp sing-box core (no cold TCP fallback). If it fails,
+                // we surface the error instead of returning fake TCP pings.
+                // When VPN is running, probeViaCore (urlTest via active tunnel)
+                // is used elsewhere — both paths are tunnel/real-protocol only.
+                try {
+                    repo.testLatenciesForProfileReal(
                         profileId = profileId,
-                        vpnRunning = vpnRunning,
-                        coreAccess = coreAccess,
-                        coreTags = coreTags,
                         timeoutMs = timeoutMs,
                     ) { res ->
                         results.add(0, res)
                         probeResults.value = results.toList()
+                    }
+                } catch (e: Exception) {
+                    // ProbeCoreRunner failed — no cold fallback. Surface error.
+                    // If caller provided active tunnel access, try tunnel urlTest
+                    // as alternative before giving up.
+                    if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
+                        repo.testLatenciesForProfile(
+                            profileId = profileId,
+                            vpnRunning = true,
+                            coreAccess = coreAccess,
+                            coreTags = coreTags,
+                            timeoutMs = timeoutMs,
+                        ) { res ->
+                            results.add(0, res)
+                            probeResults.value = results.toList()
+                        }
+                    } else {
+                        throw IllegalStateException(
+                            "تست فقط از داخل تونل انجام می‌شود — ابتدا VPN را روشن کنید. (${e.message})",
+                            e
+                        )
                     }
                 }
                 if (autoSelectFastest) {
