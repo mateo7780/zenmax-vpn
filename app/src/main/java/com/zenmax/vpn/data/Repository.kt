@@ -21,7 +21,7 @@ import okhttp3.OkHttpClient
 class Repository(
     private val db: AppDatabase,
     private val context: Context? = null,
-    private val okHttp: OkHttpClient = defaultClient(),
+    private val okHttp: OkHttpClient = OkHttpClient.Builder().build(),
     private val parser: SubscriptionParser = SubscriptionParser(okHttp)
 ) {
     private val profileDao get() = db.profileDao()
