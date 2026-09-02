@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.40] - 2026-09-02
+
+### Fixed — ROOT CAUSE (low-ping ghosts + 2278 nodes)
+- **همه سرورها تست میشن، نه فقط 100 تا**: `ProbeCoreRunner` حالا همه 2278 سرور را chunked به 60تایی تست میکنه (قبلاً `.take(100)` بقیه را بیصدا skip میکرد). هر chunk هسته خودش را میسازه و نتایج را بلافاصله ذخیره میکنه.
+- **bulk isTesting فیکس**: قبلاً همه 2278 سرور یکجا `isTesting=1` میشدن ولی فقط 100 تا واقعاً تست میشدن → 2178 تا برای همیشه میچرخید. حالا per-chunk `setTesting` + `clearTesting` — فقط chunk فعال میچرخه.
+- **تست موازی (×8)**: داخل هر chunk ۸ تا `urlTest` همزمان اجرا میشه با `delayMap` (ConcurrentHashMap). قبلاً سریالی (100ms polling per server) → 100 سرور = 13 دقیقه؛ حالا 60 سرور ≈ 1 دقیقه.
+- **DNS برای probe**: کانفیگ probe یک `dns: { servers: [{type: local}] }` + `route.default_domain_resolver` اضافه شد تا `urlTest` بتونه `gstatic generate_204` را resolve کنه.
+- **ریشه "پینگ پایین ولی وصل نمیشه"**: سرورهای Reality/VLESS با UUID اشتباه یا کلید خراب، TCP/TLS را پاس میکنن ولی handshake پروتکلی را نه. تست سرد TCP مثبت کاذب میداد. حالا `ProbeCoreRunner.urlTest` هندشیک کامل VLESS را از داخل پراکسی چک میکنه — سرور مرده delay=0 (قرمز/timeout) میگیره و اتوکانکت هرگز انتخابش نمیکنه.
+
 ## [1.0.39] - 2026-09-02
 
 ### Added

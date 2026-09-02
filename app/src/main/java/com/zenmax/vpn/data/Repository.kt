@@ -215,50 +215,55 @@ class Repository(
         val servers = serverDao.getByProfile(profileId)
         if (servers.isEmpty()) return false
         serverDao.resetLatenciesForProfile(profileId)
+        val CHUNK = 60
+        val runner = ProbeCoreRunner(ctx)
         try {
-            serverDao.setTesting(servers.map { it.id })
-            val targets = servers.map { s ->
-                ProbeCoreRunner.ProbeTarget(
-                    serverId = s.id,
-                    name = s.name,
-                    host = s.host,
-                    port = s.port,
-                    protocol = s.normalizedProtocol,
-                    uuid = s.uuid ?: "",
-                    password = s.password ?: s.uuid ?: "",
-                    method = s.method ?: "",
-                    network = s.network ?: "tcp",
-                    headerType = s.headerType ?: "",
-                    hostHeader = s.hostHeader ?: "",
-                    path = s.path ?: "",
-                    tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
-                    sni = s.sni ?: "",
-                    insecure = s.insecure || s.allowInsecure,
-                    alpn = s.alpnOverride ?: s.alpn ?: "",
-                    fingerprint = s.fingerprint ?: "",
-                    publicKey = s.publicKey ?: "",
-                    shortId = s.shortId ?: "",
-                    flow = s.flow ?: "",
-                    alterId = s.alterId,
-                    security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                    obfs = s.obfs ?: "",
-                    obfsPassword = s.obfsPassword ?: "",
-                    congestionControl = s.congestionControl ?: "",
-                    udpRelayMode = s.udpRelayMode ?: "",
-                )
+            for (chunk in servers.chunked(CHUNK)) {
+                // per-chunk spinner — never mark 2000 servers as testing at once
+                serverDao.setTesting(chunk.map { it.id })
+                val targets = chunk.map { s ->
+                    ProbeCoreRunner.ProbeTarget(
+                        serverId = s.id,
+                        name = s.name,
+                        host = s.host,
+                        port = s.port,
+                        protocol = s.normalizedProtocol,
+                        uuid = s.uuid ?: "",
+                        password = s.password ?: s.uuid ?: "",
+                        method = s.method ?: "",
+                        network = s.network ?: "tcp",
+                        headerType = s.headerType ?: "",
+                        hostHeader = s.hostHeader ?: "",
+                        path = s.path ?: "",
+                        tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+                        sni = s.sni ?: "",
+                        insecure = s.insecure || s.allowInsecure,
+                        alpn = s.alpnOverride ?: s.alpn ?: "",
+                        fingerprint = s.fingerprint ?: "",
+                        publicKey = s.publicKey ?: "",
+                        shortId = s.shortId ?: "",
+                        flow = s.flow ?: "",
+                        alterId = s.alterId,
+                        security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                        obfs = s.obfs ?: "",
+                        obfsPassword = s.obfsPassword ?: "",
+                        congestionControl = s.congestionControl ?: "",
+                        udpRelayMode = s.udpRelayMode ?: "",
+                    )
+                }
+                val outcomes = runner.probe(targets)
+                for (o in outcomes) {
+                    serverDao.updateProbeResult(
+                        o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
+                    )
+                    onProgress(LatencyProbeService.ProbeResult(o.serverId, o.delayMs, true, o.error))
+                }
+                // clear spinner for this chunk before next chunk starts
+                serverDao.clearTesting(chunk.map { it.id })
+                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
             }
-            val runner = ProbeCoreRunner(ctx)
-            val outcomes = runner.probe(targets)
-            var anyReal = false
-            for (o in outcomes) {
-                // persist: delay>0 = real working server, 0 = protocol failed
-                serverDao.updateProbeResult(
-                    o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
-                )
-                if (o.delayMs > 0) anyReal = true
-                onProgress(LatencyProbeService.ProbeResult(o.serverId, o.delayMs, true, o.error))
-            }
-            LogCollector.i("Repository", "probe-core: ${outcomes.count { it.delayMs > 0 }}/${outcomes.size} alive")
+            val total = serverDao.getByProfile(profileId)
+            LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {
             LogCollector.e("Repository", "probe-core FAILED: ${e.message} — falling back to cold TCP")

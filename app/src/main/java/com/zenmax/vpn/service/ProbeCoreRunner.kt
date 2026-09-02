@@ -3,6 +3,9 @@ package com.zenmax.vpn.service
 import android.content.Context
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,8 +41,10 @@ class ProbeCoreRunner(private val context: Context) {
         private const val TAG = "ProbeCoreRunner"
         /** Per-server urlTest timeout — the core needs headroom for full handshake. */
         private const val URLTEST_TIMEOUT_MS = 8_000L
-        /** Max servers per probe run — config size / core memory are bounded. */
-        private const val MAX_SERVERS_PER_RUN = 100
+        /** Max outbounds per single core instance — config size / memory bounded. */
+        private const val MAX_SERVERS_PER_RUN = 60
+        /** How many urlTests run in parallel inside one core instance. */
+        private const val PARALLEL_URLTEST = 8
     }
 
     data class ProbeOutcome(
@@ -52,26 +57,47 @@ class ProbeCoreRunner(private val context: Context) {
     private var commandServer: io.nekohasekai.libbox.CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private val clientConnected = AtomicBoolean(false)
+    // Concurrent map tag -> delay, updated by writeOutbounds on the Go thread
+    private val delayMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // Kept for debugging: last raw snapshot
     private val outboundsSnapshot = AtomicReference<List<Pair<String, Int>>>(emptyList())
 
     /**
-     * Probe [servers] (data-layer entities) via a real sing-box core.
-     * Returns results in the same order as the input list.
+     * Probe [servers] via real sing-box core(s).
+     * All servers are covered by chunking into MAX_SERVERS_PER_RUN per core run.
+     * Inside each chunk urlTests run with PARALLEL_URLTEST concurrency.
+     * Returns results in the same order as input.
      */
     suspend fun probe(servers: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptyList()
         mutex.withLock {
-            try {
-                startCore(servers.take(MAX_SERVERS_PER_RUN))
-                val targets = servers.take(MAX_SERVERS_PER_RUN)
-                val results = mutableListOf<ProbeOutcome>()
-                for (t in targets) {
-                    results.add(urlTestOne(t))
-                }
-                results
-            } finally {
-                stopCore()
+            val allResults = mutableListOf<ProbeOutcome>()
+            for (chunk in servers.chunked(MAX_SERVERS_PER_RUN)) {
+                val chunkResults = probeChunk(chunk)
+                allResults.addAll(chunkResults)
             }
+            allResults
+        }
+    }
+
+    private suspend fun probeChunk(chunk: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+        try {
+            delayMap.clear()
+            outboundsSnapshot.set(emptyList())
+            startCore(chunk)
+            // Parallel urlTests — each polls delayMap for its own tag
+            coroutineScope {
+                val semaphore = kotlinx.coroutines.sync.Semaphore(PARALLEL_URLTEST)
+                val deferred = chunk.map { t ->
+                    async {
+                        semaphore.acquire()
+                        try { urlTestOne(t) } finally { semaphore.release() }
+                    }
+                }
+                deferred.awaitAll()
+            }
+        } finally {
+            stopCore()
         }
     }
 
@@ -154,19 +180,25 @@ class ProbeCoreRunner(private val context: Context) {
 
     private fun urlTestOne(t: ProbeTarget): ProbeOutcome {
         val tag = "p${t.serverId}"
-        outboundsSnapshot.set(emptyList())
+        // Do NOT clear delayMap here — concurrent tests share it; each polls for its own tag key
         return try {
             val client = commandClient ?: return ProbeOutcome(t.serverId, 0, "client null")
             client.urlTest(tag)
             // urlTest is async — core pushes updated outbound list via writeOutbounds.
-            // Poll the snapshot until the tag shows up (with delay) or timeout.
+            // Poll delayMap (ConcurrentHashMap) until the tag appears or timeout.
             val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
+                val d = delayMap[tag]
+                if (d != null) {
+                    return if (d > 0) ProbeOutcome(t.serverId, d)
+                    else ProbeOutcome(t.serverId, 0, "delay=0")
+                }
+                // Also check raw snapshot fallback
                 val snap = outboundsSnapshot.get()
                 val hit = snap.firstOrNull { it.first == tag }
                 if (hit != null) {
-                    val d = hit.second
-                    return if (d > 0) ProbeOutcome(t.serverId, d)
+                    delayMap[tag] = hit.second
+                    return if (hit.second > 0) ProbeOutcome(t.serverId, hit.second)
                     else ProbeOutcome(t.serverId, 0, "delay=0")
                 }
                 Thread.sleep(100)
@@ -204,6 +236,8 @@ class ProbeCoreRunner(private val context: Context) {
                         try {
                             val item = iterator.next()
                             list.add(item.tag to item.urlTestDelay)
+                            // Keep ConcurrentHashMap hot — O(1) lookup per urlTest
+                            delayMap[item.tag] = item.urlTestDelay
                         } catch (_: Exception) { break }
                     }
                     outboundsSnapshot.set(list)
@@ -229,7 +263,7 @@ class ProbeCoreRunner(private val context: Context) {
 
     /**
      * Minimal sing-box config — one outbound per target + one local inbound.
-     * No TUN, no DNS rules, no route rules — pure outbounds for urlTest.
+     * DNS: minimal local resolver so urlTest can resolve www.gstatic.com via system.
      */
     private fun buildProbeConfig(targets: List<ProbeTarget>): String {
         val outbounds = JSONArray()
@@ -241,6 +275,13 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
+            // DNS for urlTest: system/local resolver is enough — probe has no TUN.
+            put("dns", JSONObject().apply {
+                put("servers", JSONArray().apply {
+                    put(JSONObject().apply { put("type", "local"); put("tag", "local") })
+                })
+                put("strategy", "ipv4_only")
+            })
             // Local-only inbound — the core requires at least one inbound to boot.
             put("inbounds", JSONArray().apply {
                 put(JSONObject().apply {
@@ -251,7 +292,9 @@ class ProbeCoreRunner(private val context: Context) {
                 })
             })
             put("outbounds", outbounds)
-            // No route/dns needed — urlTest dials the outbound directly.
+            put("route", JSONObject().apply {
+                put("default_domain_resolver", JSONObject().apply { put("server", "local") })
+            })
         }
         return config.toString(2)
     }
