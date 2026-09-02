@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.47] - 2026-09-02
+
+### Fixed — Auto ON + VPN connected: test result now applies instantly
+- **ریشه**: وقتی Auto روشن و VPN وصل بود، `effectiveServer` فقط لحظه Connect انتخاب می‌شد. بعد از تست جدید (۳۰/۱۲۲ یا ۲۰۰۰ نود) سریع‌ترین سرور در DB عوض می‌شد ولی تونلِ زنده هنوز روی سرور قبلی می‌ماند → کاربر مجبور بود خاموش/روشن کند.
+- **حل**: `HomeScreen` حالا وقتی `Auto=ON` و `VPN=Connected` است، تغییرِ `fastestReachable` را با ۱.۲ ثانیه debounce رصد می‌کند و خودکار `switchServerIntent` با pool جدید می‌فرستد — سوییچ زنده via `selectOutbound` بدون قطع TUN. اگر هدف در pool نباشد یا سوییچ ممکن نباشد، چیزی نمی‌شود و دفعه بعد retry می‌کند.
+
 ## [1.0.46] - 2026-09-02
 
 ### Fixed — Hot-swap used order-dependent tags, IP never changed
