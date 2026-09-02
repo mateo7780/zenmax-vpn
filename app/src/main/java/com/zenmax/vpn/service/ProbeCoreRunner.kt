@@ -321,10 +321,20 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
-            // Disable cache file for probe — otherwise successive chunks contend
-            // on the same cache.db file lock and hit "initialize cache-file: timeout"
+            // RC-cache: isolate from VPN's cache.db — even with enabled=false,
+            // sing-box 1.14 still touches the global workingPath and can hit the
+            // VPN-held file lock. Use a per-probe isolated path + disabled.
+            val probeCachePath = java.io.File(context.cacheDir, "probe-cache-\${System.currentTimeMillis()}.db").absolutePath
             put("experimental", JSONObject().apply {
-                put("cache_file", JSONObject().apply { put("enabled", false) })
+                put("cache_file", JSONObject().apply {
+                    put("enabled", false)
+                    put("path", probeCachePath)
+                    put("store_fakeip", false)
+                })
+                // Also isolate clash API so two cores don't bind same port
+                put("clash_api", JSONObject().apply {
+                    put("external_controller", "127.0.0.1:0")
+                })
             })
             // DNS for urlTest: system/local resolver is enough — probe has no TUN.
             put("dns", JSONObject().apply {

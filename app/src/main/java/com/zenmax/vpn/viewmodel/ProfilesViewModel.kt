@@ -117,6 +117,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearError() { _error.value = null }
+    fun setProbeError(msg: String) { _probeError.value = msg }
+    fun clearProbeError() { _probeError.value = null }
 
     // ── Real latency probe (⚡ button) — runs on Application scope ────────
 
