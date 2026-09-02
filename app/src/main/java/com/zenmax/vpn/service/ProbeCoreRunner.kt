@@ -106,14 +106,13 @@ class ProbeCoreRunner(private val context: Context) {
             val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS + 4000L
             var lastLog = 0L
             while (System.currentTimeMillis() < deadline) {
-                val alive = delayMap.count { it.key.startsWith("p") && it.value > 0 }
+                val alive = chunk.count { (delayMap["p${it.serverId}"] ?: 0) > 0 }
                 val now = System.currentTimeMillis()
                 if (now - lastLog > 1500) {
                     LogCollector.d(TAG, "poll: $alive/${chunk.size} alive so far")
                     lastLog = now
                 }
                 // Early exit only if ALL are alive (all >0) — otherwise wait full timeout
-                // so dead servers get a chance but don't block forever
                 if (alive == chunk.size && alive > 0) break
                 Thread.sleep(400)
             }
