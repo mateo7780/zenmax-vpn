@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.43] - 2026-09-02
+
+### Fixed — Navigation (user report)
+- **View Servers → Home کار نمی‌کرد**: دکمه‌های HomeScreen حالا از `navigateToTab` (popUpTo+saveState+restoreState) استفاده می‌کنن مثل BottomBar — قبلاً `navigate()` ساده بود و stack رو به‌هم می‌ریخت، برگشت با Home ممکن نبود و باید Back می‌زدی.
+- **Manage Profiles اشتباه می‌رفت Servers**: وقتی پروفایلی فعال نیست دکمه `Manage Profiles` به‌جای `Servers` حالا درست میره `Profiles`.
+
 ## [1.0.42] - 2026-09-02
 
 ### Fixed — Probe vs VPN contention (user report)

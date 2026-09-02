@@ -43,11 +43,26 @@ fun NavigationRoot(app: ZenMaxApplication) {
     }
 }
 
+fun navigateToTab(navController: NavHostController, route: String) {
+    navController.navigate(route) {
+        popUpTo(navController.graph.findStartDestination().id) {
+            saveState = true
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @Composable
 fun AppNavHost(navController: NavHostController, startDestination: String = Screen.Home.route) {
     NavHost(navController = navController, startDestination = startDestination) {
-        composable(Screen.Home.route) { HomeScreen(onNavigateToServers = { navController.navigate(Screen.Servers.route) }) }
-        composable(Screen.Profiles.route) { ProfilesScreen(onNavigateToServers = { navController.navigate(Screen.Servers.route) }) }
+        composable(Screen.Home.route) {
+            HomeScreen(
+                onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) },
+                onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }
+            )
+        }
+        composable(Screen.Profiles.route) { ProfilesScreen(onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
         composable(Screen.Servers.route) { ServersScreen() }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }
@@ -64,13 +79,7 @@ fun ZenBottomBar(navController: NavHostController) {
             NavigationBarItem(
                 selected = selected,
                 onClick = {
-                    navController.navigate(screen.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
+                    navigateToTab(navController, screen.route)
                 },
                 icon = { Icon(imageVector = if (selected) screen.selectedIcon else screen.icon, contentDescription = screen.label) },
                 label = { Text(screen.label) }

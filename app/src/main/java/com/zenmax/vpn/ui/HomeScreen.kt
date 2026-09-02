@@ -77,6 +77,7 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
 @Composable
 fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
+    onNavigateToProfiles: () -> Unit = {},
     serversVm: ServersViewModel = viewModel(),
     vpnVm: VpnViewModel = viewModel()
 ) {
@@ -326,7 +327,7 @@ fun HomeScreen(
         }
         Spacer(Modifier.height(16.dp))
         if (servers.isEmpty()) {
-            OutlinedButton(onClick = onNavigateToServers) { Text("Manage Profiles") }
+            OutlinedButton(onClick = onNavigateToProfiles) { Text("Manage Profiles") }
         } else {
             TextButton(onClick = onNavigateToServers) { Text("View " + servers.size + " servers") }
         }
