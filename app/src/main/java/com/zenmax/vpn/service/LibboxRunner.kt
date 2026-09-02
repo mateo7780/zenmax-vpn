@@ -179,7 +179,7 @@ class LibboxRunner(
     }
 
     /** True when [tag] names a member of the `proxy` selector pool (i.e. config was built with a pool). */
-    fun isPoolTag(tag: String): Boolean = tag.startsWith("s") && tag.drop(1).toIntOrNull() != null
+    fun isPoolTag(tag: String): Boolean = tag.matches(Regex("s[0-9a-f]{8}"))
 
     fun start(configJson: String) {
         if (running.get()) {

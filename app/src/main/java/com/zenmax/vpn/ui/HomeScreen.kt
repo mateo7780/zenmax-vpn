@@ -75,7 +75,7 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     return s.address
 }
 /** Max servers in the hot-swap selector pool (config size guard). */
-private const val POOL_CAP = 100
+private const val POOL_CAP = 300
 
 @Composable
 fun HomeScreen(
@@ -144,41 +144,9 @@ fun HomeScreen(
         )
     }
 
-    // ── Auto hot-swap: when VPN is connected + Auto ON, a new probe result
-    // that changes fastestReachable should switch LIVE without reconnect ──
     var connectedServerId by remember { mutableStateOf<Long?>(null) }
-    var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(isConnected) {
-        if (!isConnected) { connectedServerId = null; lastAutoSwitchedId = null }
-        else { connectedServerId = effectiveServer?.id }
-    }
-    LaunchedEffect(fastestReachable?.id) {
-        val target = fastestReachable ?: return@LaunchedEffect
-        if (!isConnected) return@LaunchedEffect
-        val autoOn = AppSettings.isAutoConnectEnabled(ctx)
-        if (!autoOn) return@LaunchedEffect
-        if (target.id == connectedServerId) return@LaunchedEffect
-        if (target.id == lastAutoSwitchedId) return@LaunchedEffect
-        if (target.latencyMs <= 0) return@LaunchedEffect
-        kotlinx.coroutines.delay(1200)
-        if (!AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        val curFastest = servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
-        if (curFastest.id != target.id) return@LaunchedEffect
-        LogCollector.i("HomeScreen", "Auto hot-swap: ${target.name} ${target.latencyMs}ms (was $connectedServerId)")
-        val poolServers = servers
-            .sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
-            .take(POOL_CAP).map { toVpnServer(it) }
-        val vpnServer = toVpnServer(target)
-        val pool = if (poolServers.any { it.address == vpnServer.address && it.port == vpnServer.port && it.protocol == vpnServer.protocol })
-            poolServers else (listOf(vpnServer) + poolServers).take(POOL_CAP + 1)
-        try {
-            ctx.startService(ZenVpnService.switchServerIntent(ctx, vpnServer, pool))
-            lastAutoSwitchedId = target.id
-            connectedServerId = target.id
-            Toast.makeText(ctx, "⚡ Auto: ${displayNameHome(target)} • ${target.latencyMs}ms", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            LogCollector.e("HomeScreen", "Auto hot-swap failed: ${e.message}")
-        }
+        if (!isConnected) connectedServerId = null else connectedServerId = effectiveServer?.id
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
@@ -188,7 +156,6 @@ fun HomeScreen(
         }
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
         connectedServerId = server.id
-        lastAutoSwitchedId = null
         vpnVm.setConnecting()
         val vpnServer = toVpnServer(server)
         // Selector pool: all alive/latency-known servers of enabled profiles first,

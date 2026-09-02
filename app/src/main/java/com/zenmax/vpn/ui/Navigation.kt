@@ -11,9 +11,16 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.viewmodel.ServersViewModel
+import com.zenmax.vpn.viewmodel.VpnViewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -36,6 +43,42 @@ val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
     val navController = rememberNavController()
+    val ctx = LocalContext.current
+    val vpnVm: VpnViewModel = viewModel()
+    val serversVm: ServersViewModel = viewModel()
+    val vpnState by vpnVm.state.collectAsState()
+    val isConnected = vpnState is VpnViewModel.VpnState.Connected
+    val servers by serversVm.servers.collectAsState()
+    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+
+    // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
+    // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
+    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
+
+    // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
+    // — guaranteed to work because the pool/intent/serialization logic is identical.
+    var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(fastestReachable?.id, isConnected) {
+        val target = fastestReachable ?: return@LaunchedEffect
+        if (!isConnected) return@LaunchedEffect
+        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        if (target.latencyMs <= 0) return@LaunchedEffect
+        if (target.isSelected) return@LaunchedEffect
+        if (target.id == lastAutoSwitchedId) return@LaunchedEffect
+        // debounce: let probe chunk settle
+        kotlinx.coroutines.delay(700)
+        // re-check after debounce
+        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        if (!isConnected) return@LaunchedEffect
+        val curFastest = servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
+        if (curFastest.id != target.id) return@LaunchedEffect
+        LogCollector.i("AutoSwap", "Auto: ${target.name} ${target.latencyMs}ms — calling selectServer (same path as manual)")
+        lastAutoSwitchedId = target.id
+        serversVm.selectServer(target)
+    }
+    // reset tracking when VPN disconnects
+    LaunchedEffect(isConnected) { if (!isConnected) lastAutoSwitchedId = null }
+
     Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
             AppNavHost(navController)

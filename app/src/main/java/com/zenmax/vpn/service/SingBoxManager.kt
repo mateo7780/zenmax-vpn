@@ -546,17 +546,29 @@ class SingBoxManager(private val context: Context) {
         val runnerRef = r ?: return Result.failure(IllegalStateException("Engine not running"))
         if (!runnerRef.isRunning()) return Result.failure(IllegalStateException("Engine not running"))
         val tag = stableTag(target)
-        // Verify target is actually a member of the running selector — handles stale pool edge
-        // (running pool deduped; pool here may be stale sorted copy — stable tag covers it, just check existence)
         val poolTags = pool.map { stableTag(it) }.toSet()
+        LogCollector.i(TAG, "switchServer: target=${target.name} tag=$tag poolSize=${pool.size} poolTags=${poolTags.size}")
         if (tag !in poolTags) {
+            LogCollector.e(TAG, "switchServer FAILED: tag=$tag NOT in poolTags (${poolTags.take(5)}...)")
             return Result.failure(IllegalArgumentException("Server not in selector pool (tag=$tag)"))
         }
+        // selectOutbound works (proven by manual path) — use it directly
         val res = runnerRef.selectOutbound("proxy", tag)
         if (res.isSuccess) {
-            LogCollector.i(TAG, "Hot-swapped to ${target.name} (tag=$tag)")
+            LogCollector.i(TAG, "switchServer OK: ${target.name} (tag=$tag)")
         } else {
-            LogCollector.e(TAG, "Hot-swap to ${target.name} FAILED: ${res.exceptionOrNull()?.message}")
+            LogCollector.e(TAG, "switchServer selectOutbound FAILED: ${res.exceptionOrNull()?.message}")
+            // Fallback: config reload
+            try {
+                val enableFragment = com.zenmax.vpn.ui.AppSettings.isAggressiveFragmentEnabled(context)
+                val newConfig = generateConfig(target, enableFragment, pool)
+                LogCollector.i(TAG, "switchServer fallback: reloading config")
+                runnerRef.reload(newConfig)
+                LogCollector.i(TAG, "switchServer config reload OK: ${target.name}")
+                return Result.success(Unit)
+            } catch (e2: Exception) {
+                LogCollector.e(TAG, "switchServer config reload also FAILED: ${e2.message}")
+            }
         }
         return res
     }

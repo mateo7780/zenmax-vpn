@@ -149,6 +149,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
-        private const val POOL_CAP = 100
+        private const val POOL_CAP = 300
     }
 }
