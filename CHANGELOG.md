@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.44] - 2026-09-02
+
+### Fixed — UI polish (user report)
+- **پیام VPN روشن**: حذف پیشوند انگلیسی `VPN` که باعث باگ bidi و نمایش `(روش` می‌شد — حالا `برای تست دقیق، VPN را خاموش کنید...`
+- **Delete دوخطی**: دکمه‌های ProfileCard از `Row` به `FlowRow` تغییر کرد — در صفحه‌های کوچک Delete دیگر به `Dele/te` نمی‌شکند.
+
 ## [1.0.43] - 2026-09-02
 
 ### Fixed — Navigation (user report)

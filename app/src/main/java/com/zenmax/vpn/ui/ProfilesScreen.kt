@@ -85,7 +85,7 @@ fun ProfilesScreen(
                                 if (vpnRunning) {
                                     // RC-probe vs VPN: if VPN is ON, standalone probe contends on cache.db
                                     // Show warning instead of failing silently with timeout
-                                    vm.setProbeError("VPN روشن است — برای تست دقیق، ابتدا VPN را خاموش کنید یا از Auto در تب Servers استفاده کنید")
+                                    vm.setProbeError("برای تست دقیق، VPN را خاموش کنید یا از Auto در تب Servers استفاده کنید")
                                     return@ProfileCard
                                 }
                                 vm.probeProfileServers(
@@ -123,6 +123,7 @@ fun ProfilesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileCard(
     profile: Profile,
@@ -159,9 +160,12 @@ private fun ProfileCard(
                 Switch(checked = profile.isEnabled, onCheckedChange = { onToggle() })
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Use FlowRow so Delete doesn't break into two lines on small screens
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilledTonalButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sync") }
-                // ⚡ per-profile bulk latency test — disabled when profile off
                 FilledTonalButton(
                     onClick = onProbe,
                     enabled = !isProbing && profile.serverCount > 0 && profile.isEnabled,
