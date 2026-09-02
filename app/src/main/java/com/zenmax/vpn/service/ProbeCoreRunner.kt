@@ -306,7 +306,12 @@ class ProbeCoreRunner(private val context: Context) {
      */
     private fun buildOutbound(t: ProbeTarget): JSONObject {
         val sb = SingBoxManager(context)
-        return sb.buildOutboundPublic(t.toVpnServer(), enableFragment = false)
+        val json = sb.buildOutboundPublic(t.toVpnServer(), enableFragment = false)
+        // Override the hardcoded "proxy" tag with a unique per-server tag.
+        // Without this, N servers produce N outbounds all tagged "proxy" →
+        // sing-box rejects the config with "duplicate outbound/endpoint tag".
+        json.put("tag", "p${t.serverId}")
+        return json
     }
 
     /** Probe input — decoupled from the DB layer. */
