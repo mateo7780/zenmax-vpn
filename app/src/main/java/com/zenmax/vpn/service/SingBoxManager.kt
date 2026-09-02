@@ -270,6 +270,10 @@ class SingBoxManager(private val context: Context) {
 
     // ── Outbound builders (shapes verified against sing-box 1.13.21) ──────────
 
+    /** Public wrapper so [com.zenmax.vpn.service.ProbeCoreRunner] can reuse the exact same outbound serialization. */
+    fun buildOutboundPublic(server: VpnServer, enableFragment: Boolean = false): JSONObject =
+        buildOutbound(server, enableFragment)
+
     private fun buildOutbound(server: VpnServer, enableFragment: Boolean = false): JSONObject {
         return when (server.protocol) {
             Protocol.VMESS -> JSONObject().apply {
@@ -440,7 +444,18 @@ class SingBoxManager(private val context: Context) {
         put("tls", tls)
     }
 
-    /** Generate config for the first server in a list (convenience). */
+    /**
+     * Create a bare CommandServer for the ProbeCoreRunner (no VpnService, no TUN).
+     * The probe core runs the same libbox engine but with a config that has no
+     * tun inbound — PlatformInterface callbacks that touch TUN never fire.
+     */
+    fun newProbeRunner(): io.nekohasekai.libbox.CommandServer {
+        val runner = ProbePlatformStub(context)
+        return io.nekohasekai.libbox.Libbox.newCommandServer(runner, runner)
+    }
+
+    /**
+     * Generate config for the first server in a list (convenience). */
     fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false): String {
         require(servers.isNotEmpty()) { "Server list is empty" }
         return generateConfig(servers.first(), enableFragment)

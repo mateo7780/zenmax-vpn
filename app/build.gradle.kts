@@ -13,8 +13,8 @@ android {
         applicationId = "com.zenmax.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 44
-        versionName = "1.0.38"
+        versionCode = 45
+        versionName = "1.0.39"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += "arm64-v8a" }

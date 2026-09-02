@@ -1,7 +1,10 @@
 package com.zenmax.vpn.data
 
+import android.content.Context
 import com.zenmax.vpn.engine.LatencyProbeService
+import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.parser.SubscriptionParser
+import com.zenmax.vpn.service.ProbeCoreRunner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -14,6 +17,7 @@ import okhttp3.OkHttpClient
  */
 class Repository(
     private val db: AppDatabase,
+    private val context: Context? = null,
     private val okHttp: OkHttpClient = defaultClient(),
     private val parser: SubscriptionParser = SubscriptionParser(okHttp)
 ) {
@@ -190,6 +194,77 @@ class Repository(
             }
         } finally {
             serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
+        }
+    }
+
+    /**
+     * REAL protocol-level probe (Karing-style): boots a temporary sing-box core
+     * (no TUN, no VPN permission needed) with one outbound per server and issues
+     * real urlTest() calls. A server only gets a delay if the FULL protocol
+     * handshake succeeds through the proxy — exactly what auto-connect needs.
+     *
+     * Falls back to the cold TCP probe when no context is available (unit tests)
+     * or when the probe core fails to start.
+     */
+    suspend fun testLatenciesForProfileReal(
+        profileId: Long,
+        timeoutMs: Long = 3_000,
+        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
+    ): Boolean {
+        val ctx = context ?: return false
+        val servers = serverDao.getByProfile(profileId)
+        if (servers.isEmpty()) return false
+        serverDao.resetLatenciesForProfile(profileId)
+        try {
+            serverDao.setTesting(servers.map { it.id })
+            val targets = servers.map { s ->
+                ProbeCoreRunner.ProbeTarget(
+                    serverId = s.id,
+                    name = s.name,
+                    host = s.host,
+                    port = s.port,
+                    protocol = s.normalizedProtocol,
+                    uuid = s.uuid ?: "",
+                    password = s.password ?: s.uuid ?: "",
+                    method = s.method ?: "",
+                    network = s.network ?: "tcp",
+                    headerType = s.headerType ?: "",
+                    hostHeader = s.hostHeader ?: "",
+                    path = s.path ?: "",
+                    tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+                    sni = s.sni ?: "",
+                    insecure = s.insecure || s.allowInsecure,
+                    alpn = s.alpnOverride ?: s.alpn ?: "",
+                    fingerprint = s.fingerprint ?: "",
+                    publicKey = s.publicKey ?: "",
+                    shortId = s.shortId ?: "",
+                    flow = s.flow ?: "",
+                    alterId = s.alterId,
+                    security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                    obfs = s.obfs ?: "",
+                    obfsPassword = s.obfsPassword ?: "",
+                    congestionControl = s.congestionControl ?: "",
+                    udpRelayMode = s.udpRelayMode ?: "",
+                )
+            }
+            val runner = ProbeCoreRunner(ctx)
+            val outcomes = runner.probe(targets)
+            var anyReal = false
+            for (o in outcomes) {
+                // persist: delay>0 = real working server, 0 = protocol failed
+                serverDao.updateProbeResult(
+                    o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
+                )
+                if (o.delayMs > 0) anyReal = true
+                onProgress(LatencyProbeService.ProbeResult(o.serverId, o.delayMs, true, o.error))
+            }
+            LogCollector.i("Repository", "probe-core: ${outcomes.count { it.delayMs > 0 }}/${outcomes.size} alive")
+            return true
+        } catch (e: Exception) {
+            LogCollector.e("Repository", "probe-core FAILED: ${e.message} — falling back to cold TCP")
+            return false
+        } finally {
+            serverDao.clearAllTesting()
         }
     }
 

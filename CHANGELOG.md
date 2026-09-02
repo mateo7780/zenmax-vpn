@@ -3,6 +3,17 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.39] - 2026-09-02
+
+### Added
+- **REAL protocol-level probe (Karing-style)** — `ProbeCoreRunner`:
+  - Boots a temporary sing-box core (no TUN, no VPN permission) with one outbound per server.
+  - Issues real `urlTest()` calls — full protocol handshake (VLESS/VMess/Trojan/SS/HY2/TUIC/Reality) through the proxy.
+  - Servers with dead protocol / invalid UUID / DPI block get **NO delay** — auto-connect can never pick them.
+  - Exact same outbound serialization as the VPN path (`SingBoxManager.buildOutbound`) via `buildOutboundPublic`.
+  - `ProbePlatformStub` — bare PlatformInterface for the probe core (no TUN touch).
+  - Cold TCP probe remains as fallback if the probe core fails to start.
+
 ## [1.0.38] - 2026-09-01
 
 ### Fixed

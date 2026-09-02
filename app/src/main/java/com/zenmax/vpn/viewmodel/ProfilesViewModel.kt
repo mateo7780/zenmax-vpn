@@ -179,19 +179,32 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _probingProfileIds.value = _probingProfileIds.value + profileId
             _isProbing.value = true
             _probeError.value = null
-            val repo = Repository(db)
+            val app = getApplication<Application>() as ZenMaxApplication
+            val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
-                repo.testLatenciesForProfile(
+                // REAL protocol-level probe first (boots a temp sing-box core and
+                // does real handshakes — dead/blocked servers get NO delay).
+                // Falls back to cold TCP probe if the core can't start.
+                val realOk = repo.testLatenciesForProfileReal(
                     profileId = profileId,
-                    vpnRunning = vpnRunning,
-                    coreAccess = coreAccess,
-                    coreTags = coreTags,
                     timeoutMs = timeoutMs,
                 ) { res ->
                     results.add(0, res)
                     probeResults.value = results.toList()
+                }
+                if (!realOk) {
+                    repo.testLatenciesForProfile(
+                        profileId = profileId,
+                        vpnRunning = vpnRunning,
+                        coreAccess = coreAccess,
+                        coreTags = coreTags,
+                        timeoutMs = timeoutMs,
+                    ) { res ->
+                        results.add(0, res)
+                        probeResults.value = results.toList()
+                    }
                 }
                 if (autoSelectFastest) {
                     val fastest = repo.getServersByProfile(profileId)
