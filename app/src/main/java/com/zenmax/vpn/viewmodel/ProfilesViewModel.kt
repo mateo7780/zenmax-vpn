@@ -6,15 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Repository
-import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.engine.LatencyProbeService
-import com.zenmax.vpn.engine.LatencyProbeService.ProbeResult
+import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.*
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -132,53 +128,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    // RC-04: per-profile jobs + global lock to prevent overwrite race
-    private val probeMutex = Mutex()
+    // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
 
-    fun probeAllServers(
-        vpnRunning: Boolean,
-        coreAccess: LatencyProbeService.CoreAccess? = null,
-        coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 3_000,
-    ) {
-        if (_isProbing.value) return
-        // Use Application scope so probe survives navigation / ViewModel clearing
-        activeProbeJob = ProbeScope.scope.launch {
-            _isProbing.value = true
-            _probeError.value = null
-            val repo = Repository(db)
-            val results = mutableListOf<ProbeResult>()
-            var errored: String? = null
-            try {
-                repo.testAllLatenciesReal(
-                    vpnRunning = vpnRunning,
-                    coreAccess = coreAccess,
-                    coreTags = coreTags,
-                    timeoutMs = timeoutMs,
-                ) { res ->
-                    results.add(0, res)
-                    probeResults.value = results.toList()
-                }
-            } catch (e: CancellationException) {
-                // Probe was cancelled — don't treat as error
-            } catch (e: Exception) {
-                errored = e.message ?: "Probe failed"
-                _probeError.value = errored
-            } finally {
-                _isProbing.value = false
-                if (errored != null) _probeError.value = errored
-                probeResults.value = results.toList()
-            }
-        }
-    }
-
     fun probeProfileServers(
         profileId: Long,
-        vpnRunning: Boolean,
-        coreAccess: LatencyProbeService.CoreAccess? = null,
-        coreTags: Map<Long, String> = emptyMap(),
         timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
     ) {
@@ -192,12 +147,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
-                // Tunnel-only probing: ProbeCoreRunner does real protocol handshakes
-                // via a temp sing-box core (no cold TCP fallback). If it fails,
-                // we surface the error instead of returning fake TCP pings.
-                // When VPN is running, probeViaCore (urlTest via active tunnel)
-                // is used elsewhere — both paths are tunnel/real-protocol only.
+                // Real protocol probing: ProbeCoreRunner does full handshakes via a
+                // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
+                    // Probe works clean even with VPN ON: app traffic is excluded from TUN
+                    // (addDisallowedApplication in LibboxRunner) and probe cache is isolated
+                    // (probe-cache-<ts>.db, 1.0.42) — probe core connects DIRECTLY to each server.
                     repo.testLatenciesForProfileReal(
                         profileId = profileId,
                         timeoutMs = timeoutMs,
@@ -206,31 +161,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         probeResults.value = results.toList()
                     }
                 } catch (e: Exception) {
-                    // ProbeCoreRunner failed — no cold fallback. Surface error.
-                    // If caller provided active tunnel access, try tunnel urlTest
-                    // as alternative before giving up.
-                    if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
-                        repo.testLatenciesForProfile(
-                            profileId = profileId,
-                            vpnRunning = true,
-                            coreAccess = coreAccess,
-                            coreTags = coreTags,
-                            timeoutMs = timeoutMs,
-                        ) { res ->
-                            results.add(0, res)
-                            probeResults.value = results.toList()
-                        }
+                    // ProbeCoreRunner failed — no cold fallback. Surface the real libbox error.
+                    val msg = e.message ?: "probe failed"
+                    if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
+                        throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید", e)
                     } else {
-                        // Surface the real libbox error (e.g. cache-file timeout) instead of generic VPN message
-                        val msg = e.message ?: "probe failed"
-                        if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
-                            throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید یا VPN را یکبار روشن/خاموش کنید", e)
-                        } else {
-                            throw IllegalStateException(
-                                "تست فقط از داخل تونل انجام می‌شود — ابتدا VPN را روشن کنید. ($msg)",
-                                e
-                            )
-                        }
+                        throw IllegalStateException("تست سرورها خطا داد: $msg", e)
                     }
                 }
                 if (autoSelectFastest) {

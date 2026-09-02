@@ -3,6 +3,20 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.45] - 2026-09-02
+
+### Added — Hot-swap (Karing-style server switching)
+- **تغییر سرور بدون قطع شدن VPN**: انتخاب سرور در تب Servers وقتی VPN روشنه، تونل رو زنده سوییچ می‌کنه (selector group + `selectOutbound` از طریق libbox CommandClient) — دیگه لازم نیست خاموش/روشن کنی
+- کانفیگ اصلی حالا یک `selector` گروپ با تا **۱۰۰ سرور** می‌سازه (مرتب بر اساس پینگ) — مسیر/DNS بدون تغییر روی tag `proxy` می‌مونه
+- اکشن جدید `SWITCH_SERVER` در `ZenVpnService` — اگر سوییچ ممکن نباشه، خودکار به قطع/وصل کامل fallback می‌کنه
+- نمایش وضعیت سوییچ با پیام فارسی «سرور عوض شد: …» در تب Servers
+- `interrupt_exist_connections: true` — کانکشن‌های قدیمی روی سرور قبلی فوراً به سمت سرور جدید هدایت می‌شن
+
+### Changed — Test works with VPN ON (guard lifted)
+- **تست سرورها با VPN روشن هم انجام می‌شه** — گارد قبلی حذف شد. دلیل: ترافیک خود اپ از TUN مستثنیه (`addDisallowedApplication(packageName)`) و کش probe هم ایزوله‌ست (`probe-cache-<ts>.db`)، پس نتیجه تست در هر دو حالت یکسانه
+- حذف مسیر dead-code tunnel-probe (LatencyProbeService probeAll/CoreAccess/Repository testAllLatenciesReal + fallback) — ~۳۰۰ خط پاک‌سازی
+- فیکس: `Libbox.setup` در LibboxRunner حالا «already set up» رو تحمل می‌کنه (قبلاً اگر probe اول setup می‌کرد، بعدش start VPN کرش می‌کرد)
+
 ## [1.0.44] - 2026-09-02
 
 ### Fixed — UI polish (user report)

@@ -36,8 +36,11 @@ class ZenVpnService : VpnService() {
 
         const val ACTION_CONNECT = "com.zenmax.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.zenmax.vpn.DISCONNECT"
+        const val ACTION_SWITCH_SERVER = "com.zenmax.vpn.SWITCH_SERVER"
 
         const val EXTRA_SERVER_JSON = "extra_server_json"
+        /** JSON array of pool servers (VpnServer.toJson) for selector-based hot-swap config. */
+        const val EXTRA_SERVERS_POOL_JSON = "extra_servers_pool_json"
 
         const val BROADCAST_STATUS = "com.zenmax.vpn.STATUS"
         const val EXTRA_STATUS = "extra_status"
@@ -57,18 +60,39 @@ class ZenVpnService : VpnService() {
 
         fun connectIntent(
             context: android.content.Context,
-            server: SingBoxManager.VpnServer
+            server: SingBoxManager.VpnServer,
+            pool: List<SingBoxManager.VpnServer> = emptyList()
         ): Intent = Intent(context, ZenVpnService::class.java).apply {
             action = ACTION_CONNECT
             // Full server descriptor as JSON — no field (TLS/SNI/transport/reality…) is lost en route
             putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
+            if (pool.size > 1) {
+                putExtra(EXTRA_SERVERS_POOL_JSON, org.json.JSONArray().apply {
+                    pool.forEach { put(it.toJson()) }
+                }.toString())
+            }
         }
 
         fun disconnectIntent(context: android.content.Context): Intent =
             Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
+
+        /** Hot-swap intent: switch the LIVE tunnel to [server] without disconnecting. */
+        fun switchServerIntent(
+            context: android.content.Context,
+            server: SingBoxManager.VpnServer,
+            pool: List<SingBoxManager.VpnServer>
+        ): Intent = Intent(context, ZenVpnService::class.java).apply {
+            action = ACTION_SWITCH_SERVER
+            putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
+            putExtra(EXTRA_SERVERS_POOL_JSON, org.json.JSONArray().apply {
+                pool.forEach { put(it.toJson()) }
+            }.toString())
+        }
     }
 
     private var singBoxManager: SingBoxManager? = null
+    /** Pool the current config was built from (for switchServer tag resolution). */
+    @Volatile private var currentPool: List<SingBoxManager.VpnServer> = emptyList()
     @Volatile private var vpnJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
@@ -92,11 +116,20 @@ class ZenVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val server = intentToServer(intent)
                 LogCollector.i(TAG, "CONNECT: server=${server?.name ?: "null"} address=${server?.address ?: "null"}")
+                // Pool travels with the intent — remember it for config generation
+                val pool = intentToPool(intent)
+                if (pool.isNotEmpty()) currentPool = pool
                 startVpn(server)
             }
             ACTION_DISCONNECT -> {
                 LogCollector.i(TAG, "DISCONNECT requested")
                 stopVpn()
+            }
+            ACTION_SWITCH_SERVER -> {
+                val server = intentToServer(intent)
+                val pool = intentToPool(intent)
+                LogCollector.i(TAG, "SWITCH_SERVER: ${server?.name ?: "null"} (pool=${pool.size})")
+                switchServer(server, pool)
             }
             else -> {
                 LogCollector.w(TAG, "Unknown action=$action — stopping service")
@@ -156,8 +189,9 @@ class ZenVpnService : VpnService() {
 
                 val enableFragment = AppSettings.isAggressiveFragmentEnabled(this@ZenVpnService)
                 if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
-                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment)...")
-                val config = singBoxManager!!.generateConfig(targetServer, enableFragment)
+                val pool = currentPool
+                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, pool=${pool.size})...")
+                val config = singBoxManager!!.generateConfig(targetServer, enableFragment, pool)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
@@ -189,6 +223,7 @@ class ZenVpnService : VpnService() {
             LogCollector.i(TAG, "Stopping VPN...")
             vpnJob?.cancel()
             vpnJob = null
+            currentPool = emptyList()
         }
         // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
         teardownScope.launch {
@@ -234,6 +269,58 @@ class ZenVpnService : VpnService() {
         } catch (e: Exception) {
             LogCollector.e(TAG, "Failed to parse server JSON: ${e.message}")
             null
+        }
+    }
+
+    private fun intentToPool(intent: Intent): List<SingBoxManager.VpnServer> {
+        val json = intent.getStringExtra(EXTRA_SERVERS_POOL_JSON) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                try {
+                    val s = SingBoxManager.VpnServer.fromJson(arr.getJSONObject(i))
+                    if (s.address.isEmpty()) null else s
+                } catch (_: Exception) { null }
+            }
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "Failed to parse pool JSON: ${e.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Hot-swap the live tunnel to [server] without dropping the TUN.
+     * Falls back to a full stop+start when the engine can't switch
+     * (no pool in config, engine stopped, server not in pool).
+     */
+    private fun switchServer(server: SingBoxManager.VpnServer?, pool: List<SingBoxManager.VpnServer>) {
+        if (server == null) return
+        val mgr = singBoxManager
+        if (mgr == null || vpnJob?.isActive != true) {
+            LogCollector.w(TAG, "SWITCH ignored — VPN not connected")
+            return
+        }
+        // selectOutbound is a local-socket call — keep it off the main thread
+        serviceScope.launch(Dispatchers.IO) {
+        // Pool passed in the intent wins; otherwise reuse the pool from connect time.
+        val effectivePool = pool.ifEmpty { currentPool }
+        broadcastStatus("switching", server.name)
+        val res = mgr.switchServer(server, effectivePool)
+        if (res.isSuccess) {
+            currentPool = effectivePool
+            updateNotification("Connected — ${server.name}")
+            broadcastStatus("connected", server.name)
+            LogCollector.i(TAG, "Hot-swapped to ${server.name} — tunnel preserved")
+        } else {
+            LogCollector.w(TAG, "Hot-swap failed (${res.exceptionOrNull()?.message}) — falling back to reconnect")
+            // Full reconnect path: remember target then stop+start
+            stopVpn()
+            teardownScope.launch {
+                kotlinx.coroutines.delay(600) // let teardown finish
+                currentPool = effectivePool
+                startVpn(server)
+            }
+        }
         }
     }
 

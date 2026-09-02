@@ -19,7 +19,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
-import com.zenmax.vpn.viewmodel.VpnViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -27,7 +26,6 @@ import java.util.*
 @Composable
 fun ProfilesScreen(
     vm: ProfilesViewModel = viewModel(),
-    vpnVm: VpnViewModel = viewModel(),
     onNavigateToServers: () -> Unit = {}
 ) {
     val profiles by vm.profiles.collectAsState()
@@ -40,14 +38,6 @@ fun ProfilesScreen(
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
     val ctx = LocalContext.current
     val autoEnabled = remember { AppSettings.isAutoConnectEnabled(ctx) }
-    val vpnState by vpnVm.state.collectAsState()
-    // RC-probe vs VPN: if VPN turns ON while probe running, cancel to avoid cache contention
-    LaunchedEffect(vpnState) {
-        if ((vpnState is VpnViewModel.VpnState.Connected || vpnState is VpnViewModel.VpnState.Connecting) && vm.isProbing.value) {
-            vm.cancelProbe()
-            vm.setProbeError("تست متوقف شد — VPN روشن شد. برای تست، VPN را خاموش کنید")
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -81,16 +71,10 @@ fun ProfilesScreen(
                             onToggle = { vm.toggleProfileEnabled(profile) },
                             onViewServers = onNavigateToServers,
                             onProbe = {
-                                val vpnRunning = vpnVm.state.value is VpnViewModel.VpnState.Connected || vpnVm.state.value is VpnViewModel.VpnState.Connecting
-                                if (vpnRunning) {
-                                    // RC-probe vs VPN: if VPN is ON, standalone probe contends on cache.db
-                                    // Show warning instead of failing silently with timeout
-                                    vm.setProbeError("برای تست دقیق، VPN را خاموش کنید یا از Auto در تب Servers استفاده کنید")
-                                    return@ProfileCard
-                                }
+                                // Probe works clean with VPN on: app traffic is excluded from TUN
+                                // (addDisallowedApplication) and probe cache is isolated (probe-cache-<ts>.db)
                                 vm.probeProfileServers(
                                     profileId = profile.id,
-                                    vpnRunning = false,
                                     autoSelectFastest = autoEnabled
                                 )
                             }

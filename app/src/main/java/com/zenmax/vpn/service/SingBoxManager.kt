@@ -142,8 +142,20 @@ class SingBoxManager(private val context: Context) {
      *    is slow through the tunnel; rejecting it forces browsers onto TCP+TLS
      *    where throughput is far better (same as Karing's default behaviour).
      */
-    fun generateConfig(server: VpnServer, enableFragment: Boolean = false): String {
-        LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port}")
+    /**
+     * Hot-swap support: when [allServers] is provided (non-empty), the config
+     * contains ONE outbound per server (tag `s<index>`) plus a `selector`
+     * group tagged `proxy` whose members are those tags. The selected server
+     * is the group's `default`. Switching server at runtime then needs NO
+     * tunnel restart: CommandClient.selectOutbound("proxy", "s<i>") — exactly
+     * how Karing switches nodes while connected.
+     */
+    fun generateConfig(
+        server: VpnServer,
+        enableFragment: Boolean = false,
+        allServers: List<VpnServer> = emptyList(),
+    ): String {
+        LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
 
         config.put("log", JSONObject().apply {
@@ -223,9 +235,38 @@ class SingBoxManager(private val context: Context) {
             })
         })
 
-        // Outbounds: proxy + direct + block.
+        // Outbounds: proxy (+ optional server pool behind a `selector`) + direct + block.
         config.put("outbounds", JSONArray().apply {
-            put(buildOutbound(server, enableFragment))
+            val pool = allServers.ifEmpty { listOf(server) }
+            if (pool.size > 1) {
+                // One outbound per pool server with unique tag s0..sN — the
+                // selector group below hot-swaps between them via CommandClient.
+                val memberTags = mutableListOf<String>()
+                var defaultTag: String? = null
+                val launchedKey = "${server.protocol.name}:${server.address}:${server.port}:${server.uuid}:${server.password}:${server.network}:${server.sni}:${server.publicKey}"
+                val seen = HashSet<String>() // dedupe identical server:port:proto entries
+                var idx = 0
+                for (s in pool) {
+                    val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
+                    if (!seen.add(key)) continue // same node exported twice by provider
+                    val tag = "s$idx"
+                    memberTags.add(tag)
+                    if (key == launchedKey && defaultTag == null) defaultTag = tag
+                    put(buildOutbound(s, enableFragment).put("tag", tag))
+                    idx++
+                }
+                put(JSONObject().apply {
+                    put("type", "selector")
+                    put("tag", "proxy") // route/DNS already point at tag "proxy" — unchanged semantics
+                    put("outbounds", JSONArray(memberTags))
+                    // The server the user launched with is the initial selection
+                    put("default", defaultTag ?: memberTags.firstOrNull())
+                    put("interrupt_exist_connections", true)
+                })
+                LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique servers, default=${defaultTag ?: memberTags.firstOrNull()}")
+            } else {
+                put(buildOutbound(server, enableFragment))
+            }
             put(JSONObject().apply {
                 put("type", "direct")
                 put("tag", "direct")
@@ -487,6 +528,42 @@ class SingBoxManager(private val context: Context) {
             LogCollector.e(TAG, "sing-box start FAILED: ${e.message}", e)
             throw e
         }
+    }
+
+    /**
+     * Hot-swap the live tunnel to [target] WITHOUT stopping the VPN.
+     * Requires the config to have been generated with a selector pool
+     * (allServers non-empty). The pool member tags are s0..sN built in the
+     * same order as the deduped list, so we resolve the tag by matching
+     * protocol+address+port+credentials — the same key used at build time.
+     */
+    fun switchServer(target: VpnServer, pool: List<VpnServer>): Result<Unit> {
+        val r: LibboxRunner?
+        synchronized(runnerLock) { r = runner }
+        val runnerRef = r ?: return Result.failure(IllegalStateException("Engine not running"))
+        if (!runnerRef.isRunning()) return Result.failure(IllegalStateException("Engine not running"))
+        // Rebuild the same dedupe key sequence used in generateConfig to find target's tag
+        val seen = HashSet<String>()
+        var tagOfTarget: String? = null
+        var idx = 0
+        for (s in pool) {
+            val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
+            if (!seen.add(key)) continue
+            if (key == "${target.protocol.name}:${target.address}:${target.port}:${target.uuid}:${target.password}:${target.network}:${target.sni}:${target.publicKey}") {
+                tagOfTarget = "s$idx"
+                break
+            }
+            idx++
+        }
+        val tag = tagOfTarget
+            ?: return Result.failure(IllegalArgumentException("Server not in selector pool"))
+        val res = runnerRef.selectOutbound("proxy", tag)
+        if (res.isSuccess) {
+            LogCollector.i(TAG, "Hot-swapped to ${target.name} (tag=$tag)")
+        } else {
+            LogCollector.e(TAG, "Hot-swap to ${target.name} FAILED: ${res.exceptionOrNull()?.message}")
+        }
+        return res
     }
 
     suspend fun stop() = withContext(Dispatchers.IO) {

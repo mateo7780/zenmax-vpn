@@ -1,7 +1,7 @@
 package com.zenmax.vpn.data
 
 import android.content.Context
-import com.zenmax.vpn.engine.LatencyProbeService
+import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
@@ -137,77 +137,6 @@ class Repository(
     // ── Latency (tunnel-only urlTest — no cold TCP fallback) ───────────
 
     /**
-     * Probe sweep driven by the UI ⚡ button.
-     *
-     * Delegates to [LatencyProbeService] which probes ONLY via the active tunnel's
-     * urlTest. No cold TCP fallback — requires vpnRunning + coreAccess.
-     * Every finished probe is persisted via [ServerDao.updateProbeResult] and delivered
-     * to the UI live.
-     */
-    suspend fun testAllLatenciesReal(
-        vpnRunning: Boolean,
-        coreAccess: LatencyProbeService.CoreAccess? = null,
-        coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 5_000,
-        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
-    ) {
-        val probe = LatencyProbeService()
-        val servers = serverDao.getAll()
-        if (servers.isEmpty()) return
-        // No bulk setTesting — probe sets isTesting per-batch via onSetTesting callback
-        try {
-            probe.probeAll(
-                servers = servers,
-                vpnRunning = vpnRunning,
-                coreAccess = coreAccess,
-                coreTags = coreTags,
-                timeoutMs = timeoutMs,
-                onSetTesting = { ids -> serverDao.setTesting(ids) },
-            ) { res ->
-                serverDao.updateProbeResult(
-                    res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
-                )
-                onProgress(res)
-            }
-        } finally {
-            serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
-        }
-    }
-
-    suspend fun testLatenciesForProfile(
-        profileId: Long,
-        vpnRunning: Boolean,
-        coreAccess: LatencyProbeService.CoreAccess? = null,
-        coreTags: Map<Long, String> = emptyMap(),
-        timeoutMs: Long = 3_000,
-        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
-    ) {
-        val probe = LatencyProbeService()
-        val servers = serverDao.getByProfile(profileId)
-        if (servers.isEmpty()) return
-        // Clear previous results first — user wants fresh test from scratch
-        serverDao.resetLatenciesForProfile(profileId)
-        // No bulk setTesting — probe sets isTesting per-batch via onSetTesting callback
-        try {
-            probe.probeAll(
-                servers = servers,
-                vpnRunning = vpnRunning,
-                coreAccess = coreAccess,
-                coreTags = coreTags,
-                timeoutMs = timeoutMs,
-                onSetTesting = { ids -> serverDao.setTesting(ids) },
-            ) { res ->
-                serverDao.updateProbeResult(
-                    res.serverId, res.latencyMs, System.currentTimeMillis(), res.isCoreTest.toString()
-                )
-                onProgress(res)
-            }
-        } finally {
-            serverDao.clearAllTesting() // safety net — clear any orphaned isTesting=1
-        }
-    }
-
-    /**
      * REAL protocol-level probe (Karing-style): boots a temporary sing-box core
      * (no TUN, no VPN permission needed) with one outbound per server and issues
      * real urlTest() calls. A server only gets a delay if the FULL protocol
@@ -219,7 +148,7 @@ class Repository(
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
         timeoutMs: Long = 3_000,
-        onProgress: suspend (LatencyProbeService.ProbeResult) -> Unit,
+        onProgress: suspend (ProbeResult) -> Unit,
     ): Boolean {
         val ctx = context ?: return false
         val servers = serverDao.getByProfile(profileId)
@@ -266,7 +195,7 @@ class Repository(
                     serverDao.updateProbeResult(
                         o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
                     )
-                    onProgress(LatencyProbeService.ProbeResult(o.serverId, o.delayMs, true, o.error))
+                    onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
                 }
                 // clear spinner for this chunk before next chunk starts
                 serverDao.clearTesting(chunk.map { it.id })

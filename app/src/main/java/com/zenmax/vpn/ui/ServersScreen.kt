@@ -19,11 +19,15 @@ import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
 import com.zenmax.vpn.viewmodel.ServersViewModel
+import com.zenmax.vpn.viewmodel.VpnViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServersScreen(vm: ServersViewModel = viewModel()) {
+fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel()) {
     val servers by vm.servers.collectAsState()
+    // Share the UI's VpnViewModel with the VM so selectServer can hot-swap when connected
+    LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
+    val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -40,7 +44,17 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
         ))
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) }) { padding ->
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(switchMessage) {
+        switchMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearSwitchMessage()
+        }
+    }
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
         if (servers.isEmpty()) {
             Box(modifier = Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {

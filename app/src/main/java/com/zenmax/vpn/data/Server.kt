@@ -125,7 +125,7 @@ data class Server(
     /** Whether this server is currently selected. */
     val isSelected: Boolean = false,
 
-    // ── Live probe status (filled by LatencyProbeService) ─────────
+    // ── Live probe status (filled by ProbeCoreRunner via Repository) ─────────
     /** Last real probe source: "core" | "cold" | "" (never probed). */
     val lastProbeSource: String = "",
     /** In-flight test marker — set true while a probe is running. */

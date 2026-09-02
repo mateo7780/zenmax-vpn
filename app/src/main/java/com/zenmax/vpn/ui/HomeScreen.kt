@@ -74,6 +74,9 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     if (cleaned.length >= 2) return cleaned
     return s.address
 }
+/** Max servers in the hot-swap selector pool (config size guard). */
+private const val POOL_CAP = 100
+
 @Composable
 fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
@@ -149,7 +152,16 @@ fun HomeScreen(
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
         vpnVm.setConnecting()
         val vpnServer = toVpnServer(server)
-        val intent = ZenVpnService.connectIntent(ctx, vpnServer)
+        // Selector pool: all alive/latency-known servers of enabled profiles first,
+        // then the rest — enables Karing-style hot-swap without tunnel restart.
+        // Capped to keep config size sane.
+        val poolServers = servers
+            .sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
+            .take(POOL_CAP)
+            .map { toVpnServer(it) }
+        val pool = if (poolServers.any { it.address == vpnServer.address && it.port == vpnServer.port && it.protocol == vpnServer.protocol })
+            poolServers else (listOf(vpnServer) + poolServers).take(POOL_CAP + 1)
+        val intent = ZenVpnService.connectIntent(ctx, vpnServer, pool)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(ctx, intent)

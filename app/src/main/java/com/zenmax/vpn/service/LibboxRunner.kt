@@ -37,7 +37,7 @@ class LibboxRunner(
 ) : PlatformInterface, CommandServerHandler {
 
     /**
-     * Abstraction exposed to [com.zenmax.vpn.engine.LatencyProbeService] so the
+     * Tunnel urlTest abstraction (used by VPN core CommandClient) so the
      * probe layer can read live outbound delay snapshots pushed by the sing-box
      * core, without coupling to the libbox CommandClient internals.
      */
@@ -65,6 +65,10 @@ class LibboxRunner(
     /** Live snapshot of outbound delays, updated by the core via writeOutbounds. */
     private val _outbounds = kotlinx.coroutines.flow.MutableStateFlow<List<OutboundInfo>>(emptyList())
     val outbounds: kotlinx.coroutines.flow.StateFlow<List<OutboundInfo>> = _outbounds
+
+    /** Currently selected tag inside the `proxy` selector group (hot-swap state, from writeGroups). */
+    private val _selectedTag = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val selectedTag: kotlinx.coroutines.flow.StateFlow<String?> = _selectedTag
 
     private val interfaceListeners = java.util.concurrent.CopyOnWriteArraySet<InterfaceUpdateListener>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -99,8 +103,13 @@ class LibboxRunner(
                     list.forEach { probeListeners.forEach { l -> l.onProbeProgress(it.tag, it.delayMs) } }
                 }
                 override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {
-                    // groups carry nested OutboundGroupItem; we only need delay snapshots,
-                    // which arrive via writeOutbounds. No-op here.
+                    // Track selector state so the UI/service knows which pool member is live.
+                    while (iterator.hasNext()) {
+                        try {
+                            val g = iterator.next()
+                            if (g.tag == "proxy") _selectedTag.value = g.selected
+                        } catch (_: Exception) { break }
+                    }
                 }
                 override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {}
                 override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator) {}
@@ -111,6 +120,9 @@ class LibboxRunner(
                 override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {}
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
+            // Subscribe to Group (selector state → writeGroups) and Outbounds (delays → writeOutbounds)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroup)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client
@@ -147,6 +159,27 @@ class LibboxRunner(
     } catch (e: Exception) {
         Result.failure(e)
     }
+
+    /**
+     * Hot-swap: switch the selected member of a selector group WITHOUT
+     * restarting the tunnel (Karing-style node switch). No-op failure when
+     * the CommandClient is not connected (e.g. engine stopped mid-call).
+     */
+    fun selectOutbound(group: String, tag: String): Result<Unit> = try {
+        val client = commandClient
+        if (client == null || !commandClientConnected) {
+            Result.failure(IllegalStateException("CommandClient not connected"))
+        } else {
+            client.selectOutbound(group, tag)
+            _selectedTag.value = tag
+            Result.success(Unit)
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** True when [tag] names a member of the `proxy` selector pool (i.e. config was built with a pool). */
+    fun isPoolTag(tag: String): Boolean = tag.startsWith("s") && tag.drop(1).toIntOrNull() != null
 
     fun start(configJson: String) {
         if (running.get()) {
@@ -217,8 +250,17 @@ class LibboxRunner(
             libboxInitialized = true
             LogCollector.i(TAG, "libbox initialized: basePath=$basePath version=${Libbox.version()}")
         } catch (e: Exception) {
-            LogCollector.e(TAG, "libbox setup FAILED: ${e.message}", e)
-            throw e
+            // Probe core (ProbeCoreRunner) may have set up libbox earlier in this
+            // process (user tested BEFORE connecting). setup() then fails with
+            // "already" — that's fine, the engine is ready either way.
+            val msg = e.message ?: ""
+            if (msg.contains("already", ignoreCase = true)) {
+                libboxInitialized = true
+                LogCollector.i(TAG, "libbox already set up (probe path)")
+            } else {
+                LogCollector.e(TAG, "libbox setup FAILED: ${e.message}", e)
+                throw e
+            }
         }
     }
 
