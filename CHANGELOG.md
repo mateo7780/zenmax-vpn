@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.46] - 2026-09-02
+
+### Fixed — Hot-swap used order-dependent tags, IP never changed
+- **ریشه**: تگ‌های selector به شکل `s0..sN` بر اساس ترتیب مرتب‌سازی ساخته می‌شدند. لیست هنگام اتصال و هنگام سوییچ با latencyهای متفاوت دوباره sort می‌شد → تگِ مقصد در کانفیگِ در حال اجرا با تگِ محاسبه‌شده در intent متفاوت بود، در نتیجه `selectOutbound("proxy","s1")` سرور اشتباهی (یا همون قبلی) رو انتخاب می‌کرد و IP عوض نمی‌شد.
+- **حل**: تگ‌ها حالا پایدار و مستقل از ترتیب‌اند: `stableTag = "s" + hash(protocol:address:port:uuid:password:network:sni:publicKey)` — ترتیب pool هرچه باشد، تگِ یک سرور همیشه یکی است؛ هم در `generateConfig` و هم در `switchServer`.
+
 ## [1.0.45] - 2026-09-02
 
 ### Added — Hot-swap (Karing-style server switching)

@@ -24,6 +24,15 @@ class SingBoxManager(private val context: Context) {
 
     companion object {
         private const val TAG = "SingBoxManager"
+
+        /** Stable outbound tag from server identity — order-independent. */
+        fun stableTag(s: VpnServer): String {
+            val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
+            // 8-hex tag keeps config readable and sing-box happy
+            return "s" + key.hashCode().toUInt().toString(16).padStart(8, '0')
+        }
+        private fun dedupeKey(s: VpnServer): String =
+            "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
     }
 
     sealed class State {
@@ -239,31 +248,25 @@ class SingBoxManager(private val context: Context) {
         config.put("outbounds", JSONArray().apply {
             val pool = allServers.ifEmpty { listOf(server) }
             if (pool.size > 1) {
-                // One outbound per pool server with unique tag s0..sN — the
-                // selector group below hot-swaps between them via CommandClient.
+                // Selector pool — stable tags so hot-swap tag lookup
+                // is order-independent (pool is re-sorted by ping at switch time).
                 val memberTags = mutableListOf<String>()
-                var defaultTag: String? = null
-                val launchedKey = "${server.protocol.name}:${server.address}:${server.port}:${server.uuid}:${server.password}:${server.network}:${server.sni}:${server.publicKey}"
-                val seen = HashSet<String>() // dedupe identical server:port:proto entries
-                var idx = 0
+                val seenTags = HashSet<String>()
+                val launchedTag = stableTag(server)
                 for (s in pool) {
-                    val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
-                    if (!seen.add(key)) continue // same node exported twice by provider
-                    val tag = "s$idx"
+                    val tag = stableTag(s)
+                    if (!seenTags.add(tag)) continue // same node exported twice by provider
                     memberTags.add(tag)
-                    if (key == launchedKey && defaultTag == null) defaultTag = tag
                     put(buildOutbound(s, enableFragment).put("tag", tag))
-                    idx++
                 }
                 put(JSONObject().apply {
                     put("type", "selector")
                     put("tag", "proxy") // route/DNS already point at tag "proxy" — unchanged semantics
                     put("outbounds", JSONArray(memberTags))
-                    // The server the user launched with is the initial selection
-                    put("default", defaultTag ?: memberTags.firstOrNull())
+                    put("default", if (memberTags.contains(launchedTag)) launchedTag else memberTags.firstOrNull())
                     put("interrupt_exist_connections", true)
                 })
-                LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique servers, default=${defaultTag ?: memberTags.firstOrNull()}")
+                LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique, default=$launchedTag")
             } else {
                 put(buildOutbound(server, enableFragment))
             }
@@ -542,21 +545,13 @@ class SingBoxManager(private val context: Context) {
         synchronized(runnerLock) { r = runner }
         val runnerRef = r ?: return Result.failure(IllegalStateException("Engine not running"))
         if (!runnerRef.isRunning()) return Result.failure(IllegalStateException("Engine not running"))
-        // Rebuild the same dedupe key sequence used in generateConfig to find target's tag
-        val seen = HashSet<String>()
-        var tagOfTarget: String? = null
-        var idx = 0
-        for (s in pool) {
-            val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
-            if (!seen.add(key)) continue
-            if (key == "${target.protocol.name}:${target.address}:${target.port}:${target.uuid}:${target.password}:${target.network}:${target.sni}:${target.publicKey}") {
-                tagOfTarget = "s$idx"
-                break
-            }
-            idx++
+        val tag = stableTag(target)
+        // Verify target is actually a member of the running selector — handles stale pool edge
+        // (running pool deduped; pool here may be stale sorted copy — stable tag covers it, just check existence)
+        val poolTags = pool.map { stableTag(it) }.toSet()
+        if (tag !in poolTags) {
+            return Result.failure(IllegalArgumentException("Server not in selector pool (tag=$tag)"))
         }
-        val tag = tagOfTarget
-            ?: return Result.failure(IllegalArgumentException("Server not in selector pool"))
         val res = runnerRef.selectOutbound("proxy", tag)
         if (res.isSuccess) {
             LogCollector.i(TAG, "Hot-swapped to ${target.name} (tag=$tag)")
