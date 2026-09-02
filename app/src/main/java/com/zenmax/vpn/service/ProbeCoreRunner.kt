@@ -330,6 +330,11 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
+            // Disable cache file for probe — otherwise successive chunks contend
+            // on the same cache.db file lock and hit "initialize cache-file: timeout"
+            put("experimental", JSONObject().apply {
+                put("cache_file", JSONObject().apply { put("enabled", false) })
+            })
             // DNS for urlTest: system/local resolver is enough — probe has no TUN.
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {

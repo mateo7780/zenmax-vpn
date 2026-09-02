@@ -213,10 +213,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             probeResults.value = results.toList()
                         }
                     } else {
-                        throw IllegalStateException(
-                            "تست فقط از داخل تونل انجام می‌شود — ابتدا VPN را روشن کنید. (${e.message})",
-                            e
-                        )
+                        // Surface the real libbox error (e.g. cache-file timeout) instead of generic VPN message
+                        val msg = e.message ?: "probe failed"
+                        if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
+                            throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید یا VPN را یکبار روشن/خاموش کنید", e)
+                        } else {
+                            throw IllegalStateException(
+                                "تست فقط از داخل تونل انجام می‌شود — ابتدا VPN را روشن کنید. ($msg)",
+                                e
+                            )
+                        }
                     }
                 }
                 if (autoSelectFastest) {
