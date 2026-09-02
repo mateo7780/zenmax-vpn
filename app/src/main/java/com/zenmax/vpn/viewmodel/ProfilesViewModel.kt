@@ -10,8 +10,17 @@ import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.engine.LatencyProbeService.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
+
+/**
+ * Application-scoped CoroutineScope for probe operations.
+ * Survives ViewModel clearing / navigation changes.
+ */
+object ProbeScope {
+    private val supervisorJob = SupervisorJob()
+    val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + supervisorJob)
+}
 
 class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val db = (app as ZenMaxApplication).database
@@ -35,9 +44,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 val trimmedUrl = url.trim()
                 require(trimmedUrl.startsWith("http")) { "URL must start with http(s)" }
                 require(name.isNotBlank()) { "Name required" }
-                // Insert stub profile first
                 val id = profileDao.insert(Profile(name = name.trim(), url = trimmedUrl))
-                // Try to fetch and parse
                 try {
                     val parser = SubscriptionParser()
                     val result = parser.fetchAndParse(trimmedUrl)
@@ -50,7 +57,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         _error.value = "Added but fetch failed: " + (result.exceptionOrNull()?.message ?: "unknown")
                     }
                 } catch (e: Exception) {
-                    // Keep profile even if fetch fails; user can retry via refresh
                     _error.value = "Added but fetch failed: " + (e.message ?: "unknown")
                 }
             } catch (e: Exception) {
@@ -81,7 +87,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val newVal = !profile.isEnabled
             profileDao.setEnabled(profile.id, newVal)
-            // keep UI in sync — Room Flow will emit new list automatically
         }
     }
 
@@ -108,34 +113,21 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() { _error.value = null }
 
-    // ── Real latency probe (⚡ button) ────────────────────────────────
+    // ── Real latency probe (⚡ button) — runs on Application scope ────────
 
     val probeResults = MutableStateFlow<List<ProbeResult>>(emptyList())
     private val _isProbing = MutableStateFlow(false)
     val isProbing: StateFlow<Boolean> = _isProbing
 
-    // per-profile probing set for UI (shows spinner only on that card)
     private val _probingProfileIds = MutableStateFlow<Set<Long>>(emptySet())
     val probingProfileIds: StateFlow<Set<Long>> = _probingProfileIds
 
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    /**
-     * Run a full latency probe sweep.
-     *
-     * The UI calls this from the ⚡ button. It reports:
-     *  - per-server results via [probeResults] (live as each completes)
-     *  - isProbing toggling to block the button while active
-     *  - errors via [probeError]
-     *
-     * [vpnRunning] must reflect the actual state of the sing-box service so the
-     * probe layer can decide between a real core url-test and a cold TCP ping.
-     * [coreAccess] provides urlTest + outbounds stream (from LibboxRunner) when
-     * vpnRunning == true; may be null to force the cold path.
-     * [coreTags] maps server.id → outbound tag known to the running core config
-     * (needed only when vpnRunning == true).
-     */
+    // Track active probe job for cancellation
+    private var activeProbeJob: Job? = null
+
     fun probeAllServers(
         vpnRunning: Boolean,
         coreAccess: LatencyProbeService.CoreAccess? = null,
@@ -143,7 +135,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         timeoutMs: Long = 3_000,
     ) {
         if (_isProbing.value) return
-        viewModelScope.launch {
+        // Use Application scope so probe survives navigation / ViewModel clearing
+        activeProbeJob = ProbeScope.scope.launch {
             _isProbing.value = true
             _probeError.value = null
             val repo = Repository(db)
@@ -159,6 +152,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     results.add(0, res)
                     probeResults.value = results.toList()
                 }
+            } catch (e: CancellationException) {
+                // Probe was cancelled — don't treat as error
             } catch (e: Exception) {
                 errored = e.message ?: "Probe failed"
                 _probeError.value = errored
@@ -170,9 +165,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Probe only servers belonging to [profileId] — used by the ⚡ button on each profile card.
-     */
     fun probeProfileServers(
         profileId: Long,
         vpnRunning: Boolean,
@@ -182,7 +174,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         autoSelectFastest: Boolean = false,
     ) {
         if (_probingProfileIds.value.contains(profileId)) return
-        viewModelScope.launch {
+        // Use Application scope so probe survives navigation / ViewModel clearing
+        activeProbeJob = ProbeScope.scope.launch {
             _probingProfileIds.value = _probingProfileIds.value + profileId
             _isProbing.value = true
             _probeError.value = null
@@ -209,6 +202,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         serverDao.selectById(fastest.id)
                     }
                 }
+            } catch (e: CancellationException) {
+                // Probe was cancelled — don't treat as error
             } catch (e: Exception) {
                 errored = e.message ?: "Probe failed"
                 _probeError.value = errored
@@ -216,9 +211,18 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 _probingProfileIds.value = _probingProfileIds.value - profileId
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
-                // keep merged results
                 probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
             }
         }
+    }
+
+    /**
+     * Explicitly cancel any running probe.
+     */
+    fun cancelProbe() {
+        activeProbeJob?.cancel()
+        activeProbeJob = null
+        _isProbing.value = false
+        _probingProfileIds.value = emptySet()
     }
 }

@@ -3,6 +3,11 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.38] - 2026-09-01
+
+### Fixed
+- **Probe killed on navigation**: Navigating from Profiles → Servers cancelled `viewModelScope`, killing the running probe. Fix: probe runs on `ProbeScope` (Application-scoped `CoroutineScope`) that survives ViewModel clearing / navigation.
+
 ## [1.0.37] - 2026-09-01
 
 ### Fixed
