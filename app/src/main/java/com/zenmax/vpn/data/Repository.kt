@@ -26,13 +26,11 @@ class Repository(
 ) {
     private val profileDao get() = db.profileDao()
     private val serverDao get() = db.serverDao()
-    // RC-06: per-profile sync mutex to prevent concurrent sync on same profile corrupting DB
-    private companion object {
-        private val syncMutexes = mutableMapOf<Long, Mutex>()
-        private val syncGlobalLock = Any()
-        private fun mutexFor(id: Long): Mutex = synchronized(syncGlobalLock) {
-            syncMutexes.getOrPut(id) { Mutex() }
-        }
+    // RC-06: per-profile sync mutex
+    private val syncMutexes = mutableMapOf<Long, Mutex>()
+    private val syncGlobalLock = Any()
+    private fun mutexFor(id: Long): Mutex = synchronized(syncGlobalLock) {
+        syncMutexes.getOrPut(id) { Mutex() }
     }
 
     // ── Observables ─────────────────────────────────────────────
