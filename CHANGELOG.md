@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.42] - 2026-09-02
+
+### Fixed — Probe vs VPN contention (user report)
+- **VPN روشن + Test → cache-file timeout**: probe حالا `probe-cache-<ts>.db` جدا + `store_fakeip=false` + `clash_api 127.0.0.1:0` جدا استفاده می‌کنه — حتی با `enabled=false` هم sing-box به `workingPath` دست می‌زد و با قفل VPN تداخل داشت.
+- **Test حین اجرا + VPN روشن شدن**: اگر VPN وسط تست روشن بشه، تست خودکار cancel میشه و پیام فارسی `تست متوقف شد — VPN روشن شد` نشون داده میشه به‌جای `cache-file timeout`.
+- **دکمه Test وقتی VPN روشنه**: الان به‌جای timeout، پیام `VPN روشن است — برای تست دقیق، VPN را خاموش کنید` میده و probe اصلا شروع نمیشه.
+- چک‌لیست بازبینی کد (race/deadlock, error handling, security, perf, edge, architecture) به حافظه اضافه شد.
+
 ## [1.0.41] - 2026-09-02
 
 ### Fixed — Race conditions audit (18 fixes)
