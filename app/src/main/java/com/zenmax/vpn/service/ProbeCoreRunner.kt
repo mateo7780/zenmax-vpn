@@ -91,18 +91,31 @@ class ProbeCoreRunner(private val context: Context) {
             if (client == null) {
                 return@withContext chunk.map { ProbeOutcome(it.serverId, 0, "client null") }
             }
+            // Give core a moment to push initial 0s before triggering urlTest
+            Thread.sleep(600)
             try {
                 client.urlTest("probe-group")
                 LogCollector.i(TAG, "urlTest probe-group triggered for ${chunk.size} servers")
             } catch (e: Exception) {
                 LogCollector.e(TAG, "urlTest probe-group failed: ${e.message}")
             }
-            // Poll delayMap until all expected tags have a result or timeout
+            // Wait for the async urlTest to finish — initial push is all 0s,
+            // real delays arrive as a SECOND push with >0 values. Don't exit early
+            // on containsKey (already true). Just wait the full timeout so alive
+            // servers have time to handshake through the proxy.
             val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS + 4000L
+            var lastLog = 0L
             while (System.currentTimeMillis() < deadline) {
-                val allDone = chunk.all { delayMap.containsKey("p${it.serverId}") || outboundsSnapshot.get().any { s -> s.first == "p${it.serverId}" } }
-                if (allDone) break
-                Thread.sleep(200)
+                val alive = delayMap.count { it.key.startsWith("p") && it.value > 0 }
+                val now = System.currentTimeMillis()
+                if (now - lastLog > 1500) {
+                    LogCollector.d(TAG, "poll: $alive/${chunk.size} alive so far")
+                    lastLog = now
+                }
+                // Early exit only if ALL are alive (all >0) — otherwise wait full timeout
+                // so dead servers get a chance but don't block forever
+                if (alive == chunk.size && alive > 0) break
+                Thread.sleep(400)
             }
             // Build results from delayMap / snapshot
             chunk.map { t ->
