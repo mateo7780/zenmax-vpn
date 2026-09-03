@@ -36,15 +36,15 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
     // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
-    val displayedServers = remember(servers, sortByPing) {
-        val sorted = if (!sortByPing) servers
-        else servers.sortedWith(compareBy(
-            { if (it.isFakeInfo()) 1 else 0 }, // info nodes always last
-            { if (it.latencyMs <= 0) 1 else 0 }, // تست‌نشده/ناموفق آخر
+    // Info nodes (剩余流量 / Expire / حجم) are filtered out — they are not connectable
+    val realServers = remember(servers) { servers.filterNot { it.isFakeInfo() } }
+    val displayedServers = remember(realServers, sortByPing) {
+        if (!sortByPing) realServers
+        else realServers.sortedWith(compareBy(
+            { if (it.latencyMs <= 0) 1 else 0 },
             { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
             { it.name.lowercase() }
         ))
-        sorted
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -58,7 +58,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
         topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
-        if (servers.isEmpty()) {
+        if (realServers.isEmpty()) {
             Box(modifier = Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                     Text("No servers imported.", style = MaterialTheme.typography.titleMedium)
@@ -202,7 +202,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
-                    if (s.isSelected) Badge { Text("active") }
+                    if (s.isSelected && !s.isFakeInfo()) Badge { Text("active") }
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

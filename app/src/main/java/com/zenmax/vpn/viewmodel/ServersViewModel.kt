@@ -29,6 +29,24 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     var vpnVm: VpnViewModel? = null
         private set
 
+    init {
+        // Fix DB mismatch: if a fake/info node was previously marked selected, clear it.
+        // Otherwise UI shows fake as 'active' while tunnel is on a different real server.
+        viewModelScope.launch {
+            try {
+                val all = serverDao.getAll()
+                val fakes = all.filter { it.isFakeInfo() }
+                if (fakes.any { it.isSelected }) {
+                    // Unselect fakes; select first real if exists
+                    fakes.filter { it.isSelected }.forEach { serverDao.clearSelection() }
+                    val firstReal = all.firstOrNull { !it.isFakeInfo() }
+                    if (firstReal != null) serverDao.selectById(firstReal.id)
+                    LogCollector.i("ServersViewModel", "Fixed ${fakes.count { it.isSelected }} fake selected mismatch")
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     // فقط سرورهای پروفایل‌های فعال — غیرفعال‌ها از لیست حذف می‌شوند
     val servers: StateFlow<List<Server>> = serverDao.observeAllEnabled()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
