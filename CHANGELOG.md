@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.55] - 2026-09-03
+
+### Changed — faster switch (150ms blink)
+
+- چشمک از 700ms به 150ms کم شد — سوئیچِ تمیز هنوز قطع/وصلِ کامل ولی حسِ hot-swapِ سریع.
+
 ## [1.0.54] - 2026-09-03
 
 ### Changed — hot-swap removed, clean disconnect/reconnect

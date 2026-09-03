@@ -307,9 +307,9 @@ class ZenVpnService : VpnService() {
         // Cancel any in-flight switch
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
+            // stopVpn is async via teardownScope — don't wait 700ms, just enough for TUN fd close
             stopVpn()
-            // wait for TUN + libbox to fully teardown
-            kotlinx.coroutines.delay(700)
+            kotlinx.coroutines.delay(150)
             // single outbound only — no pool, no selector, fully isolated
             currentPool = emptyList()
             startVpn(server)
