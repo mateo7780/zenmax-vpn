@@ -3,9 +3,11 @@ package com.zenmax.vpn.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Settings
@@ -38,7 +40,7 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
     data object Profiles : Screen("profiles", "Profiles", Icons.Outlined.List, Icons.Filled.List)
     data object Servers : Screen("servers", "Servers", Icons.Outlined.List, Icons.Filled.List)
-    data object Logs : Screen("logs", "Logs", Icons.Outlined.Home, Icons.Filled.Home)
+    data object Logs : Screen("logs", "Logs", Icons.Outlined.Info, Icons.Filled.Info)
     data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 

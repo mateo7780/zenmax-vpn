@@ -2,6 +2,7 @@ package com.zenmax.vpn.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,6 +17,7 @@ object AppSettings {
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
     const val KEY_AUTO_CONNECT = "auto_connect"
     const val KEY_SORT_BY_PING = "sort_by_ping"
+    const val KEY_THEME_MODE = "theme_mode" // 0 = system, 1 = light, 2 = dark
 
     fun isSortByPingEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -43,6 +45,15 @@ object AppSettings {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTO_CONNECT, enabled).apply()
     }
+
+    /** 0 = follow system, 1 = light, 2 = dark */
+    fun getThemeMode(ctx: Context): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_THEME_MODE, 0)
+
+    fun setThemeMode(ctx: Context, mode: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_THEME_MODE, mode).apply()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,6 +66,12 @@ fun SettingsScreen() {
     var autoConnect by remember {
         mutableStateOf(AppSettings.isAutoConnectEnabled(ctx))
     }
+    var sortByPing by remember {
+        mutableStateOf(AppSettings.isSortByPingEnabled(ctx))
+    }
+    var themeMode by remember {
+        mutableStateOf(AppSettings.getThemeMode(ctx))
+    }
 
     Scaffold(topBar = {
         TopAppBar(title = { Text("Settings", fontWeight = FontWeight.Bold) })
@@ -63,8 +80,8 @@ fun SettingsScreen() {
             modifier = Modifier.padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Auto-connect section
-            Text("اتصال هوشمند", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            // Appearance section
+            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -72,7 +89,47 @@ fun SettingsScreen() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("⚡ Auto-Connect — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Choose light, dark, or follow the system setting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Segmented button: System / Light / Dark
+                    SingleChoiceSegmentedButtonRow {
+                        SegmentedButton(
+                            selected = themeMode == 0,
+                            onClick = { themeMode = 0; AppSettings.setThemeMode(ctx, 0) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                            label = { Text("Auto", style = MaterialTheme.typography.labelMedium) }
+                        )
+                        SegmentedButton(
+                            selected = themeMode == 1,
+                            onClick = { themeMode = 1; AppSettings.setThemeMode(ctx, 1) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                            label = { Text("Light", style = MaterialTheme.typography.labelMedium) }
+                        )
+                        SegmentedButton(
+                            selected = themeMode == 2,
+                            onClick = { themeMode = 2; AppSettings.setThemeMode(ctx, 2) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                            label = { Text("Dark", style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+            }
+
+            // Auto-connect section
+            Text("Smart Connect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Auto-Connect — fastest server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
                             "When enabled, Connect automatically picks the fastest server (lowest ping). Updated after each test.",
                             style = MaterialTheme.typography.bodySmall,
@@ -89,6 +146,32 @@ fun SettingsScreen() {
                 }
             }
 
+            // Server list section
+            Text("Servers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Sort by ping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Fastest servers first in every profile's server list.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = sortByPing,
+                        onCheckedChange = {
+                            sortByPing = it
+                            AppSettings.setSortByPingEnabled(ctx, it)
+                        }
+                    )
+                }
+            }
+
             // Anti-filter section
             Text("Anti-Filter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -99,9 +182,9 @@ fun SettingsScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("حالت تهاجمی (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Aggressive mode (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "فقط در اختلال سراسری روشن کنید — هر اتصال ۵۰-۲۰۰ms کندتر ولی DPI قوی را دور می‌زند. در حالت عادی خاموش بگذارید.",
+                                "Turn on only during heavy censorship — each connection is 50-200ms slower but bypasses strong DPI. Leave off in normal conditions.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -116,13 +199,13 @@ fun SettingsScreen() {
                     }
                     Divider()
                     Text(
-                        "پیش‌فرض: خاموش | record_fragment همیشه روشن است (سریع، برای SNI-throttle کافی)",
+                        "Default: off | record_fragment is always on (fast, enough for SNI throttling)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (aggressive) {
                         Text(
-                            "⚠️ فعال — اتصال اول کندتر خواهد بود",
+                            "Active — first connection will be slower",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error
                         )

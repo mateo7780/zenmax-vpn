@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -41,6 +42,7 @@ fun ProfilesScreen(
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
     // expanded profile ids — server rows are flat LazyColumn items (only visible ones compose)
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
+    val ctx = LocalContext.current
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
 
@@ -64,6 +66,7 @@ fun ProfilesScreen(
                 }
             } else {
                 LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val sortFirst = com.zenmax.vpn.ui.AppSettings.isSortByPingEnabled(ctx)
                     profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
                         val profileServers = servers.filter { it.profileId == profile.id }
@@ -85,9 +88,16 @@ fun ProfilesScreen(
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
+                                    // Lightning: test ONLY this profile's servers
                                     IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true) }, enabled = !isProbing) {
-                                        if (isProbing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Filled.Refresh, contentDescription = "Test")
+                                        if (isProbing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    // Enable/disable profile (excluded from Auto when off)
+                                    Switch(
+                                        checked = profile.isEnabled,
+                                        onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
+                                        modifier = Modifier.height(28.dp)
+                                    )
                                     IconButton(onClick = { editTarget = profile }) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
                                     IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
                                     Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -97,7 +107,12 @@ fun ProfilesScreen(
 
                         // ── Flat server items (each its own LazyColumn item) ──
                         if (isExpanded) {
-                            val sorted = profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
+                            // Sort: id-order is natural; with sort-by-ping ON, fastest first; dead always last
+                            val sorted = if (sortFirst) {
+                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                            } else {
+                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
+                            }
                             if (sorted.isEmpty()) {
                                 item(key = "empty-${profile.id}") {
                                     Text("No servers in this profile", modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
