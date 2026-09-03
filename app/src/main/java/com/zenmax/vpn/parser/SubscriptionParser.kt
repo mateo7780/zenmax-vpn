@@ -2,6 +2,7 @@ package com.zenmax.vpn.parser
 
 import android.util.Base64
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isFakeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -55,10 +56,16 @@ class SubscriptionParser(
 
         // If only one line but contains no scheme separator, maybe it's still a single link
         if (lines.isEmpty() && candidate.contains("://")) {
-            return listOfNotNull(parseLine(candidate.trim()))
+            return listOfNotNull(parseLine(candidate.trim())).filterNot { it.isFakeInfo() }
         }
 
-        return lines.mapNotNull { parseLine(it) }
+        val parsed = lines.mapNotNull { parseLine(it) }
+        // Drop fake/info nodes (剩余流量 / Expire / حجم) — they show Connected but no traffic
+        val filtered = parsed.filterNot { it.isFakeInfo() }
+        if (filtered.size != parsed.size) {
+            android.util.Log.i("SubscriptionParser", "Filtered ${parsed.size - filtered.size} fake/info nodes")
+        }
+        return filtered
     }
 
     /**

@@ -3,6 +3,7 @@ package com.zenmax.vpn.data
 import android.content.Context
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
 import androidx.room.withTransaction
@@ -90,7 +91,8 @@ class Repository(
         val result = parser.fetchAndParse(url)
         if (result.isFailure) return@withContext Result.failure(result.exceptionOrNull()!!)
 
-        val servers = result.getOrNull() ?: emptyList()
+        val rawServers = result.getOrNull() ?: emptyList()
+        val servers = rawServers.filterNot { it.isFakeInfo() }
 
         // Resolve or create profile
         val pid: Long = when {
@@ -127,7 +129,7 @@ class Repository(
         content: String,
         profileId: Long = 0
     ): List<Server> = withContext(Dispatchers.IO) {
-        val parsed = parser.parseContent(content)
+        val parsed = parser.parseContent(content).filterNot { it.isFakeInfo() }
         if (parsed.isEmpty()) return@withContext emptyList()
         val toInsert = parsed.map { it.copy(profileId = profileId) }
         serverDao.insertAll(toInsert)
@@ -152,12 +154,17 @@ class Repository(
     ): Boolean {
         val ctx = context ?: return false
         val servers = serverDao.getByProfile(profileId)
-        if (servers.isEmpty()) return false
+        // Skip fake/info nodes — don't waste probe slots
+        val realServers = servers.filterNot { it.isFakeInfo() }
+        if (realServers.isEmpty()) return false
+        if (realServers.size != servers.size) {
+            LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
+        }
         serverDao.resetLatenciesForProfile(profileId)
         val CHUNK = 60
         val runner = ProbeCoreRunner(ctx)
         try {
-            for (chunk in servers.chunked(CHUNK)) {
+            for (chunk in realServers.chunked(CHUNK)) {
                 // per-chunk spinner — never mark 2000 servers as testing at once
                 serverDao.setTesting(chunk.map { it.id })
                 val targets = chunk.map { s ->
@@ -201,7 +208,7 @@ class Repository(
                 serverDao.clearTesting(chunk.map { it.id })
                 LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
             }
-            val total = serverDao.getByProfile(profileId)
+            val total = serverDao.getByProfile(profileId).filterNot { it.isFakeInfo() }
             LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {

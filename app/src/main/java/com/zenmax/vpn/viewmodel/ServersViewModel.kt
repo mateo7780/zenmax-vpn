@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
@@ -48,6 +49,10 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * the DB selection changes (takes effect on next connect).
      */
     fun selectServer(server: Server) {
+        if (server.isFakeInfo()) {
+            _switchMessage.value = "سرور اطلاعاتی قابل اتصال نیست"
+            return
+        }
         viewModelScope.launch {
             // RC-05: atomic select to prevent race between concurrent selects
             db.withTransaction {
@@ -58,7 +63,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             val vm = vpnVm ?: return@launch
             if (vm.state.value !is VpnViewModel.VpnState.Connected) return@launch
             try {
-                val poolServers = servers.value
+                val poolServers = servers.value.filterNot { it.isFakeInfo() }
                     .sortedWith(
                         compareBy(
                             { if (it.latencyMs <= 0) 1 else 0 },

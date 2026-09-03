@@ -23,6 +23,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
 import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -90,11 +91,11 @@ fun HomeScreen(
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
-    val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    val selected = servers.firstOrNull { it.isSelected && !it.isFakeInfo() } ?: servers.firstOrNull { !it.isFakeInfo() }
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
-    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
-    val fastestAny = remember(servers) { servers.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
+    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
+    val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
 
     fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
@@ -150,6 +151,10 @@ fun HomeScreen(
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
+        if (server.isFakeInfo()) {
+            Toast.makeText(ctx, "سرور اطلاعاتی قابل اتصال نیست", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
@@ -161,7 +166,7 @@ fun HomeScreen(
         // Selector pool: all alive/latency-known servers of enabled profiles first,
         // then the rest — enables Karing-style hot-swap without tunnel restart.
         // Capped to keep config size sane.
-        val poolServers = servers
+        val poolServers = servers.filterNot { it.isFakeInfo() }
             .sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
             .take(POOL_CAP)
             .map { toVpnServer(it) }
@@ -222,6 +227,10 @@ fun HomeScreen(
             LogCollector.w("HomeScreen", "No server selected — navigating to servers")
             Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
             onNavigateToServers()
+            return
+        }
+        if (target.isFakeInfo()) {
+            Toast.makeText(ctx, "سرور اطلاعاتی قابل اتصال نیست", Toast.LENGTH_SHORT).show()
             return
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")

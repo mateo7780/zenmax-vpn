@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
@@ -32,16 +33,18 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
-    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
     // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
     val displayedServers = remember(servers, sortByPing) {
-        if (!sortByPing) servers
+        val sorted = if (!sortByPing) servers
         else servers.sortedWith(compareBy(
+            { if (it.isFakeInfo()) 1 else 0 }, // info nodes always last
             { if (it.latencyMs <= 0) 1 else 0 }, // تست‌نشده/ناموفق آخر
             { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
             { it.name.lowercase() }
         ))
+        sorted
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -203,6 +206,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s.isFakeInfo()) Text("اطلاعاتی — غیرقابل اتصال", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -211,7 +215,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
             }
         }
         Row(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onSelect, enabled = !s.isSelected, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isSelected) "Selected" else "Use") }
+            Button(onClick = onSelect, enabled = !s.isSelected && !s.isFakeInfo(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isFakeInfo()) "غیرفعال" else if (s.isSelected) "Selected" else "Use") }
         }
     }
 }

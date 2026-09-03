@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -52,7 +53,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val servers by serversVm.servers.collectAsState()
-    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
     // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
@@ -73,7 +74,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // re-check after debounce
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (!isConnected) return@LaunchedEffect
-        val curFastest = servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
+        val curFastest = servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
         if (curFastest.id != target.id) return@LaunchedEffect
         LogCollector.i("AutoSwap", "Auto: ${target.name} ${target.latencyMs}ms — calling selectServer (same path as manual)")
         lastAutoSwitchedId = target.id
