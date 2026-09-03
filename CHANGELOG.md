@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.60] - 2026-09-03
+
+### Fixed — switch disconnects but never reconnects
+
+- `switchServer` قبلاً `stopVpn()` صدا می‌زد که `stopSelf()` می‌کند و سرویس قبل از `startVpn` می‌مرد → قطع می‌شد ولی برنمی‌گشت. الان فقط engine را `stop()` می‌کند (سرویس زنده می‌ماند) + `lastStartMs` ریست می‌شود تا debounce 800ms سوییچ سریع را نخورد.
+
 ## [1.0.59] - 2026-09-03
 
 ### Fixed — cache-file timeout + stuck TUN (force-stop needed)

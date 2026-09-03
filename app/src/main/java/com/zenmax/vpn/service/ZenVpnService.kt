@@ -308,9 +308,17 @@ class ZenVpnService : VpnService() {
         updateNotification("Switching to ${server.name}...")
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
+            // For switch we MUST NOT call stopVpn() — it does stopSelf() and kills the service
+            // before the new start. Do engine-only stop.
             if (wasRunning || singBoxManager?.isRunning() == true) {
-                stopVpn()
-                // Wait for engine to actually stop, not just fire-and-forget (fixes cache-file timeout + stuck TUN)
+                LogCollector.i(TAG, "SWITCH — stopping engine only (keep service alive)")
+                // Cancel the old vpnJob without tearing down the service
+                synchronized(vpnLock) {
+                    vpnJob?.cancel()
+                    vpnJob = null
+                }
+                try { singBoxManager?.stop() } catch (e: Exception) { LogCollector.w(TAG, "stop engine: ${e.message}") }
+                // Wait for engine to actually stop
                 var waited = 0
                 while (singBoxManager?.isRunning() == true && waited < 1500) {
                     kotlinx.coroutines.delay(100)
@@ -318,7 +326,7 @@ class ZenVpnService : VpnService() {
                 }
                 if (singBoxManager?.isRunning() == true) {
                     LogCollector.w(TAG, "Engine still running after ${waited}ms — forcing runner stop")
-                    try { singBoxManager?.stop() } catch (_: Exception) {}
+                    try { singBoxManager?.runnerStopBlocking() } catch (_: Exception) {}
                     kotlinx.coroutines.delay(200)
                 }
                 LogCollector.i(TAG, "Engine stopped after ${waited}ms, starting new server")
@@ -326,6 +334,8 @@ class ZenVpnService : VpnService() {
                 LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
             }
             currentPool = emptyList()
+            // Reset debounce so rapid switch isn't ignored (lastStartMs <800ms)
+            synchronized(vpnLock) { lastStartMs = 0 }
             startVpn(server)
         }
     }
