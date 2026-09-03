@@ -91,7 +91,7 @@ fun HomeScreen(
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
-    val selected = servers.firstOrNull { it.isSelected && !it.isFakeInfo() } ?: servers.firstOrNull { !it.isFakeInfo() }
+    val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
@@ -151,10 +151,6 @@ fun HomeScreen(
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
-        if (server.isFakeInfo()) {
-            Toast.makeText(ctx, "سرور اطلاعاتی قابل اتصال نیست", Toast.LENGTH_SHORT).show()
-            return
-        }
         if (!vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
@@ -227,10 +223,6 @@ fun HomeScreen(
             LogCollector.w("HomeScreen", "No server selected — navigating to servers")
             Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
             onNavigateToServers()
-            return
-        }
-        if (target.isFakeInfo()) {
-            Toast.makeText(ctx, "سرور اطلاعاتی قابل اتصال نیست", Toast.LENGTH_SHORT).show()
             return
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")

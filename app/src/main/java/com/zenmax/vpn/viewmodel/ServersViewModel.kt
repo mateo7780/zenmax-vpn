@@ -55,10 +55,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun selectServer(server: Server) {
         lastManualSelectMs = System.currentTimeMillis()
-        if (server.isFakeInfo()) {
-            _switchMessage.value = "سرور اطلاعاتی قابل اتصال نیست"
-            return
-        }
+        // All servers selectable including fake/info — user explicitly requested
         viewModelScope.launch {
             // RC-05: atomic select to prevent race between concurrent selects
             db.withTransaction {

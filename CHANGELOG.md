@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.53] - 2026-09-03
+
+### Changed — all 122 nodes selectable, dead↔healthy hot-swap works both ways
+
+- **درخواست:** همه سرورها حتی `127.0.0.1` فیک و مرده‌ها قابل انتخاب باشند — `Use` دیگر غیرفعال نیست، `active` روی هر انتخابی می‌نشیند.
+- **حالت ۱:** مرده انتخاب → VPN روشن → تلگرام وصل نمیشه (درست، چون default مرده اولِ pool است). حالا همون حین VPN روشن، سالم بزنی → hot-swap via `selectOutbound` به سالم و تلگرام وصل میشه.
+- **حالت ۲:** سالم انتخاب → VPN روشن → تلگرام وصله. حالا مرده بزنی → hot-swap به مرده و با `interrupt_exist_connections: true` کانکشن‌های قبلی قطع و اتصال جدید از طریق مرده فیل میشه → تلگرام قطع میشه (قبلاً به خاطر guard `isFakeInfo` اصلاً سوئیچ نمی‌کرد).
+
 ## [1.0.52] - 2026-09-03
 
 ### Changed — all servers kept, one bad never breaks the pool

@@ -202,7 +202,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
-                    if (s.isSelected && !s.isFakeInfo()) Badge { Text("active") }
+                    if (s.isSelected) Badge { Text("active") }
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -215,7 +215,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
             }
         }
         Row(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onSelect, enabled = !s.isSelected && !s.isFakeInfo(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isFakeInfo()) "غیرفعال" else if (s.isSelected) "Selected" else "Use") }
+            Button(onClick = onSelect, enabled = !s.isSelected, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isSelected) "Selected" else "Use") }
         }
     }
 }
