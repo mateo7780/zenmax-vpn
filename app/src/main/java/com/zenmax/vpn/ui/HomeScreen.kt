@@ -283,9 +283,8 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                        Text("⚡", style = MaterialTheme.typography.titleMedium, color = if (autoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         Column {
-                            Text("⚡ Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
                                 if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
                                 else "Off — manual selection",
@@ -297,8 +296,12 @@ fun HomeScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (activeProfile != null) {
-                            IconButton(onClick = { profilesVm.probeProfileServers(activeProfile.id, autoSelectFastest = true) }, enabled = !isProbingActive, modifier = Modifier.size(32.dp)) {
-                                if (isProbingActive) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            FilledTonalIconButton(
+                                onClick = { profilesVm.probeProfileServers(activeProfile.id, autoSelectFastest = true) },
+                                enabled = !isProbingActive,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                if (isProbingActive) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium)
                             }
                         }
                         Switch(

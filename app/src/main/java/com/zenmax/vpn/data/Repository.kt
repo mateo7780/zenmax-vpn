@@ -226,6 +226,58 @@ class Repository(
         latency
     }
 
+    /**
+     * Probe ONE server through a real sing-box core (full protocol handshake,
+     * same path as profile-wide probe). Fake/info nodes return 0 immediately.
+     */
+    suspend fun testSingleServerReal(serverId: Long, timeoutMs: Long = 8_000): Int {
+        val ctx = context ?: return 0
+        val server = serverDao.getById(serverId) ?: return 0
+        if (server.isFakeInfo()) return 0
+        serverDao.setTesting(listOf(serverId))
+        try {
+            val runner = ProbeCoreRunner(ctx)
+            val target = ProbeCoreRunner.ProbeTarget(
+                serverId = server.id,
+                name = server.name,
+                host = server.host,
+                port = server.port,
+                protocol = server.normalizedProtocol,
+                uuid = server.uuid ?: "",
+                password = server.password ?: server.uuid ?: "",
+                method = server.method ?: "",
+                network = server.network ?: "tcp",
+                headerType = server.headerType ?: "",
+                hostHeader = server.hostHeader ?: "",
+                path = server.path ?: "",
+                tls = (server.security?.lowercase() == "tls" || server.security?.lowercase() == "reality"),
+                sni = server.sni ?: "",
+                insecure = server.insecure || server.allowInsecure,
+                alpn = server.alpnOverride ?: server.alpn ?: "",
+                fingerprint = server.fingerprint ?: "",
+                publicKey = server.publicKey ?: "",
+                shortId = server.shortId ?: "",
+                flow = server.flow ?: "",
+                alterId = server.alterId,
+                security = server.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                obfs = server.obfs ?: "",
+                obfsPassword = server.obfsPassword ?: "",
+                congestionControl = server.congestionControl ?: "",
+                udpRelayMode = server.udpRelayMode ?: "",
+            )
+            val outcomes = runner.probe(listOf(target))
+            val outcome = outcomes.firstOrNull() ?: return 0
+            serverDao.updateProbeResult(outcome.serverId, outcome.delayMs, System.currentTimeMillis(), "probe-core")
+            return outcome.delayMs
+        } catch (e: Exception) {
+            LogCollector.e("Repository", "single probe $serverId failed: ${e.message}")
+            serverDao.updateProbeResult(serverId, 0, System.currentTimeMillis(), "probe-core")
+            return 0
+        } finally {
+            serverDao.clearTesting(listOf(serverId))
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     private fun extractHost(url: String): String =

@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.zenmax.vpn.ZenMaxApplication
+import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
@@ -99,6 +100,25 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val fake = (50..600).random()
             serverDao.updateLatency(server.id, fake, System.currentTimeMillis())
+        }
+    }
+
+    /** Single-server UI testing set (spinner on that card). */
+    private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
+    val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds
+
+    /**
+     * Probe one server through a real sing-box core handshake and update its latency.
+     */
+    fun testSingleServer(serverId: Long) {
+        if (_singleTestingIds.value.contains(serverId)) return
+        viewModelScope.launch {
+            _singleTestingIds.value = _singleTestingIds.value + serverId
+            try {
+                Repository(db, ctx).testSingleServerReal(serverId)
+            } finally {
+                _singleTestingIds.value = _singleTestingIds.value - serverId
+            }
         }
     }
 

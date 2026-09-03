@@ -14,12 +14,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Profile
-import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -36,11 +35,12 @@ fun ProfilesScreen(
     val servers by serversVm.servers.collectAsState()
     val isLoading by profilesVm.isLoading.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val singleTestingIds by serversVm.singleTestingIds.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
+    // expanded profile ids — server rows are flat LazyColumn items (only visible ones compose)
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
-    val ctx = LocalContext.current
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
 
@@ -63,17 +63,21 @@ fun ProfilesScreen(
                     Button(onClick = { showAdd = true }) { Text("Add Profile") }
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(profiles, key = { it.id }) { profile ->
+                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
-                        val profileServers = servers.filter { it.profileId == profile.id }
+                        val profileServers = remember(profile.id, servers) { servers.filter { it.profileId == profile.id } }
                         val alive = profileServers.count { it.latencyMs > 0 }
                         val total = profileServers.size
                         val isProbing = probingIds.contains(profile.id)
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column {
+
+                        // ── Profile header item ──
+                        item(key = "profile-${profile.id}") {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { expandedIds = if (isExpanded) expandedIds - profile.id else expandedIds + profile.id }.padding(14.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        expandedIds = if (isExpanded) expandedIds - profile.id else expandedIds + profile.id
+                                    }.padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -88,36 +92,26 @@ fun ProfilesScreen(
                                     IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
                                     Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                if (isExpanded) {
-                                    Divider()
-                                    if (profileServers.isEmpty()) {
-                                        Text("No servers in this profile", modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    } else {
-                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs })).forEach { s ->
-                                                val isSelected = s.isSelected
-                                                ElevatedCard(
-                                                    colors = CardDefaults.elevatedCardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(s.name.ifEmpty { s.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                                                            val latencyStr = if (s.latencyMs > 0) "${s.latencyMs}ms" else if (s.latencyMs == 0) "untested" else "failed"
-                                                            Text("${s.host}:${s.port} • ${s.protocol} • $latencyStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                        }
-                                                        if (isSelected) Badge { Text("active") }
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Button(
-                                                            onClick = { serversVm.selectServer(s) },
-                                                            enabled = !isSelected,
-                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                                        ) { Text(if (isSelected) "Selected" else "Use") }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                            }
+                        }
+
+                        // ── Flat server items (each its own LazyColumn item) ──
+                        if (isExpanded) {
+                            val sorted = remember(profileServers) {
+                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
+                            }
+                            if (sorted.isEmpty()) {
+                                item(key = "empty-${profile.id}") {
+                                    Text("No servers in this profile", modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            } else {
+                                items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
+                                    ServerRow(
+                                        server = s,
+                                        isTesting = singleTestingIds.contains(s.id),
+                                        onSelect = { serversVm.selectServer(s) },
+                                        onTest = { serversVm.testSingleServer(s.id) }
+                                    )
                                 }
                             }
                         }
@@ -135,6 +129,43 @@ fun ProfilesScreen(
     }
     confirmDelete?.let { p ->
         AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun ServerRow(server: Server, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
+    val isSelected = server.isSelected
+    val latencyStr = when {
+        isTesting -> "…"
+        server.latencyMs > 0 -> "${server.latencyMs}ms"
+        server.latencyMs == 0 -> "failed"
+        else -> "—"
+    }
+    ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        modifier = Modifier.fillMaxWidth().clickable { if (!isSelected) onSelect() }
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            if (isSelected) Badge { Text("active") }
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onTest,
+                enabled = !isTesting,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(latencyStr, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
     }
 }
 
