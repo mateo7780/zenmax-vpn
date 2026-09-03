@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.59] - 2026-09-03
+
+### Fixed — cache-file timeout + stuck TUN (force-stop needed)
+
+- `cache-file: timeout` برگشت چون کانفیگ اصلی `experimental.cache_file` نداشت و `stop→200ms→start` هنوز قفل فایل را نگه می‌داشت. الان `experimental.cache_file {enabled:false, path=vpn-cache-<ts>.db}` ایزوله مثل probe + `clash_api 127.0.0.1:0`.
+- `وقتی وصل میشه قطع نمیشه / وقتی قطع شد وصل نمیشه` — `switchServer` فقط `200ms` می‌خوابید و `Already running` می‌خورد. الان تا `isRunning()==false` تا 1.5s صبر می‌کنه و اگر نشد force `stop()`.
+
 ## [1.0.58] - 2026-09-03
 
 ### Fixed — restart actually restarts (Already running)

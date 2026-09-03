@@ -308,12 +308,21 @@ class ZenVpnService : VpnService() {
         updateNotification("Switching to ${server.name}...")
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
-            if (wasRunning || singBoxManager != null) {
+            if (wasRunning || singBoxManager?.isRunning() == true) {
                 stopVpn()
-                // stopVpn is async via teardownScope — 150ms enough for TUN fd close
-                kotlinx.coroutines.delay(200)
+                // Wait for engine to actually stop, not just fire-and-forget (fixes cache-file timeout + stuck TUN)
+                var waited = 0
+                while (singBoxManager?.isRunning() == true && waited < 1500) {
+                    kotlinx.coroutines.delay(100)
+                    waited += 100
+                }
+                if (singBoxManager?.isRunning() == true) {
+                    LogCollector.w(TAG, "Engine still running after ${waited}ms — forcing runner stop")
+                    try { singBoxManager?.stop() } catch (_: Exception) {}
+                    kotlinx.coroutines.delay(200)
+                }
+                LogCollector.i(TAG, "Engine stopped after ${waited}ms, starting new server")
             } else {
-                // No engine yet — no need to stop
                 LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
             }
             currentPool = emptyList()

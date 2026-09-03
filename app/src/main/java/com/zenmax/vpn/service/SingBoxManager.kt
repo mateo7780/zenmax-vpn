@@ -199,6 +199,18 @@ class SingBoxManager(private val context: Context) {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
 
+        // FIX cache-file timeout on rapid stop->start: even with enabled=false, sing-box 1.14
+        // still briefly touches workingPath. Use isolated per-start path like probe, with disabled.
+        config.put("experimental", JSONObject().apply {
+            put("cache_file", JSONObject().apply {
+                put("enabled", false)
+                put("path", java.io.File(context.cacheDir, "vpn-cache-${System.currentTimeMillis()}.db").absolutePath)
+                put("store_fakeip", false)
+            })
+            put("clash_api", JSONObject().apply {
+                put("external_controller", "127.0.0.1:0")
+            })
+        })
         config.put("log", JSONObject().apply {
             put("level", "info")
             put("timestamp", true)
