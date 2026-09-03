@@ -66,7 +66,7 @@ fun ProfilesScreen(
                 LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
-                        val profileServers = remember(profile.id, servers) { servers.filter { it.profileId == profile.id } }
+                        val profileServers = servers.filter { it.profileId == profile.id }
                         val alive = profileServers.count { it.latencyMs > 0 }
                         val total = profileServers.size
                         val isProbing = probingIds.contains(profile.id)
@@ -97,9 +97,7 @@ fun ProfilesScreen(
 
                         // ── Flat server items (each its own LazyColumn item) ──
                         if (isExpanded) {
-                            val sorted = remember(profileServers) {
-                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
-                            }
+                            val sorted = profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
                             if (sorted.isEmpty()) {
                                 item(key = "empty-${profile.id}") {
                                     Text("No servers in this profile", modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
