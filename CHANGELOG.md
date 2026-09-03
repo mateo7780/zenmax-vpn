@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.54] - 2026-09-03
+
+### Changed — hot-swap removed, clean disconnect/reconnect
+
+- **درخواست کاربر:** موقع عوض کردن سرور، VPN باید یکبار قطع و وصلِ تمیز بشود تا اعمال بشود (نوتیفیکیشن هم اسمِ جدید را نشان دهد). hot-swapِ زنده با `selectOutbound` روی این libbox قابل اعتماد نبود (لاگ 07:32: default نادیده گرفته شد).
+- **حل:** `ACTION_SWITCH_SERVER` حالا `stopVpn() → delay 700 → startVpn(newServer)` با **تک outbound** و بدون selector pool انجام می‌دهد — یک نودِ خراب هیچ‌وقت نودِ دیگر حتی هم IP را خراب نمی‌کند. pool موقت ۱۲۰/۳۰۰ تایی حذف شد، کانفیگ از ۱۳۷KB به ~4KB سبک شد.
+
 ## [1.0.53] - 2026-09-03
 
 ### Changed — all 122 nodes selectable, dead↔healthy hot-swap works both ways

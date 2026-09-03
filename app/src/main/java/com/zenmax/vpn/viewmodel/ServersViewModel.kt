@@ -62,25 +62,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                 serverDao.clearSelection()
                 serverDao.selectById(server.id)
             }
-            // Hot-swap if tunnel is live (requires Compose-attached VpnViewModel)
+            // Clean reconnect if tunnel is live — single outbound, no pool
             val vm = vpnVm ?: return@launch
             if (vm.state.value !is VpnViewModel.VpnState.Connected) return@launch
             try {
-                val poolServers = servers.value.filterNot { it.isFakeInfo() }
-                    .sortedWith(
-                        compareBy(
-                            { if (it.latencyMs <= 0) 1 else 0 },
-                            { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }
-                        )
-                    )
-                    .take(POOL_CAP)
-                    .map { toVpnServer(it) }
                 val target = toVpnServer(server)
-                val targetTag = SingBoxManager.stableTag(target)
-                val targetInPool = poolServers.any { SingBoxManager.stableTag(it) == targetTag }
-                val pool = if (targetInPool) poolServers
-                else (listOf(target) + poolServers).take(POOL_CAP + 1)
-                val intent = ZenVpnService.switchServerIntent(ctx, target, pool)
+                val intent = ZenVpnService.switchServerIntent(ctx, target, emptyList())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ContextCompat.startForegroundService(ctx, intent)
                 } else {

@@ -296,33 +296,23 @@ class ZenVpnService : VpnService() {
      */
     private fun switchServer(server: SingBoxManager.VpnServer?, pool: List<SingBoxManager.VpnServer>) {
         if (server == null) return
-        val mgr = singBoxManager
-        if (mgr == null || vpnJob?.isActive != true) {
+        if (singBoxManager == null || vpnJob?.isActive != true) {
             LogCollector.w(TAG, "SWITCH ignored — VPN not connected")
             return
         }
-        // Cancel any in-flight switch — last tap wins (prevents race where auto overwrites manual)
+        // Clean reconnect — no hot-swap, no selector pool. One bad outbound never breaks others.
+        LogCollector.i(TAG, "SWITCH (clean reconnect) to ${server.name}")
+        broadcastStatus("switching", server.name)
+        updateNotification("Switching to ${server.name}...")
+        // Cancel any in-flight switch
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
-        // Pool passed in the intent wins; otherwise reuse the pool from connect time.
-        val effectivePool = pool.ifEmpty { currentPool }
-        broadcastStatus("switching", server.name)
-        val res = mgr.switchServer(server, effectivePool)
-        if (res.isSuccess) {
-            currentPool = effectivePool
-            updateNotification("Connected — ${server.name}")
-            broadcastStatus("connected", server.name)
-            LogCollector.i(TAG, "Hot-swapped to ${server.name} — tunnel preserved")
-        } else {
-            LogCollector.w(TAG, "Hot-swap failed (${res.exceptionOrNull()?.message}) — falling back to reconnect")
-            // Full reconnect path: remember target then stop+start
             stopVpn()
-            teardownScope.launch {
-                kotlinx.coroutines.delay(600) // let teardown finish
-                currentPool = effectivePool
-                startVpn(server)
-            }
-        }
+            // wait for TUN + libbox to fully teardown
+            kotlinx.coroutines.delay(700)
+            // single outbound only — no pool, no selector, fully isolated
+            currentPool = emptyList()
+            startVpn(server)
         }
     }
 
