@@ -7,7 +7,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,14 +24,19 @@ class MainActivity : ComponentActivity() {
         val app = application as ZenMaxApplication
         setContent {
             val ctx = LocalContext.current
-            // Theme mode: 0 = system, 1 = light, 2 = dark — reactive to Settings changes
+            // Atomic themeMode — hold listener strongly via DisposableEffect (SharedPreferences keeps weak ref)
             var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
-            LaunchedEffect(Unit) {
+            DisposableEffect(ctx) {
                 val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+                // sync on attach
+                themeMode = AppSettings.getThemeMode(ctx)
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                    if (key == AppSettings.KEY_THEME_MODE) themeMode = AppSettings.getThemeMode(ctx)
+                    if (key == AppSettings.KEY_THEME_MODE) {
+                        themeMode = AppSettings.getThemeMode(ctx)
+                    }
                 }
                 prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
             }
             val darkTheme = when (themeMode) {
                 1 -> false

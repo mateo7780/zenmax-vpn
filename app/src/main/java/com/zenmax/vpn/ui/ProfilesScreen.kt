@@ -1,9 +1,11 @@
 package com.zenmax.vpn.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -11,9 +13,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,9 +42,20 @@ fun ProfilesScreen(
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
-    // expanded profile ids — server rows are flat LazyColumn items (only visible ones compose)
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
     val ctx = LocalContext.current
+
+    // Reactive sort toggle — SharedPreferences listener (atomic, not polling)
+    var sortByPingEnabled by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+        sortByPingEnabled = AppSettings.isSortByPingEnabled(ctx)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == AppSettings.KEY_SORT_BY_PING) sortByPingEnabled = AppSettings.isSortByPingEnabled(ctx)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
 
@@ -66,7 +79,6 @@ fun ProfilesScreen(
                 }
             } else {
                 LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val sortFirst = com.zenmax.vpn.ui.AppSettings.isSortByPingEnabled(ctx)
                     profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
                         val profileServers = servers.filter { it.profileId == profile.id }
@@ -74,7 +86,16 @@ fun ProfilesScreen(
                         val total = profileServers.size
                         val isProbing = probingIds.contains(profile.id)
 
-                        // ── Profile header item ──
+                        // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
+                        val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
+
+                        // Sort: OFF = insertion order (id ASC), ON = fastest first, dead last
+                        val sorted = if (sortByPingEnabled) {
+                            profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                        } else {
+                            profileServers.sortedBy { it.id }
+                        }
+
                         item(key = "profile-${profile.id}") {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
@@ -88,11 +109,9 @@ fun ProfilesScreen(
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
-                                    // Lightning: test ONLY this profile's servers
                                     IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true) }, enabled = !isProbing) {
                                         if (isProbing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    // Enable/disable profile (excluded from Auto when off)
                                     Switch(
                                         checked = profile.isEnabled,
                                         onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
@@ -105,14 +124,7 @@ fun ProfilesScreen(
                             }
                         }
 
-                        // ── Flat server items (each its own LazyColumn item) ──
                         if (isExpanded) {
-                            // Sort: id-order is natural; with sort-by-ping ON, fastest first; dead always last
-                            val sorted = if (sortFirst) {
-                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
-                            } else {
-                                profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs }))
-                            }
                             if (sorted.isEmpty()) {
                                 item(key = "empty-${profile.id}") {
                                     Text("No servers in this profile", modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -121,6 +133,7 @@ fun ProfilesScreen(
                                 items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
                                     ServerRow(
                                         server = s,
+                                        stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) }
@@ -146,7 +159,7 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
@@ -161,6 +174,19 @@ private fun ServerRow(server: Server, isTesting: Boolean, onSelect: () -> Unit, 
         modifier = Modifier.fillMaxWidth().clickable { if (!isSelected) onSelect() }
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Karing-style stable number badge — clearly separate from server name
+            Box(
+                modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "$stableNumber",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

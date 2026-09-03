@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.67] - 2026-09-03
+
+### Fixed — theme atomic, sort-by-ping, anti-filter, stable numbering
+- **تم اتمیک:** `MainActivity` لیسنر `SharedPreferences` با `DisposableEffect` و `unregister` نگه داشته شد — باگ `WeakReference` که `OnSharedPreferenceChangeListener` بعد از GC دیگر صدا نمی‌زد و دکمه‌های Light/Dark/Auto گاهی کار نمی‌کردند حل شد. `SettingsScreen` هم `DisposableEffect` برای همگام‌سازی از هر تب.
+- **سورت بر اساس پینگ:** `ProfilesScreen` وقتی سورت خاموش بود باز هم بر اساس `latencyMs` سورت می‌کرد (هر دو شاخه `compareBy latency`). الان خاموش = `sortedBy id` (ترتیب اصلی)، روشن = `latency ASC` با dead آخر. `sortByPingEnabled` هم با `DisposableEffect` ری‌اکتیو شد تا تغییر در Settings فوراً Profiles/Servers را ری‌کامپوز کند.
+- **Anti-Filter جا نشدن متن:** `SettingsScreen` حالا `verticalScroll` دارد و کارت Anti-Filter `Alignment.Top` + `spacedBy(4.dp)` — توضیح طولانی `Aggressive mode` کامل wrapping می‌شود.
+- **شماره ثابت سرور مثل کارینگ:** هر پروفایل سرورهایش بر اساس `id ASC` شماره ۱..N می‌گیرند (`idToStableNumber`) و شماره به‌صورت badge دایره‌ای جدا از نام (نه چسبیده به `name`) قبل از اسم نمایش داده می‌شود. با پینگ/سورت جابه‌جا نمی‌شود؛ حتی اگر سرور ۱۸ با ۵۰۰ms بالای لیست بیاید شماره‌اش ۱۸ می‌ماند.
+
 ## [1.0.63] - 2026-09-03
 
 ### Fixed — Auto ON while VPN already connected now triggers

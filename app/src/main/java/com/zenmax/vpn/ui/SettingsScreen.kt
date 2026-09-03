@@ -2,6 +2,8 @@ package com.zenmax.vpn.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -60,24 +62,31 @@ object AppSettings {
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
-    var aggressive by remember {
-        mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx))
-    }
-    var autoConnect by remember {
-        mutableStateOf(AppSettings.isAutoConnectEnabled(ctx))
-    }
-    var sortByPing by remember {
-        mutableStateOf(AppSettings.isSortByPingEnabled(ctx))
-    }
-    var themeMode by remember {
-        mutableStateOf(AppSettings.getThemeMode(ctx))
+    var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
+    var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
+    var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
+    var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
+
+    // Keep local states in sync if changed from another screen (e.g. Servers toggle)
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                AppSettings.KEY_THEME_MODE -> themeMode = AppSettings.getThemeMode(ctx)
+                AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
+                AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
+                AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     Scaffold(topBar = {
         TopAppBar(title = { Text("Settings", fontWeight = FontWeight.Bold) })
     }) { padding ->
         Column(
-            modifier = Modifier.padding(padding).padding(16.dp),
+            modifier = Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Appearance section
@@ -96,7 +105,7 @@ fun SettingsScreen() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    // Segmented button: System / Light / Dark
+                    // Segmented button: System / Light / Dark — atomic apply()
                     SingleChoiceSegmentedButtonRow {
                         SegmentedButton(
                             selected = themeMode == 0,
@@ -172,16 +181,16 @@ fun SettingsScreen() {
                 }
             }
 
-            // Anti-filter section
+            // Anti-filter section — fixed text wrapping + top alignment so descriptions fully visible
             Text("Anti-Filter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Aggressive mode (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
                                 "Turn on only during heavy censorship — each connection is 50-200ms slower but bypasses strong DPI. Leave off in normal conditions.",

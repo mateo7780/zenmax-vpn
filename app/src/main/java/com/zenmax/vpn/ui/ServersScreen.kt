@@ -1,8 +1,10 @@
 package com.zenmax.vpn.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
@@ -10,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,7 +29,6 @@ import com.zenmax.vpn.viewmodel.VpnViewModel
 @Composable
 fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel()) {
     val servers by vm.servers.collectAsState()
-    // Share the UI's VpnViewModel with the VM so selectServer can hot-swap when connected
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
@@ -35,12 +37,31 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
-    // Sort toggle — off: insertion order, on: lowest ping first, untested last
-    // Info nodes are not connectable
-    val realServers = remember(servers) { servers } // keep all — fakes shown as disabled, not hidden
-    val displayedServers = remember(realServers, sortByPing) {
-        if (!sortByPing) realServers
-        else realServers.sortedWith(compareBy(
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+        sortByPing = AppSettings.isSortByPingEnabled(ctx)
+        autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
+                AppSettings.KEY_AUTO_CONNECT -> autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // Stable per-profile numbering: each profile's servers numbered 1..N by id ASC, stable across sorts
+    val idToStableNumber = remember(servers) {
+        servers.groupBy { it.profileId }.flatMap { (_, group) ->
+            group.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }
+        }.toMap()
+    }
+
+    // Sort toggle — OFF: insertion order (id ASC), ON: lowest ping first, untested last
+    val displayedServers = remember(servers, sortByPing) {
+        if (!sortByPing) servers.sortedBy { it.id }
+        else servers.sortedWith(compareBy(
             { if (it.latencyMs <= 0) 1 else 0 },
             { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
             { it.name.lowercase() }
@@ -67,7 +88,6 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
             }
         } else {
             LazyColumn(modifier = Modifier.padding(padding), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Auto-connect virtual row
                 item(key = "auto_header") {
                     ElevatedCard(
                         modifier = Modifier.fillMaxWidth(),
@@ -105,7 +125,6 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                         }
                     }
                 }
-                // سورت بر اساس پینگ — toggle
                 item(key = "sort_toggle") {
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -129,7 +148,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                     }
                 }
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }
         }
@@ -140,7 +159,6 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }
 }
-
 
 private fun displayName(s: Server): String {
     val n = s.name.trim()
@@ -191,7 +209,7 @@ private fun displayName(s: Server): String {
 }
 
 @Composable
-private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
@@ -199,6 +217,14 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
     }
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Stable number badge — Karing-style separate indicator before name
+            Box(
+                modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("$stableNumber", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
