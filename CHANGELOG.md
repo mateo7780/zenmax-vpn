@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.56] - 2026-09-03
+
+### Changed — remove fingerprint sanitizer, one bad = one fail
+
+- sanitizer برداشته شد — با تک outbound دیگه لازم نیست. `fp=unsafe` فقط همون یه سرور رو Fail می‌کنه (checkConfig همون تک outbound)، نه نود نه pool.
+
 ## [1.0.55] - 2026-09-03
 
 ### Changed — faster switch (150ms blink)
