@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.52] - 2026-09-03
+
+### Changed — all servers kept, one bad never breaks the pool
+
+- **درخواست کاربر:** حتی سرور مرده هم حذف نشود — همه ۱۲۲ نود (شامل ۲ تا `127.0.0.1` حجم/تاریخ) در DB و لیست می‌مانند. `Use` روی فیک غیرفعال و با badge "اطلاعاتی" است، ولی حذف نمی‌شود.
+- **ایزوله:** پارسر دیگر فیلتر نمی‌کند؛ فیک‌ها از pool (selector) کنار گذاشته می‌شوند نه از DB — پس حتی اگر `fp=unsafe` یا `127.0.0.1:1080` باشد، نه pool می‌سوزد نه مرده روی سالمِ همون IP اثر می‌گذارد. ساخت pool هم per-outbound `try/catch` دارد — یک outbound خراب فقط خودش skip می‌شود، ۲۷۸ تای دیگر سر جایشان می‌مانند.
+
 ## [1.0.51] - 2026-09-03
 
 ### Fixed — selector default ignored, traffic went via wrong outbound

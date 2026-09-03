@@ -289,8 +289,13 @@ class SingBoxManager(private val context: Context) {
                 for (s in orderedPool) {
                     val tag = stableTag(s)
                     if (!seenTags.add(tag)) continue // same node exported twice by provider
-                    memberTags.add(tag)
-                    put(buildOutbound(s, enableFragment).put("tag", tag))
+                    try {
+                        put(buildOutbound(s, enableFragment).put("tag", tag))
+                        memberTags.add(tag)
+                    } catch (e: Exception) {
+                        LogCollector.e(TAG, "Skipping bad outbound ${s.address}:${s.port} (${s.name}): ${e.message}")
+                        // isolated — one bad node never breaks the pool
+                    }
                 }
                 // launchedTag must be first so even if default is ignored, traffic goes via correct node
                 if (memberTags.firstOrNull() != launchedTag && memberTags.contains(launchedTag)) {

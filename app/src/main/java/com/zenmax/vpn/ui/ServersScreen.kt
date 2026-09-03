@@ -37,7 +37,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
 
     // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
     // Info nodes (剩余流量 / Expire / حجم) are filtered out — they are not connectable
-    val realServers = remember(servers) { servers.filterNot { it.isFakeInfo() } }
+    val realServers = remember(servers) { servers } // keep all — fakes shown as disabled, not hidden
     val displayedServers = remember(realServers, sortByPing) {
         if (!sortByPing) realServers
         else realServers.sortedWith(compareBy(
@@ -58,7 +58,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
         topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
-        if (realServers.isEmpty()) {
+        if (servers.isEmpty()) {
             Box(modifier = Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                     Text("No servers imported.", style = MaterialTheme.typography.titleMedium)
