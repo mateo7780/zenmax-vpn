@@ -166,7 +166,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
                         throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید", e)
                     } else {
-                        throw IllegalStateException("تست سرورها خطا داد: $msg", e)
+                        throw IllegalStateException("Server test failed: $msg", e)
                     }
                 }
                 if (autoSelectFastest) {

@@ -83,7 +83,8 @@ fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
     onNavigateToProfiles: () -> Unit = {},
     serversVm: ServersViewModel = viewModel(),
-    vpnVm: VpnViewModel = viewModel()
+    vpnVm: VpnViewModel = viewModel(),
+    profilesVm: ProfilesViewModel = viewModel()
 ) {
     var showFullName by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
@@ -91,7 +92,10 @@ fun HomeScreen(
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
-    val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    val profiles by profilesVm.profiles.collectAsState()
+    val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
+    val isProbingActive = activeProfile?.let { probingIds.contains(it.id) } ?: false
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
@@ -279,31 +283,38 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
                         Text("⚡", style = MaterialTheme.typography.titleMedium, color = if (autoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         Column {
-                            Text("⚡ اتوکانکت", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("⚡ Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "سریع‌ترین سرور انتخاب می‌شود")
-                                else "خاموش — سرور انتخابی دستی",
+                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
+                                else "Off — manual selection",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
                         }
                     }
-                    Switch(
-                        checked = autoEnabled,
-                        onCheckedChange = {
-                            autoEnabled = it
-                            AppSettings.setAutoConnectEnabled(ctx, it)
-                            LogCollector.i("HomeScreen", "Auto-connect ${if (it) "enabled" else "disabled"}")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (activeProfile != null) {
+                            IconButton(onClick = { profilesVm.probeProfileServers(activeProfile.id, autoSelectFastest = true) }, enabled = !isProbingActive, modifier = Modifier.size(32.dp)) {
+                                if (isProbingActive) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
-                    )
+                        Switch(
+                            checked = autoEnabled,
+                            onCheckedChange = {
+                                autoEnabled = it
+                                AppSettings.setAutoConnectEnabled(ctx, it)
+                                LogCollector.i("HomeScreen", "Auto-connect ${if (it) "enabled" else "disabled"}")
+                            }
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
         }
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayNameHome(effectiveServer)) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
+                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayNameHome(effectiveServer)) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
                     Text(effectiveServer?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
@@ -315,7 +326,7 @@ fun HomeScreen(
                 )
                 if (autoEnabled && fastestReachable == null && servers.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    Text("هنوز تست نشده — با ⚡ در تب Profiles تست کن تا بهترین انتخاب شود", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Not tested yet — tap Test in Auto card to find the fastest", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(16.dp))
                 Button(
@@ -340,11 +351,7 @@ fun HomeScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
-        if (servers.isEmpty()) {
-            OutlinedButton(onClick = onNavigateToProfiles) { Text("Manage Profiles") }
-        } else {
-            TextButton(onClick = onNavigateToServers) { Text("View " + servers.size + " servers") }
-        }
+        OutlinedButton(onClick = onNavigateToProfiles, modifier = Modifier.fillMaxWidth()) { Text("Manage Profiles & Servers") }
         Spacer(Modifier.weight(1f))
         Text("Build ${com.zenmax.vpn.BuildConfig.VERSION_NAME} (${com.zenmax.vpn.BuildConfig.VERSION_CODE}) • gvisor MTU 1280", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -35,8 +35,8 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
-    // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
-    // Info nodes (剩余流量 / Expire / حجم) are filtered out — they are not connectable
+    // Sort toggle — off: insertion order, on: lowest ping first, untested last
+    // Info nodes are not connectable
     val realServers = remember(servers) { servers } // keep all — fakes shown as disabled, not hidden
     val displayedServers = remember(realServers, sortByPing) {
         if (!sortByPing) realServers
@@ -79,11 +79,11 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("⚡ Auto — بهترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("⚡ Auto — Best Server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("ON") }
                                 }
                                 Text(
-                                    fastest?.let { displayName(it) + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "روشن کن تا سریع‌ترین سرور خودکار انتخاب شود",
+                                    fastest?.let { displayName(it) + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "Turn on Auto to select fastest automatically",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
@@ -116,7 +116,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text("مرتب‌سازی بر اساس پینگ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (sortByPing) "کمترین ping اول • تست‌نشده آخر" else "ترتیب پیش‌فرض (درج)",
+                                    if (sortByPing) "Lowest ping first • Untested last" else "Default order",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -195,7 +195,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
-            confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
+            confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
     }
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -206,7 +206,7 @@ private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (s.isFakeInfo()) Text("اطلاعاتی — غیرقابل اتصال", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                if (s.isFakeInfo()) Text("Info — not connectable", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {

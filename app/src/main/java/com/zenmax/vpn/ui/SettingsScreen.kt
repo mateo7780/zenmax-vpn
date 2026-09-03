@@ -72,9 +72,9 @@ fun SettingsScreen() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("⚡ اتوکانکت — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("⚡ Auto-Connect — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "وقتی روشنه، دکمه Connect خودکار بهترین سرور (کمترین ping) رو انتخاب می‌کنه. بعد از هر تست ⚡ هم به‌روزرسانی میشه.",
+                            "When enabled, Connect automatically picks the fastest server (lowest ping). Updated after each test.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

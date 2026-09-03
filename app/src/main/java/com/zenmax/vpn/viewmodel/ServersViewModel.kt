@@ -82,10 +82,10 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     ctx.startService(intent)
                 }
                 LogCollector.i("ServersViewModel", "Switch requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) state=${vm.state.value::class.simpleName}")
-                _switchMessage.value = "سرور عوض شد: ${server.name.ifEmpty { server.host }}"
+                _switchMessage.value = "Server switched: ${server.name.ifEmpty { server.host }}"
             } catch (e: Exception) {
                 LogCollector.e("ServersViewModel", "Hot-swap failed: ${e.message}")
-                _switchMessage.value = "تغییر سرور ناموفق بود — دوباره تلاش کنید"
+                _switchMessage.value = "Server switch failed — try again"
             }
         }
     }
