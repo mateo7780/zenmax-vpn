@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.62] - 2026-09-03
+
+### Changed — manual disables Auto, remove 15s, auto keeps clean switching
+
+- دستی `Use` زدن الان `Auto OFF` می‌کند (تا خودت دوباره `ON` نکنی). اون `15s` کلا حذف شد.
+- `Auto ON` هر بار `fastestReachable` از تست بهتر شد (حداقل 30ms بهتر) تمیز `stop→start` می‌کند تا آخر، با `Switching` + `3s` cooldown تا وسط سوییچ قاطی نشود.
+
 ## [1.0.61] - 2026-09-03
 
 ### Fixed — auto vs manual race

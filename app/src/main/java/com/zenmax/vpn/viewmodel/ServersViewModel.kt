@@ -55,6 +55,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun selectServer(server: Server) {
         lastManualSelectMs = System.currentTimeMillis()
+        // Manual selects disables Auto — no need for 15s cooldown, Auto stays off until user re-enables
+        try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
+        LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
         // All servers selectable including fake/info — user explicitly requested
         viewModelScope.launch {
             // RC-05: atomic select to prevent race between concurrent selects
