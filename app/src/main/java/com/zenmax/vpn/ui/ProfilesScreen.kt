@@ -105,7 +105,8 @@ fun ProfilesScreen(
                                                     Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(s.name.ifEmpty { s.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                                                            Text("${s.host}:${s.port} • ${s.protocol} • ${if (s.latencyMs>0) "${s.latencyMs}ms" else if (s.latencyMs==0) "untested" else "${s.latencyMs}ms")", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            val latencyStr = if (s.latencyMs > 0) "${s.latencyMs}ms" else if (s.latencyMs == 0) "untested" else "failed"
+                                                            Text("${s.host}:${s.port} • ${s.protocol} • $latencyStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                         }
                                                         if (isSelected) Badge { Text("active") }
                                                         Spacer(Modifier.width(6.dp))
