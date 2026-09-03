@@ -67,6 +67,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * the DB selection changes (takes effect on next connect).
      */
     fun selectServer(server: Server) {
+        lastManualSelectMs = System.currentTimeMillis()
         if (server.isFakeInfo()) {
             _switchMessage.value = "سرور اطلاعاتی قابل اتصال نیست"
             return
@@ -170,8 +171,13 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    @Volatile var lastManualSelectMs: Long = 0L
+        private set
+
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
         private const val POOL_CAP = 300
+        /** After a manual tap, Auto must not override for this long. */
+        const val MANUAL_COOLDOWN_MS = 15_000L
     }
 }

@@ -76,6 +76,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!isConnected) return@LaunchedEffect
         val curFastest = servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
         if (curFastest.id != target.id) return@LaunchedEffect
+        // Don't override a manual selection made within the cooldown window
+        if (System.currentTimeMillis() - serversVm.lastManualSelectMs < com.zenmax.vpn.viewmodel.ServersViewModel.MANUAL_COOLDOWN_MS) {
+            LogCollector.i("AutoSwap", "Auto suppressed — manual select was ${System.currentTimeMillis() - serversVm.lastManualSelectMs}ms ago")
+            return@LaunchedEffect
+        }
         LogCollector.i("AutoSwap", "Auto: ${target.name} ${target.latencyMs}ms — calling selectServer (same path as manual)")
         lastAutoSwitchedId = target.id
         serversVm.selectServer(target)
