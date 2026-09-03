@@ -65,6 +65,16 @@ fun NavigationRoot(app: ZenMaxApplication) {
     LaunchedEffect(fastestReachable?.id, isConnected) {
         val target = fastestReachable ?: return@LaunchedEffect
         if (!isConnected) return@LaunchedEffect
+        // Don't auto-switch while a manual/auto switch is in flight (Switching state)
+        if (vpnState is VpnViewModel.VpnState.Switching) {
+            LogCollector.i("AutoSwap", "Auto suppressed — switching in progress")
+            return@LaunchedEffect
+        }
+        // Global switch cooldown: any switch (manual or auto) blocks next auto for 3s
+        if (System.currentTimeMillis() - serversVm.lastSwitchMs < 3000) {
+            LogCollector.i("AutoSwap", "Auto suppressed — switch cooldown ${System.currentTimeMillis() - serversVm.lastSwitchMs}ms")
+            return@LaunchedEffect
+        }
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (target.latencyMs <= 0) return@LaunchedEffect
         if (target.isSelected) return@LaunchedEffect

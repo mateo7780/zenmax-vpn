@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.61] - 2026-09-03
+
+### Fixed — auto vs manual race
+
+- دستی درست شده بود ولی `Auto` وسطِ `stop→start` دوباره `selectServer` می‌زد و `switchJob` کنسل می‌شد. الان `VpnState.Switching` اضافه شد و سوییچ تا 3s بعدش `Auto` را بلاک می‌کند + `15s` دستی هم همچنان.
+
 ## [1.0.60] - 2026-09-03
 
 ### Fixed — switch disconnects but never reconnects

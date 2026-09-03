@@ -28,6 +28,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         data object Connecting : VpnState()
         data object Connected : VpnState()
         data object Disconnecting : VpnState()
+        data object Switching : VpnState()
         data class Failed(val msg: String) : VpnState()
     }
 
@@ -35,7 +36,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<VpnState> = _state.asStateFlow()
 
     val isConnected: Boolean get() = _state.value is VpnState.Connected
-    val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting
+    val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting || _state.value is VpnState.Switching
 
     @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
@@ -49,6 +50,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 "connected" -> VpnState.Connected
                 "connecting" -> VpnState.Connecting
                 "disconnected" -> VpnState.Disconnected
+                "switching" -> VpnState.Switching
                 "failed" -> VpnState.Failed(msg)
                 else -> return
             }

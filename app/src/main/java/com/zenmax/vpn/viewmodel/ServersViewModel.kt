@@ -64,7 +64,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Clean reconnect if tunnel is live — single outbound, no pool
             val vm = vpnVm ?: return@launch
-            if (vm.state.value !is VpnViewModel.VpnState.Connected) return@launch
+            if (vm.state.value !is VpnViewModel.VpnState.Connected && vm.state.value !is VpnViewModel.VpnState.Switching) return@launch
+            lastSwitchMs = System.currentTimeMillis()
             try {
                 val target = toVpnServer(server)
                 val intent = ZenVpnService.switchServerIntent(ctx, target, emptyList())
@@ -142,6 +143,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile var lastManualSelectMs: Long = 0L
+        private set
+    @Volatile var lastSwitchMs: Long = 0L
         private set
 
     companion object {
