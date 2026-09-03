@@ -295,9 +295,19 @@ class ZenVpnService : VpnService() {
      * (no pool in config, engine stopped, server not in pool).
      */
     private fun switchServer(server: SingBoxManager.VpnServer?, pool: List<SingBoxManager.VpnServer>) {
-        if (server == null) return
-        if (singBoxManager == null || vpnJob?.isActive != true) {
-            LogCollector.w(TAG, "SWITCH ignored — VPN not connected")
+        if (server == null) {
+            LogCollector.w(TAG, "SWITCH ignored — server null (parse failed)")
+            return
+        }
+        if (singBoxManager == null) {
+            // Service just created, manager not yet init — treat as normal connect
+            LogCollector.i(TAG, "SWITCH with no manager — starting VPN with ${server.name} (${server.address})")
+            serviceScope.launch(Dispatchers.IO) { currentPool = emptyList(); startVpn(server) }
+            return
+        }
+        if (vpnJob?.isActive != true) {
+            LogCollector.i(TAG, "SWITCH when not connected — starting VPN with ${server.name} (${server.address})")
+            serviceScope.launch(Dispatchers.IO) { currentPool = emptyList(); startVpn(server) }
             return
         }
         // Clean reconnect — no hot-swap, no selector pool. One bad outbound never breaks others.

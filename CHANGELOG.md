@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.57] - 2026-09-03
+
+### Fixed — switch when disconnected + empty name log
+
+- `SWITCH ignored` حذف شد — اگر VPN خاموش/Failed باشه و سرور عوض کنی، الان مستقیم `startVpn(newServer)` می‌زنه (قبلاً ignore می‌کرد و هیچی نمی‌شد).
+- لاگ سوییچ الان `host:port` و `state` هم نشون می‌ده تا دیباگ `pool=0` با اسم خالی راحت باشه.
+
 ## [1.0.56] - 2026-09-03
 
 ### Changed — remove fingerprint sanitizer, one bad = one fail
