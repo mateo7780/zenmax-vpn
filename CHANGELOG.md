@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.68] - 2026-09-03
+
+### Added — Auto triggers test automatically (scenarios 1-3 + guard 6)
+- **سناریو ۱:** VPN روشن + Auto OFF→ON → خودکار ⚡ روی `activeProfile` (همان فلو رعدوبرق، `autoSelectFastest=true`)
+- **سناریو ۳:** VPN OFF→ON + Auto ON → خودکار ⚡ روی `activeProfile` هنگام وصل
+- **سناریو ۲:** VPN خاموش + Auto OFF→ON → تست نمی‌کند (فقط آماده، طبق درخواست)
+- **گارد ۶:** اگر همان پروفایل در حال تست است (`probingProfileIds.contains`) تست دوم استارت نمی‌شود — از race/تست موازی جلوگیری
+- پیاده‌سازی در `NavigationRoot` با `prevAuto/prevConnected` و `LaunchedEffect(isAutoEnabled, isConnected, activeProfile.id)` + لاگ `AutoProbe`
+
 ## [1.0.67] - 2026-09-03
 
 ### Fixed — theme atomic, sort-by-ping, anti-filter, stable numbering

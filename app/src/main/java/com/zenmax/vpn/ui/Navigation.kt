@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -52,9 +53,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val ctx = LocalContext.current
     val vpnVm: VpnViewModel = viewModel()
     val serversVm: ServersViewModel = viewModel()
+    val profilesVm: ProfilesViewModel = viewModel()
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val servers by serversVm.servers.collectAsState()
+    val profiles by profilesVm.profiles.collectAsState()
+    val probingIds by profilesVm.probingProfileIds.collectAsState()
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
     // Keep isAutoEnabled reactive — SharedPreferences listener
@@ -73,6 +77,39 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
     // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
+
+    // ── Auto-probe (scenarios 1 & 3 + guard 6) ──────────────────────
+    //  1: VPN ON + Auto OFF->ON  => auto test active profile
+    //  3: VPN OFF->ON + Auto ON  => auto test active profile
+    //  2: VPN OFF + Auto OFF->ON => NO test (just be ready)
+    //  6: guard — skip if already probing that profile
+    val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
+    var prevAuto by remember { mutableStateOf(isAutoEnabled) }
+    var prevConnected by remember { mutableStateOf(isConnected) }
+    LaunchedEffect(isAutoEnabled, isConnected, activeProfile?.id) {
+        val active = activeProfile
+        val wasAuto = prevAuto
+        val wasConnected = prevConnected
+        // update prev for next run before early returns (so transitions are not lost)
+        prevAuto = isAutoEnabled
+        prevConnected = isConnected
+        if (active == null) return@LaunchedEffect
+        if (probingIds.contains(active.id)) {
+            LogCollector.i("AutoProbe", "Guard 6: already probing ${active.name} — skip auto-probe")
+            return@LaunchedEffect
+        }
+        // Scenario 1: Auto OFF->ON while VPN already Connected
+        if (!wasAuto && isAutoEnabled && isConnected) {
+            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing ${active.name} [${active.id}]")
+            profilesVm.probeProfileServers(active.id, autoSelectFastest = true)
+            return@LaunchedEffect
+        }
+        // Scenario 3: VPN OFF->ON while Auto ON
+        if (!wasConnected && isConnected && isAutoEnabled) {
+            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON -> probing ${active.name} [${active.id}]")
+            profilesVm.probeProfileServers(active.id, autoSelectFastest = true)
+        }
+    }
 
     // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
     // — guaranteed to work because the pool/intent/serialization logic is identical.
