@@ -54,6 +54,19 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val servers by serversVm.servers.collectAsState()
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
+    var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
+    // Keep isAutoEnabled reactive — SharedPreferences listener
+    LaunchedEffect(Unit) {
+        val prefs = ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == com.zenmax.vpn.ui.AppSettings.KEY_AUTO_CONNECT) {
+                isAutoEnabled = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        // also poll once to ensure initial value after attach
+        isAutoEnabled = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
+    }
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
     // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
@@ -62,7 +75,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
     // — guaranteed to work because the pool/intent/serialization logic is identical.
     var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(fastestReachable?.id, isConnected) {
+    LaunchedEffect(fastestReachable?.id, isConnected, isAutoEnabled) {
         val target = fastestReachable ?: return@LaunchedEffect
         if (!isConnected) return@LaunchedEffect
         // Don't auto-switch while a manual/auto switch is in flight (Switching state)
@@ -98,7 +111,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // Manual now turns Auto OFF, so no 15s cooldown needed
         LogCollector.i("AutoSwap", "Auto: ${target.name} ${target.latencyMs}ms — calling selectServer (same path as manual)")
         lastAutoSwitchedId = target.id
-        serversVm.selectServer(target)
+        serversVm.selectServer(target, isAuto = true)
     }
     // reset tracking when VPN disconnects
     LaunchedEffect(isConnected) { if (!isConnected) lastAutoSwitchedId = null }

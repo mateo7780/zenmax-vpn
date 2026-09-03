@@ -53,11 +53,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * ACTION_SWITCH_SERVER with the surrounding pool. When disconnected, only
      * the DB selection changes (takes effect on next connect).
      */
-    fun selectServer(server: Server) {
+    fun selectServer(server: Server, isAuto: Boolean = false) {
         lastManualSelectMs = System.currentTimeMillis()
-        // Manual selects disables Auto — no need for 15s cooldown, Auto stays off until user re-enables
-        try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
-        LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
+        if (!isAuto) {
+            // Only manual taps disable Auto — auto's own switches keep Auto ON
+            try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
+            LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
+        } else {
+            LogCollector.i("ServersViewModel", "Auto select -> keep Auto ON")
+        }
         // All servers selectable including fake/info — user explicitly requested
         viewModelScope.launch {
             // RC-05: atomic select to prevent race between concurrent selects

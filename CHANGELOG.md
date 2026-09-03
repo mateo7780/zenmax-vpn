@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.63] - 2026-09-03
+
+### Fixed — Auto ON while VPN already connected now triggers
+
+- `LaunchedEffect` فقط با `fastest`/`isConnected` بیدار می‌شد، با `Auto ON` بیدار نمی‌شد. الان `isAutoEnabled` هم کلیدِ افکت است.
+- `selectServer(isAuto)` — دستی `Auto OFF` می‌کند، ولی سوییچِ خودِ `Auto` روشن می‌ماند.
+
 ## [1.0.62] - 2026-09-03
 
 ### Changed — manual disables Auto, remove 15s, auto keeps clean switching
