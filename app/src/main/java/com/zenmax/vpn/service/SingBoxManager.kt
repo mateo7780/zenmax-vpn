@@ -558,17 +558,6 @@ class SingBoxManager(private val context: Context) {
             LogCollector.i(TAG, "switchServer OK: ${target.name} (tag=$tag)")
         } else {
             LogCollector.e(TAG, "switchServer selectOutbound FAILED: ${res.exceptionOrNull()?.message}")
-            // Fallback: config reload
-            try {
-                val enableFragment = com.zenmax.vpn.ui.AppSettings.isAggressiveFragmentEnabled(context)
-                val newConfig = generateConfig(target, enableFragment, pool)
-                LogCollector.i(TAG, "switchServer fallback: reloading config")
-                runnerRef.reload(newConfig)
-                LogCollector.i(TAG, "switchServer config reload OK: ${target.name}")
-                return Result.success(Unit)
-            } catch (e2: Exception) {
-                LogCollector.e(TAG, "switchServer config reload also FAILED: ${e2.message}")
-            }
         }
         return res
     }
