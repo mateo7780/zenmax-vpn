@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.50] - 2026-09-03
+
+### Fixed — checkConfig crash on unknown uTLS fingerprint "unsafe"
+
+- **ریشه:** ساب مقدار `fp=unsafe` داشت (منظورش insecure بوده نه fingerprint) — sing-box 1.14.0 آن را به عنوان uTLS fingerprint می‌خواند و کل کانفیگ pool با `unknown uTLS fingerprint: unsafe` در `outbound[99]` فِیل می‌شد → با وجود selector pool ۲۷۹ عضوی، کل VPN استارت نمی‌شد (حتی اگر سرور انتخابی خودش سالم بود).
+- **حل:** fingerprint حالا sanitize می‌شود — فقط `chrome/firefox/safari/ios/android/edge/360/qq/random` پذیرفته، بقیه با warning به `android` (غیر-Reality) یا `chrome` (Reality) fallback می‌کند.
+
 ## [1.0.49] - 2026-09-03
 
 ### Fixed — ROOT: server selection was picking wrong node (3 bugs)

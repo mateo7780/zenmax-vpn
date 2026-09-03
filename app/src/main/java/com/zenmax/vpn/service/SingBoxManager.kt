@@ -488,8 +488,17 @@ class SingBoxManager(private val context: Context) {
             val alpnList = alpnRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
             if (!reality) {
-                // uTLS: subscription `fp=` wins; otherwise default to `android`.
-                val fp = s.fingerprint.trim().ifEmpty { "android" }
+                // uTLS: subscription `fp=` wins; sanitize — sing-box rejects unknown like "unsafe"
+                val rawFp = s.fingerprint.trim().lowercase()
+                val validFp = setOf("chrome","firefox","safari","ios","android","edge","360","qq","random","randomized")
+                val fp = when {
+                    rawFp.isEmpty() -> "android"
+                    rawFp in validFp -> rawFp
+                    else -> {
+                        LogCollector.w(TAG, "Unknown uTLS fingerprint '$rawFp' for ${s.address}:${s.port} — falling back to android")
+                        "android"
+                    }
+                }
                 put("utls", JSONObject().apply {
                     put("enabled", true)
                     put("fingerprint", fp)
@@ -502,10 +511,17 @@ class SingBoxManager(private val context: Context) {
                 if (enableFragment) put("fragment", true)
             }
             if (reality) {
-                // Reality REQUIRES uTLS enabled (sing-box check: "uTLS is required
-                // by reality client") — keep it, with the subscription fingerprint
-                // or chrome (Reality borrows a real browser handshake by design).
-                val fp = s.fingerprint.trim().ifEmpty { "chrome" }
+                // Reality REQUIRES uTLS — sanitize fingerprint
+                val rawFp2 = s.fingerprint.trim().lowercase()
+                val validFp2 = setOf("chrome","firefox","safari","ios","android","edge","360","qq","random","randomized","firefox","chrome")
+                val fp = when {
+                    rawFp2.isEmpty() -> "chrome"
+                    rawFp2 in validFp2 -> rawFp2
+                    else -> {
+                        LogCollector.w(TAG, "Unknown uTLS fingerprint '$rawFp2' for ${s.address}:${s.port} (reality) — falling back to chrome")
+                        "chrome"
+                    }
+                }
                 put("utls", JSONObject().apply {
                     put("enabled", true)
                     put("fingerprint", fp)
