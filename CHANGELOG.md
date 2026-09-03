@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.58] - 2026-09-03
+
+### Fixed — restart actually restarts (Already running)
+
+- `vpnJob.isActive` اشتباه بود (one-shot launch بعد از start تمام می‌شه) → سوییچ می‌رفت شاخه `when not connected` و بدون `stop` مستقیم `start` می‌زد → `Already running` و هیچ ری‌استارتی نمی‌شد. الان همیشه `stop → 200ms → start` با `wasRunning` از `isRunning()` واقعی.
+
 ## [1.0.57] - 2026-09-03
 
 ### Fixed — switch when disconnected + empty name log

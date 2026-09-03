@@ -78,6 +78,7 @@ class SingBoxManager(private val context: Context) {
         private set
 
     @Volatile private var runner: LibboxRunner? = null
+    fun isRunning(): Boolean = runner?.isRunning() == true
     private val runnerLock = Any()
 
     enum class Protocol { VMESS, VLESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD }

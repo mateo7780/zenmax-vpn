@@ -299,28 +299,23 @@ class ZenVpnService : VpnService() {
             LogCollector.w(TAG, "SWITCH ignored — server null (parse failed)")
             return
         }
-        if (singBoxManager == null) {
-            // Service just created, manager not yet init — treat as normal connect
-            LogCollector.i(TAG, "SWITCH with no manager — starting VPN with ${server.name} (${server.address})")
-            serviceScope.launch(Dispatchers.IO) { currentPool = emptyList(); startVpn(server) }
-            return
-        }
-        if (vpnJob?.isActive != true) {
-            LogCollector.i(TAG, "SWITCH when not connected — starting VPN with ${server.name} (${server.address})")
-            serviceScope.launch(Dispatchers.IO) { currentPool = emptyList(); startVpn(server) }
-            return
-        }
-        // Clean reconnect — no hot-swap, no selector pool. One bad outbound never breaks others.
-        LogCollector.i(TAG, "SWITCH (clean reconnect) to ${server.name}")
+        // Always clean reconnect — no hot-swap. One bad outbound never breaks others.
+        // vpnJob is a one-shot launch (completes after start), so isActive is NOT a reliable
+        // "VPN running" check — use actual engine state. Always stop first to avoid "Already running".
+        val wasRunning = singBoxManager?.isRunning() == true
+        LogCollector.i(TAG, "SWITCH (clean reconnect) to ${server.name} (${server.address}) wasRunning=$wasRunning")
         broadcastStatus("switching", server.name)
         updateNotification("Switching to ${server.name}...")
-        // Cancel any in-flight switch
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
-            // stopVpn is async via teardownScope — don't wait 700ms, just enough for TUN fd close
-            stopVpn()
-            kotlinx.coroutines.delay(150)
-            // single outbound only — no pool, no selector, fully isolated
+            if (wasRunning || singBoxManager != null) {
+                stopVpn()
+                // stopVpn is async via teardownScope — 150ms enough for TUN fd close
+                kotlinx.coroutines.delay(200)
+            } else {
+                // No engine yet — no need to stop
+                LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
+            }
             currentPool = emptyList()
             startVpn(server)
         }
