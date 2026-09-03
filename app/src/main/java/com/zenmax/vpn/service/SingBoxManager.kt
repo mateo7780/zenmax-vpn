@@ -25,14 +25,45 @@ class SingBoxManager(private val context: Context) {
     companion object {
         private const val TAG = "SingBoxManager"
 
-        /** Stable outbound tag from server identity — order-independent. */
+        /** Stable outbound tag from server identity — order-independent.
+         *  MUST include every field that changes the outbound JSON, otherwise two
+         *  servers with same host:port:uuid but different path/sni/flow would share
+         *  a tag, dedupe would drop one, and selecting the dropped one would
+         *  actually switch to the other — the "wrong server" bug.
+         */
         fun stableTag(s: VpnServer): String {
-            val key = "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
-            // 8-hex tag keeps config readable and sing-box happy
+            val key = buildString {
+                append(s.protocol.name); append('|')
+                append(s.address); append(':'); append(s.port); append('|')
+                append(s.uuid); append('|'); append(s.password); append('|')
+                append(s.method); append('|')
+                append(s.network); append('|'); append(s.headerType); append('|')
+                append(s.hostHeader); append('|'); append(s.path); append('|')
+                append(s.tls); append('|'); append(s.sni); append('|')
+                append(s.insecure); append('|'); append(s.alpn); append('|')
+                append(s.fingerprint); append('|'); append(s.publicKey); append('|')
+                append(s.shortId); append('|'); append(s.flow); append('|')
+                append(s.alterId); append('|'); append(s.security); append('|')
+                append(s.obfs); append('|'); append(s.obfsPassword); append('|')
+                append(s.congestionControl); append('|'); append(s.udpRelayMode)
+            }
             return "s" + key.hashCode().toUInt().toString(16).padStart(8, '0')
         }
-        private fun dedupeKey(s: VpnServer): String =
-            "${s.protocol.name}:${s.address}:${s.port}:${s.uuid}:${s.password}:${s.network}:${s.sni}:${s.publicKey}"
+        private fun dedupeKey(s: VpnServer): String = buildString {
+            append(s.protocol.name); append('|')
+            append(s.address); append(':'); append(s.port); append('|')
+            append(s.uuid); append('|'); append(s.password); append('|')
+            append(s.method); append('|')
+            append(s.network); append('|'); append(s.headerType); append('|')
+            append(s.hostHeader); append('|'); append(s.path); append('|')
+            append(s.tls); append('|'); append(s.sni); append('|')
+            append(s.insecure); append('|'); append(s.alpn); append('|')
+            append(s.fingerprint); append('|'); append(s.publicKey); append('|')
+            append(s.shortId); append('|'); append(s.flow); append('|')
+            append(s.alterId); append('|'); append(s.security); append('|')
+            append(s.obfs); append('|'); append(s.obfsPassword); append('|')
+            append(s.congestionControl); append('|'); append(s.udpRelayMode)
+        }
     }
 
     sealed class State {
