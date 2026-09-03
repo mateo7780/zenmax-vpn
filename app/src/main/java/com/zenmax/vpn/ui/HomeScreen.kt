@@ -25,6 +25,7 @@ import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.service.ZenVpnService
+import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
@@ -96,6 +97,7 @@ fun HomeScreen(
     val probingIds by profilesVm.probingProfileIds.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val isProbingActive = activeProfile?.let { probingIds.contains(it.id) } ?: false
+    val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
