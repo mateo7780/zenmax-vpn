@@ -284,17 +284,24 @@ class SingBoxManager(private val context: Context) {
                 val memberTags = mutableListOf<String>()
                 val seenTags = HashSet<String>()
                 val launchedTag = stableTag(server)
-                for (s in pool) {
+                // Ensure launched server is first — sing-box falls back to first outbound if default lookup fails
+                val orderedPool = pool.sortedWith(compareBy { if (stableTag(it) == launchedTag) 0 else 1 })
+                for (s in orderedPool) {
                     val tag = stableTag(s)
                     if (!seenTags.add(tag)) continue // same node exported twice by provider
                     memberTags.add(tag)
                     put(buildOutbound(s, enableFragment).put("tag", tag))
                 }
+                // launchedTag must be first so even if default is ignored, traffic goes via correct node
+                if (memberTags.firstOrNull() != launchedTag && memberTags.contains(launchedTag)) {
+                    memberTags.remove(launchedTag)
+                    memberTags.add(0, launchedTag)
+                }
                 put(JSONObject().apply {
                     put("type", "selector")
                     put("tag", "proxy") // route/DNS already point at tag "proxy" — unchanged semantics
                     put("outbounds", JSONArray(memberTags))
-                    put("default", if (memberTags.contains(launchedTag)) launchedTag else memberTags.firstOrNull())
+                    put("default", launchedTag)
                     put("interrupt_exist_connections", true)
                 })
                 LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique, default=$launchedTag")

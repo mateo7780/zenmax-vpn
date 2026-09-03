@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.51] - 2026-09-03
+
+### Fixed — selector default ignored, traffic went via wrong outbound
+
+- **ریشه لاگ 07:32:** انتخاب `🇩🇪 TROJAN 88.198.82.148:80` با `default=s7ab975f9` ولی ترافیک واقعی رفت روی `vless[s29a460ce]` — یعنی selector مقدار `default` را نادیده گرفته و به اولین عضو رفته بود.
+- **حل:** `launchedTag` حالا همیشه اولِ `memberTags` قرار می‌گیرد و `default` بدون شرط روی همان ست می‌شود — حتی اگر sing-box به هر دلیل `default` را نخواند، اولین outbound همان سرورِ انتخابیِ کاربر است.
+
 ## [1.0.50] - 2026-09-03
 
 ### Fixed — checkConfig crash on unknown uTLS fingerprint "unsafe"
