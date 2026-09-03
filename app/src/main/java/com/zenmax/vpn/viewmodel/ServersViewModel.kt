@@ -92,9 +92,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     .take(POOL_CAP)
                     .map { toVpnServer(it) }
                 val target = toVpnServer(server)
-                val targetInPool = poolServers.any {
-                    it.address == target.address && it.port == target.port && it.protocol == target.protocol
-                }
+                val targetTag = SingBoxManager.stableTag(target)
+                val targetInPool = poolServers.any { SingBoxManager.stableTag(it) == targetTag }
                 val pool = if (targetInPool) poolServers
                 else (listOf(target) + poolServers).take(POOL_CAP + 1)
                 val intent = ZenVpnService.switchServerIntent(ctx, target, pool)

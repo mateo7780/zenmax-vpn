@@ -3,6 +3,20 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.49] - 2026-09-03
+
+### Fixed — ROOT: server selection was picking wrong node (3 bugs)
+
+- **۱) stableTag ناقص (دوباره ریشه‌ای):** فقط ۸ فیلد تو هش بود — دو سرور با هاست/پورت/uuid یکسان ولی path/sni/flow متفاوت، tag یکسان می‌گرفتن → dedupe یکی رو حذف می‌کرد → انتخاب دومی در واقع اولی رو hot-swap می‌کرد. **حل:** stableTag/dedupeKey به ۲۴ فیلد کامل شد (method, headerType, hostHeader, path, tls, alpn, fingerprint, publicKey, shortId, flow, alterId, security, obfs, congestionControl, udpRelayMode و ...).
+- **۲) targetInPool با ۳ فیلد اشتباه:** `address+port+protocol` چک می‌کرد ولی stableTag با ۲۴ فیلد — سروری با path متفاوت "در pool" فرض می‌شد در حالی که tagش اصلاً تو selector نبود. **حل:** هر دو مسیر (ServersViewModel و HomeScreen) حالا `stableTag(it) == stableTag(target)` چک می‌کنن.
+- **۳) Auto دستی رو بازنویسی می‌کرد + race سوییچ:** کاربر روی یک 🇩🇪 می‌زد، ۷۰۰ms بعد Auto سریع‌ترین 🇩🇪 دیگه رو (IP متفاوت، اسم ظاهری یکسان) انتخاب می‌کرد → به نظر "اشتباه انتخاب شد". همزمان دو `selectOutbound` موازی race داشتن. **حل:** `lastManualSelectMs` + cooldown ۱۵ ثانیه — تا ۱۵s بعد از tap دستی، Auto suppress می‌شه (لاگ `Auto suppressed`). سوییچ‌های موازی با `switchJob.cancel()` سریال شدن — آخرین tap برنده‌ست.
+
+## [1.0.48] - 2026-09-03
+
+### Fixed — selection layer vs name filtering
+
+- `ServerFilter.isFakeInfo` نرم شد: فقط هاست‌های غیرقابل اتصال `127.x/0.0.0.0/::1` هاردبلاک — اسم‌هایی مثل Expire/حجم فقط برای سورت، نه برای بلوکه. ریشه باگ لایه انتخاب بود نه اسم.
+
 ## [1.0.47] - 2026-09-02
 
 ### Fixed — Auto ON + VPN connected: test result now applies instantly

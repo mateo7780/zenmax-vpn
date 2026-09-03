@@ -99,6 +99,7 @@ class ZenVpnService : VpnService() {
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val vpnLock = Any()
     @Volatile private var lastStartMs = 0L
+    @Volatile private var switchJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -300,8 +301,9 @@ class ZenVpnService : VpnService() {
             LogCollector.w(TAG, "SWITCH ignored — VPN not connected")
             return
         }
-        // selectOutbound is a local-socket call — keep it off the main thread
-        serviceScope.launch(Dispatchers.IO) {
+        // Cancel any in-flight switch — last tap wins (prevents race where auto overwrites manual)
+        switchJob?.cancel()
+        switchJob = serviceScope.launch(Dispatchers.IO) {
         // Pool passed in the intent wins; otherwise reuse the pool from connect time.
         val effectivePool = pool.ifEmpty { currentPool }
         broadcastStatus("switching", server.name)
