@@ -680,7 +680,7 @@ class ProbeCoreRunner(private val context: Context) {
                 fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — throttle (max ${maxDelay}ms). $perUrl\n")
                 fails == 0 && maxDelay > 2000 -> append("⚠️ throttle شدید (max ${maxDelay}ms). $perUrl\n")
                 fails in 1..2 -> {
-                    val everyUrlPassed = urlStats.all { (_, pt) -> pt.first > 0 }
+                    val everyUrlPassed = urlStats.all { it.first.second > 0 }
                     if (everyUrlPassed && minDelay in 1..399)
                         append("✅ سالم — ${fails} لغزشِ اولیه (گرم‌شدن تونل/اولین DNS) که فوری جبران شد. $perUrl\nهمه‌ی ۳ شبکه حداقل یک بار پاس شدند و tail سریعه (min=${minDelay}ms) — این سرور usable ـه.\n")
                     else
