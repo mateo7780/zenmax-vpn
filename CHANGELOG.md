@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.78] - 2026-09-04
+
+### Fixed — 🧪 verdict جدید «تونل بالا نیامد» + اشتباهِ سرورهایِ هم‌نام
+
+- **یافته‌ی divine-morning:** اشتراک چند ردیف با **نامِ یکسان** می‌دهد (`trojan 35.241.172.224` مرده و `trojan 88.198.82.147` زنده) — کاربر 🧪 را روی ردیفِ مرده زد و فکر کرد سرورِ زنده مرده‌ست. **همیشه قبل از 🧪، 🔍 بزن و `"server":` را در JSON چک کن.**
+- **verdict جدید:** همه‌ی ۱۰ sample timeout → `☠️ تونل اصلاً بالا نیامد — سرور/پورت مرده یا بلاک` (جدای «نصفه-مرده» که یعنی تونل بالا می‌آید ولی وب بسته است). classification تایم‌اوت هم کامل شد (`timed out` هم می‌گیرد).
+
 ## [1.0.77] - 2026-09-04
 
 ### Fixed — 🧪 3-URL deep test — سرورِ نصفه-مرده رو تضمینی می‌گیره

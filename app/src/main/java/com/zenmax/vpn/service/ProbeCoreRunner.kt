@@ -639,7 +639,7 @@ class ProbeCoreRunner(private val context: Context) {
                     } catch (e: Exception) {
                         err = e.message?.take(120) ?: e.toString().take(120)
                         // classify
-                        if (err.contains("timeout", true)) err = "timeout/RST"
+                        if (err.contains("timeout", true) || err.contains("timed out", true)) err = "timeout/RST"
                         else if (err.contains("refused", true) || err.contains("failed to connect", true)) err = "RST/timeout"
                     }
                     val took = System.currentTimeMillis() - t0
@@ -673,6 +673,8 @@ class ProbeCoreRunner(private val context: Context) {
             samples.forEach { append("  s${it.second} [${it.url}]: ${if(it.delayMs>0) "${it.delayMs}ms" else "FAIL"}${it.error?.let{ " ($it)" } ?: ""}\n") }
             append("\n")
             when {
+                fails == durationSec && samples.all { it.error?.contains("timeout", true) == true } ->
+                    append("☠️ تونل اصلاً بالا نیامد — سرور/پورت مرده یا بلاک (همه timeout). پینگ هم نخورده؛ حذفش کن.\n($perUrl)\n")
                 deadUrls.isNotEmpty() -> append("❌ سرورِ نصفه-مرده — این URLها کلا بلاک‌ن: ${deadUrls.joinToString()} ($perUrl)\nهمون فریبِ tgfree: probe رو پاس میده ولی وبِ واقعی رو می‌کُشه. سرور رو حذف کن.\n")
                 fails == 0 && maxDelay < 800 -> append("✅ سالمِ تضمینی (SOCKS×3URL) — هر ۳ شبکه (گوگل+IANA+کلودفلر) پاس شد. $perUrl\nDPI هیچ ثانیه‌ای نزد — این سرور واقعاً کار می‌کنه.\n")
                 fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — throttle (max ${maxDelay}ms). $perUrl\n")
