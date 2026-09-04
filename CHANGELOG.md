@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.75] - 2026-09-04
+
+### Added — 🧪 Deep 10s test — real packet sustain (DPI delayed kill)
+
+- **تستِ عمیقِ واقعی:** هر سرور حالا `🧪` داره کنار `🔍`. می‌زنی → تونل `10` ثانیه باز می‌مونه و هر ثانیه `1` پکتِ واقعی می‌فرسته. می‌بینی `ثانیه 7` `DPI` می‌زنه یا نه — همون `هی وصل هی قطع` لو میره. `340ms` فیکِ 1 ثانیه‌ای دیگه فریب نمی‌ده.
+- **چی نشون میده:** `10` تا `sample` (`s1: 340ms` ... `s7: FAIL(timeout/RST)`) + `min/max/fails` + `verdict` فارسی: `✅ سالمِ پایدار 10/10` / `⚠️ DPI تأخیری ثانیه 7` / `❌ DPI زد 6/10 FAIL`. همه قابل کپی (`SelectionContainer` + دکمه کپی هر بخش).
+- **Fix Reality verdict:** برای `Reality` دیگه `record_fragment=false` رو خطا نمی‌زنه — `SNI` با `public_key` قایم شده و نیازی به fragment نیست. قبلاً اشتباه `SNI لو میره` می‌گفت.
+- **بدون حدس:** `tcp fragment` بی‌اثر برای `Reality` (همون که گفتی) — تستِ عمیق با `SNI/pbk/flow/utls` واقعی می‌زنه و تضمینی میگه با چی زنده میشه.
+
 ## [1.0.74] - 2026-09-04
 
 ### Added — 🔍 Packet Inspector (full DPI analysis per-server)

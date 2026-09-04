@@ -131,6 +131,36 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Deep 10s inspector — 🧪 real packet sustain test. */
+    private val _deepInspection = MutableStateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?>(null)
+    val deepInspection: StateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?> = _deepInspection
+    private val _deepInspectingIds = MutableStateFlow<Set<Long>>(emptySet())
+    val deepInspectingIds: StateFlow<Set<Long>> = _deepInspectingIds
+    fun clearDeepInspection() { _deepInspection.value = null }
+    fun deepInspectPacket(serverId: Long) {
+        if (_deepInspectingIds.value.contains(serverId)) return
+        viewModelScope.launch {
+            _deepInspectingIds.value = _deepInspectingIds.value + serverId
+            try {
+                val s = serverDao.getById(serverId) ?: return@launch
+                val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
+                    serverId = s.id, name = s.name, host = s.host, port = s.port,
+                    protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
+                    method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
+                    hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
+                    sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
+                    publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
+                )
+                val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).deepInspect(target, durationSec = 10)
+                _deepInspection.value = res
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "deepInspect failed: ${e.message}")
+            } finally {
+                _deepInspectingIds.value = _deepInspectingIds.value - serverId
+            }
+        }
+    }
+
     /**
      * Probe one server through a real sing-box core handshake and update its latency.
      */

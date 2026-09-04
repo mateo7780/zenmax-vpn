@@ -442,15 +442,18 @@ class ProbeCoreRunner(private val context: Context) {
             else -> "❓ نامشخص — ${outcome.error ?: "no error"}"
         }
         // Add DPI hint
+        val isReality = outboundJson.optJSONObject("tls")?.optJSONObject("reality")?.optBoolean("enabled", false) ?: false
         val dpiHint = buildString {
             append(verdict)
             append("\n\n— تحلیل پکت —\n")
-            if (hasRecordFragment) append("• ClientHello دو تیکه شد (record_fragment=true) → SNI تو تیکه ۲ قایم شد. DPI ارزون نمی‌بینه.\n")
+            if (isReality) {
+                append("• Reality=ON → SNI با public_key قایم شده (رمز شده)، DPI نمی‌بینه. record_fragment لازم نیست (برای Reality خاموشه و درسته).\n")
+            } else if (hasRecordFragment) append("• ClientHello دو تیکه شد (record_fragment=true) → SNI تو تیکه ۲ قایم شد. DPI ارزون نمی‌بینه.\n")
             else append("• record_fragment=false → SNI تو تیکه اول لو میره! DPI راحت می‌زنه.\n")
             if (hasTcpFragment) append("• fragment(TCP)=ON → هر پکت TCP تیکه میشه، DPI که reassemble نمی‌کنه گم میشه.\n")
             else append("• fragment(TCP)=OFF (Aggressive خاموش) → فقط TLS تیکه شد، پکت‌های بعدی WS لو میره.\n")
             append("• utls=$utlsFp → ClientHello شبیه ${utlsFp} (مرورگر/اندروید).\n")
-            if (outcome.delayMs > 0) append("• نتیجه: DPI این 1 پکت رو نزد، ولی تستِ 1 ثانیه‌ست — DPI که بعد 15s می‌زنه اینجا معلوم نمیشه.\n")
+            if (outcome.delayMs > 0) append("• نتیجه: DPI این 1 پکت رو نزد، ولی تستِ 1 ثانیه‌ست — DPI که بعد 15s می‌زنه اینجا معلوم نمیشه. برای فهمیدن 🧪 عمیق بزن.\n")
             else append("• نتیجه: DPI همین 1 پکت رو زد — یا SNI لو رفته یا WS بلاکه.\n")
         }
 
@@ -548,5 +551,115 @@ class ProbeCoreRunner(private val context: Context) {
                 udpRelayMode = udpRelayMode,
             )
         }
+    }
+
+    /** Deep 10s test — keeps tunnel open and samples every 1s to catch DPI's delayed RST/throttle. */
+    data class DeepInspection(
+        val serverId: Long,
+        val serverName: String,
+        val host: String,
+        val port: Int,
+        val protocol: String,
+        val verdict: String,
+        val outboundJsonPretty: String,
+        val samples: List<Sample>,
+        val timeline: List<String>,
+    ) {
+        data class Sample(val second: Int, val delayMs: Int, val error: String?)
+    }
+
+    suspend fun deepInspect(target: ProbeTarget, durationSec: Int = 10): DeepInspection = withContext(Dispatchers.IO) {
+        val flags = AppSettings.getConnectionFlags(context)
+        val sb = SingBoxManager(context)
+        val vpnServer = target.toVpnServer()
+        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment)
+        val pretty = try { outboundJson.toString(2) } catch (_: Exception) { outboundJson.toString() }
+        val timeline = mutableListOf<String>()
+        fun log(msg: String) { timeline.add("[${System.currentTimeMillis() % 100000}] $msg"); LogCollector.i(TAG, "[deep] $msg") }
+        log("deepInspect ${target.protocol}/${target.host}:${target.port} sni=${target.sni.ifEmpty{target.hostHeader}} for ${durationSec}s")
+        log("fragment=${flags.enableFragment} reality=${target.publicKey.isNotEmpty()}")
+
+        val samples = mutableListOf<DeepInspection.Sample>()
+        // One probe core kept alive for whole duration, urlTest each second
+        var coreStarted = false
+        try {
+            mutex.withLock {
+                delayMap.clear(); outboundsSnapshot.set(emptyList())
+                startCore(listOf(target))
+                coreStarted = true
+                val client = commandClient
+                if (client == null) {
+                    log("client null — abort")
+                    samples.add(DeepInspection.Sample(0, 0, "client null"))
+                } else {
+                    // Warmup
+                    delay(600)
+                    for (sec in 1..durationSec) {
+                        ensureActive()
+                        val t0 = System.currentTimeMillis()
+                        var delayMs = 0
+                        var err: String? = null
+                        try {
+                            delayMap.remove("p${target.serverId}")
+                            client.urlTest("probe-group")
+                            // poll up to 8s for this sample
+                            val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS
+                            while (System.currentTimeMillis() < deadline) {
+                                val d = delayMap["p${target.serverId}"]
+                                if (d != null) { delayMs = d; break }
+                                delay(100)
+                            }
+                            if (delayMs == 0 && err == null) err = if (delayMs == 0) "timeout/RST" else null
+                        } catch (e: Exception) {
+                            err = e.message
+                            log("sec $sec exception: $err")
+                        }
+                        val took = System.currentTimeMillis() - t0
+                        samples.add(DeepInspection.Sample(sec, delayMs, err))
+                        log("sec $sec → ${if(delayMs>0) "${delayMs}ms" else "FAIL(${err?: "timeout"})"} (took ${took}ms)")
+                        if (sec < durationSec) delay(1000)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            log("deepInspect exception: ${e.message}")
+            if (samples.isEmpty()) samples.add(DeepInspection.Sample(0, 0, e.message))
+        } finally {
+            if (coreStarted) try { stopCore() } catch (_: Exception) {}
+        }
+
+        // Verdict — detect delayed DPI
+        val fails = samples.count { it.delayMs == 0 }
+        val firstFailAt = samples.firstOrNull { it.delayMs == 0 }?.second
+        val maxDelay = samples.filter { it.delayMs>0 }.maxOfOrNull { it.delayMs } ?: 0
+        val minDelay = samples.filter { it.delayMs>0 }.minOfOrNull { it.delayMs } ?: 0
+        val verdict = buildString {
+            append("— تستِ عمیقِ ${durationSec}s —\n")
+            samples.forEach { append("  s${it.second}: ${if(it.delayMs>0) "${it.delayMs}ms" else "FAIL"}${it.error?.let{" ($it)"} ?: ""}\n") }
+            append("\n")
+            when {
+                fails == 0 && maxDelay < 800 -> append("✅ سالمِ پایدار — DPI هیچ ثانیه‌ای نزد. 10/10 ✅ 340-600ms. این سرور زنده‌ست.\n")
+                fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — DPI throttle کرده (max ${maxDelay}ms). تلگرام ممکنه لگ بزنه.\n")
+                fails == 0 && maxDelay > 2000 -> append("⚠️ پایدار ولی دیوونه — throttle شدید (max ${maxDelay}ms).\n")
+                fails in 1..2 && firstFailAt != null && firstFailAt >= 5 -> append("⚠️ DPI تأخیری — ثانیه $firstFailAt به بعد FAIL. DPI بعد ${firstFailAt}s می‌زنه (WS/Reality رو شناخت). با fragment=ON دوباره تست کن.\n")
+                fails >= 3 -> append("❌ DPI زد — $fails/${durationSec} FAIL از ثانیه $firstFailAt. تونل بعد چند ثانیه RST می‌خوره. این سرور مرده‌ست.\n")
+                else -> append("❌ ناپایدار — $fails FAIL.\n")
+            }
+            append("min=${if(minDelay>0) "${minDelay}ms" else "-"} max=${if(maxDelay>0) "${maxDelay}ms" else "-"} fails=$fails/${durationSec}\n")
+            if (fails > 0) append("→ پیشنهاد: Aggressive Fragment رو روشن کن و دوباره 🧪 بزن. اگه بازم FAIL → Reality/sni دیگه امتحان کن.\n")
+            else append("→ سرور زنده‌ست — همینو نگه دار.\n")
+        }
+
+        DeepInspection(
+            serverId = target.serverId,
+            serverName = target.name,
+            host = target.host,
+            port = target.port,
+            protocol = target.protocol,
+            verdict = verdict,
+            outboundJsonPretty = pretty,
+            samples = samples.toList(),
+            timeline = timeline.toList(),
+        )
     }
 }

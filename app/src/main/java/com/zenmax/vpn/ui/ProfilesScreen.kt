@@ -54,7 +54,38 @@ fun ProfilesScreen(
 
     // Packet inspector dialog state
     val inspection by serversVm.inspection.collectAsState()
-    if (inspection != null) {
+    val deepInspection by serversVm.deepInspection.collectAsState()
+    if (deepInspection != null) {
+        AlertDialog(
+            onDismissRequest = { serversVm.clearDeepInspection() },
+            title = { Text("🧪 ${deepInspection!!.serverName} — تست عمیق 10s") },
+            text = {
+                val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("نتیجه عمیق", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep", deepInspection!!.verdict)) }) { Text("کپی") }
+                    }
+                    SelectionContainer { Text(deepInspection!!.verdict, style = MaterialTheme.typography.bodySmall) }
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer { Text("${deepInspection!!.host}:${deepInspection!!.port} • ${deepInspection!!.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep-timeline", deepInspection!!.timeline.joinToString("\n"))) }) { Text("کپی") }
+                    }
+                    SelectionContainer { Column { deepInspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) } } }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep-json", deepInspection!!.outboundJsonPretty)) }) { Text("کپی") }
+                    }
+                    SelectionContainer { Text(deepInspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { serversVm.clearDeepInspection() }) { Text("بستن") } }
+        )
+    } else if (inspection != null) {
         AlertDialog(
             onDismissRequest = { serversVm.clearInspection() },
             title = { Text("🔍 ${inspection!!.serverName}") },
@@ -197,14 +228,17 @@ fun ProfilesScreen(
                             } else {
                                 items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
                                     val isInspecting by serversVm.inspectingIds.collectAsState()
+                                    val isDeepInspecting by serversVm.deepInspectingIds.collectAsState()
                                     ServerRow(
                                         server = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
                                         isInspecting = isInspecting.contains(s.id),
+                                        isDeepInspecting = isDeepInspecting.contains(s.id),
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
-                                        onInspect = { serversVm.inspectPacket(s.id) }
+                                        onInspect = { serversVm.inspectPacket(s.id) },
+                                        onDeepInspect = { serversVm.deepInspectPacket(s.id) }
                                     )
                                 }
                             }
@@ -227,7 +261,7 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isInspecting: Boolean, onSelect: () -> Unit, onTest: () -> Unit, onInspect: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isInspecting: Boolean, isDeepInspecting: Boolean, onSelect: () -> Unit, onTest: () -> Unit, onInspect: () -> Unit, onDeepInspect: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
@@ -260,10 +294,14 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isI
                 Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             if (isSelected) Badge { Text("active") }
-            Spacer(Modifier.width(6.dp))
-            IconButton(onClick = onInspect, enabled = !isInspecting, modifier = Modifier.size(32.dp)) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onInspect, enabled = !isInspecting && !isDeepInspecting, modifier = Modifier.size(30.dp)) {
                 if (isInspecting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Text("🔍", style = MaterialTheme.typography.labelLarge)
+                else Text("🔍", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(onClick = onDeepInspect, enabled = !isInspecting && !isDeepInspecting, modifier = Modifier.size(30.dp)) {
+                if (isDeepInspecting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                else Text("🧪", style = MaterialTheme.typography.labelMedium)
             }
             FilledTonalButton(
                 onClick = onTest,
