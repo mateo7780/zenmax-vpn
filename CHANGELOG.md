@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.76] - 2026-09-04
+
+### Fixed — 🧪 SOCKS real fetch — تضمینی (DPI فریب urlTest رو لو میده)
+
+- **مشکل:** `🧪 1.0.75` با `urlTest داخلی sing-box` می‌زد → DPI اونو پاس میداد ولی `گوگل واقعی از TUN` رو می‌زد. برای همین `tgfree` شد `10/10 ✅` ولی تو گفتی `حتی گوگل هم باز نمیشه` — همون فریبی که گفتی.
+- **حل تضمینی:** `🧪` حالا `SOCKS 127.0.0.1:<port>` واقعی باز می‌کنه و با `OkHttp` درست مثل `Chrome` از همون تونل `GET https://www.gstatic.com/generate_204` می‌زنه. هر چی `DPI` به `VPN واقعی` بزنه به اینم می‌زنه — دیگه گول نمی‌خوریم.
+- **نتیجه:** اگه `🧪 10/10 ✅` شد → `VPN` هم گوگل/تلگرام رو باز می‌کنه. اگه `s3 FAIL` شد → همون `فریب پینگ` لو رفت. `fragment` برای `Reality` بی‌اثره (همون که تست کردی).
+
 ## [1.0.75] - 2026-09-04
 
 ### Added — 🧪 Deep 10s test — real packet sustain (DPI delayed kill)
