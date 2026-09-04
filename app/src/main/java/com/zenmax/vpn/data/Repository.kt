@@ -280,6 +280,71 @@ class Repository(
         }
     }
 
+    /**
+     * Stage 2 of the unified pipeline — quick 3-URL SOCKS check (one sample per
+     * URL) for the Top-K fastest alive servers of a profile.
+     * Dead servers never enter here; each check is ~4s with early exit.
+     * Calls [onResult] progressively per server: (serverId, shortLabel, fullVerdict).
+     */
+    suspend fun testDeepForTopK(
+        profileId: Long,
+        topK: Int = 12,
+        onResult: suspend (serverId: Long, label: String, verdict: String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
+        val alive = serverDao.getByProfile(profileId)
+            .filter { it.latencyMs > 0 && !it.isFakeInfo() }
+            .sortedBy { it.latencyMs }
+            .take(topK)
+        if (alive.isEmpty()) return@withContext
+        val runner = ProbeCoreRunner(ctx)
+        for (s in alive) {
+            kotlinx.coroutines.ensureActive()
+            try {
+                val target = ProbeCoreRunner.ProbeTarget(
+                    serverId = s.id,
+                    name = s.name,
+                    host = s.host,
+                    port = s.port,
+                    protocol = s.normalizedProtocol,
+                    uuid = s.uuid ?: "",
+                    password = s.password ?: s.uuid ?: "",
+                    method = s.method ?: "",
+                    network = s.network ?: "tcp",
+                    headerType = s.headerType ?: "",
+                    hostHeader = s.hostHeader ?: "",
+                    path = s.path ?: "",
+                    tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+                    sni = s.sni ?: "",
+                    insecure = s.insecure || s.allowInsecure,
+                    alpn = s.alpnOverride ?: s.alpn ?: "",
+                    fingerprint = s.fingerprint ?: "",
+                    publicKey = s.publicKey ?: "",
+                    shortId = s.shortId ?: "",
+                    flow = s.flow ?: "",
+                    alterId = s.alterId,
+                    security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                    obfs = s.obfs ?: "",
+                    obfsPassword = s.obfsPassword ?: "",
+                    congestionControl = s.congestionControl ?: "",
+                    udpRelayMode = s.udpRelayMode ?: "",
+                )
+                val deep = runner.deepInspect(target, durationSec = 3)
+                val fails = deep.samples.count { it.delayMs == 0 }
+                val byUrl = deep.samples.groupBy { it.url }
+                val deadUrl = byUrl.any { (_, v) -> v.isNotEmpty() && v.all { it.delayMs == 0 } }
+                val label = when {
+                    fails == 0 -> "✅"
+                    deadUrl || fails >= 2 -> "❌"
+                    else -> "⚠️"
+                }
+                onResult(s.id, label, deep.verdict)
+            } catch (e: Exception) {
+                LogCollector.e("Repository", "quick deep ${s.id} failed: ${e.message}")
+            }
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     private fun extractHost(url: String): String =

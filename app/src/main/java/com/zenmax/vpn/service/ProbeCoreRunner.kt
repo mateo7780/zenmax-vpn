@@ -42,7 +42,7 @@ class ProbeCoreRunner(private val context: Context) {
 
     companion object {
         private const val TAG = "ProbeCoreRunner"
-        private const val URLTEST_TIMEOUT_MS = 8_000L
+        private const val URLTEST_TIMEOUT_MS = 5_000L
         private const val MAX_SERVERS_PER_RUN = 60
         private const val PARALLEL_URLTEST = 8
         @Volatile private var libboxSetupDone = false
@@ -114,24 +114,29 @@ class ProbeCoreRunner(private val context: Context) {
             if (client == null) {
                 return@withContext chunk.map { ProbeOutcome(it.serverId, 0, "client null") }
             }
-            delay(600)
             try {
                 client.urlTest("probe-group")
                 LogCollector.i(TAG, "urlTest probe-group triggered for ${chunk.size} servers")
             } catch (e: Exception) {
                 LogCollector.e(TAG, "urlTest probe-group failed: ${e.message}")
             }
-            val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS + 4000L
+            val startMs = System.currentTimeMillis()
+            val deadline = startMs + URLTEST_TIMEOUT_MS + 2000L
             var lastLog = 0L
+            var lastAlive = -1
+            var lastChangeMs = startMs
             while (System.currentTimeMillis() < deadline) {
                 ensureActive()
                 val alive = chunk.count { (delayMap["p${it.serverId}"] ?: 0) > 0 }
                 val now = System.currentTimeMillis()
+                if (alive != lastAlive) { lastAlive = alive; lastChangeMs = now }
                 if (now - lastLog > 1500) {
                     LogCollector.d(TAG, "poll: $alive/${chunk.size} alive so far")
                     lastLog = now
                 }
                 if (alive == chunk.size && alive > 0) break
+                // Adaptive exit: after 4s, if no new alive for 1.2s, dead ones won't come
+                if (now - startMs > 4000 && now - lastChangeMs > 1200) break
                 delay(400)
             }
             // Build results from delayMap / snapshot
@@ -595,12 +600,14 @@ class ProbeCoreRunner(private val context: Context) {
         val samples = mutableListOf<DeepInspection.Sample>()
         var coreStarted = false
         // OkHttp via SOCKS — same path as real VPN TUN, catches DPI that lets urlTest pass but kills real traffic
+        // Quick bulk mode (durationSec<=3): shorter timeouts so dead servers fail fast
+        val isQuick = durationSec <= 3
         val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
         val okClient = okhttp3.OkHttpClient.Builder()
             .proxy(proxy)
-            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(7, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(7, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(if (isQuick) 3 else 5, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(if (isQuick) 4 else 7, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(if (isQuick) 4 else 7, java.util.concurrent.TimeUnit.SECONDS)
             .proxyAuthenticator { _, response -> null }
             .build()
 
@@ -621,8 +628,8 @@ class ProbeCoreRunner(private val context: Context) {
                 while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
                 if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
                 coreStarted = true
-                delay(800) // let core settle
-
+                delay(if (isQuick) 300 else 800) // let core settle
+                var consecutiveFails = 0
                 for (sec in 1..durationSec) {
                     ensureActive()
                     val (urlName, url, expect) = DEEP_URLS[(sec - 1) % DEEP_URLS.size]
@@ -646,6 +653,12 @@ class ProbeCoreRunner(private val context: Context) {
                     if (delayMs == 0 && err == null) err = "timeout/RST"
                     samples.add(DeepInspection.Sample(sec, urlName, delayMs, err))
                     log("sec $sec [$urlName] → ${if(delayMs>0) "${delayMs}ms" else "FAIL(${err?: "timeout"})"} (took ${took}ms) via SOCKS")
+                    if (delayMs > 0) consecutiveFails = 0 else consecutiveFails++
+                    // Quick mode early exit: 2 consecutive FAILs = dead, skip remaining samples
+                    if (isQuick && consecutiveFails >= 2 && sec >= 2) {
+                        log("early exit: $consecutiveFails consecutive FAILs — server dead, skipping rest")
+                        break
+                    }
                     if (sec < durationSec) delay(1000)
                 }
             }

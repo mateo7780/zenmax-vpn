@@ -52,9 +52,9 @@ fun ProfilesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
 
-    // Packet inspector dialog state
-    val inspection by serversVm.inspection.collectAsState()
+    // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
+    val deepLabels by profilesVm.deepLabels.collectAsState()
     if (deepInspection != null) {
         AlertDialog(
             onDismissRequest = { serversVm.clearDeepInspection() },
@@ -84,55 +84,6 @@ fun ProfilesScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { serversVm.clearDeepInspection() }) { Text("بستن") } }
-        )
-    } else if (inspection != null) {
-        AlertDialog(
-            onDismissRequest = { serversVm.clearInspection() },
-            title = { Text("🔍 ${inspection!!.serverName}") },
-            text = {
-                val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("نتیجه", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("verdict", inspection!!.verdict))
-                        }) { Text("کپی") }
-                    }
-                    SelectionContainer { Text(inspection!!.verdict, style = MaterialTheme.typography.bodySmall) }
-                    Spacer(Modifier.height(8.dp))
-                    SelectionContainer {
-                        Text("${inspection!!.host}:${inspection!!.port} • ${inspection!!.protocol} • delay=${if (inspection!!.delayMs>0) "${inspection!!.delayMs}ms" else "failed"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    SelectionContainer {
-                        Column {
-                            Text("SNI=${inspection!!.sni}  net=${inspection!!.network} path=${inspection!!.path}", style = MaterialTheme.typography.labelSmall)
-                            Text("utls=${inspection!!.utlsFingerprint}  record_fragment=${inspection!!.recordFragment}  fragment=${inspection!!.tcpFragment}", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("timeline", inspection!!.timeline.joinToString("\n")))
-                        }) { Text("کپی") }
-                    }
-                    SelectionContainer {
-                        Column { inspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) } }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("outbound", inspection!!.outboundJsonPretty))
-                        }) { Text("کپی") }
-                    }
-                    SelectionContainer {
-                        Text(inspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { serversVm.clearInspection() }) { Text("بستن") } }
         )
     }
 
@@ -227,18 +178,13 @@ fun ProfilesScreen(
                                 }
                             } else {
                                 items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
-                                    val isInspecting by serversVm.inspectingIds.collectAsState()
-                                    val isDeepInspecting by serversVm.deepInspectingIds.collectAsState()
                                     ServerRow(
                                         server = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
-                                        isInspecting = isInspecting.contains(s.id),
-                                        isDeepInspecting = isDeepInspecting.contains(s.id),
+                                        deepLabel = deepLabels[s.id],
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
-                                        onInspect = { serversVm.inspectPacket(s.id) },
-                                        onDeepInspect = { serversVm.deepInspectPacket(s.id) }
                                     )
                                 }
                             }
@@ -261,11 +207,11 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isInspecting: Boolean, isDeepInspecting: Boolean, onSelect: () -> Unit, onTest: () -> Unit, onInspect: () -> Unit, onDeepInspect: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
-        server.latencyMs > 0 -> "${server.latencyMs}ms"
+        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}"
         server.latencyMs == 0 -> "failed"
         else -> "—"
     }
@@ -295,14 +241,6 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isI
             }
             if (isSelected) Badge { Text("active") }
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onInspect, enabled = !isInspecting && !isDeepInspecting, modifier = Modifier.size(30.dp)) {
-                if (isInspecting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Text("🔍", style = MaterialTheme.typography.labelMedium)
-            }
-            IconButton(onClick = onDeepInspect, enabled = !isInspecting && !isDeepInspecting, modifier = Modifier.size(30.dp)) {
-                if (isDeepInspecting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Text("🧪", style = MaterialTheme.typography.labelMedium)
-            }
             FilledTonalButton(
                 onClick = onTest,
                 enabled = !isTesting,

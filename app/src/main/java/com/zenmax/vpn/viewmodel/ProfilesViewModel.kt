@@ -130,6 +130,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
+    /** Stage-2 quick verdicts: serverId -> ✅/⚠️/❌ (Top-K of the last bulk probe). */
+    private val _deepLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val deepLabels: StateFlow<Map<Long, String>> = _deepLabels
+
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -188,6 +192,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val job = launch {
             _isProbing.value = true
             _probeError.value = null
+            _deepLabels.value = emptyMap()
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
@@ -216,6 +221,17 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         throw IllegalStateException("Server test failed: $msg", e)
                     }
+                }
+                // Stage 2 (background refine): quick 3-URL check for Top-12 alive.
+                // Stage-1 latencies are already visible; labels refine progressively.
+                try {
+                    repo.testDeepForTopK(profileId = profileId, topK = 12) { id, label, _ ->
+                        _deepLabels.value = _deepLabels.value + (id to label)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "stage-2 quick deep failed: ${e.message}")
                 }
                 if (autoSelectFastest) {
                     // Smart-Connect: DO NOT touch DB selection here — let NavigationRoot's

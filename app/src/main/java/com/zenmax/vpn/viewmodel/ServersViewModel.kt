@@ -162,14 +162,34 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Probe one server through a real sing-box core handshake and update its latency.
+     * Single manual test (one button): fast single handshake first; if alive,
+     * auto-continues with a quick 3-sample SOCKS check and opens the verdict
+     * dialog. Dead servers finish after step 1 (~2s), alive take ~6s total.
      */
     fun testSingleServer(serverId: Long) {
         if (_singleTestingIds.value.contains(serverId)) return
         viewModelScope.launch {
             _singleTestingIds.value = _singleTestingIds.value + serverId
             try {
-                Repository(db, ctx).testSingleServerReal(serverId)
+                val delayMs = Repository(db, ctx).testSingleServerReal(serverId)
+                if (delayMs > 0) {
+                    try {
+                        val dao = db.serverDao()
+                        val s = dao.getById(serverId) ?: return@launch
+                        val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
+                            serverId = s.id, name = s.name, host = s.host, port = s.port,
+                            protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
+                            method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
+                            hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
+                            sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
+                            publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
+                        )
+                        val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).deepInspect(target, durationSec = 3)
+                        _deepInspection.value = res
+                    } catch (e: Exception) {
+                        LogCollector.e("ServersViewModel", "single quick deep failed: ${e.message}")
+                    }
+                }
             } finally {
                 _singleTestingIds.value = _singleTestingIds.value - serverId
             }
