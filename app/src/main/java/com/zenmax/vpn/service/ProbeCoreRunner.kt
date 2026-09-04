@@ -349,7 +349,7 @@ class ProbeCoreRunner(private val context: Context) {
             // RC-cache: isolate from VPN's cache.db — even with enabled=false,
             // sing-box 1.14 still touches the global workingPath and can hit the
             // VPN-held file lock. Use a per-probe isolated path + disabled.
-            val probeCachePath = java.io.File(context.cacheDir, "probe-cache-\${System.currentTimeMillis()}.db").absolutePath
+            val probeCachePath = java.io.File(context.cacheDir, "probe-cache-${System.currentTimeMillis()}.db").absolutePath
             put("experimental", JSONObject().apply {
                 put("cache_file", JSONObject().apply {
                     put("enabled", false)
@@ -658,6 +658,7 @@ class ProbeCoreRunner(private val context: Context) {
         }
 
         // Verdict — per-URL breakdown catches half-dead servers (pass gstatic, fail example/cloudflare)
+        val coreCrashed = samples.size == 1 && samples[0].url == "core" // startOrReloadService failed — probe itself broke, NOT the server
         val fails = samples.count { it.delayMs == 0 }
         val urlStats = DEEP_URLS.map { (name, _, _) ->
             val mine = samples.filter { it.url == name }
@@ -673,13 +674,14 @@ class ProbeCoreRunner(private val context: Context) {
             samples.forEach { append("  s${it.second} [${it.url}]: ${if(it.delayMs>0) "${it.delayMs}ms" else "FAIL"}${it.error?.let{ " ($it)" } ?: ""}\n") }
             append("\n")
             when {
-                fails == durationSec && samples.all { it.error?.contains("timeout", true) == true } ->
-                    append("☠️ تونل اصلاً بالا نیامد — سرور/پورت مرده یا بلاک (همه timeout). پینگ هم نخورده؛ حذفش کن.\n($perUrl)\n")
+                coreCrashed -> append("⚙️ خطایِ خودِ تست — هسته‌ی probe بالا نیامد (cache-file timeout / تداخل با هسته‌ی VPN).\nهیچ پکتی زده نشد — در باره‌ی سرور نظری نمیدیم. یه بار دیگه 🧪 بزن (یا VPN رو قطع کن و تست کن). ${samples[0].error ?: ""}\n")
                 deadUrls.isNotEmpty() -> append("❌ سرورِ نصفه-مرده — این URLها کلا بلاک‌ن: ${deadUrls.joinToString()} ($perUrl)\nهمون فریبِ tgfree: probe رو پاس میده ولی وبِ واقعی رو می‌کُشه. سرور رو حذف کن.\n")
                 fails == 0 && maxDelay < 800 -> append("✅ سالمِ تضمینی (SOCKS×3URL) — هر ۳ شبکه (گوگل+IANA+کلودفلر) پاس شد. $perUrl\nDPI هیچ ثانیه‌ای نزد — این سرور واقعاً کار می‌کنه.\n")
                 fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — throttle (max ${maxDelay}ms). $perUrl\n")
                 fails == 0 && maxDelay > 2000 -> append("⚠️ throttle شدید (max ${maxDelay}ms). $perUrl\n")
                 fails in 1..2 -> append("⚠️ DPI تأخیری — $fails FAIL از ثانیه $firstFailAt. $perUrl\n")
+                fails == durationSec && samples.all { it.error?.contains("timeout", true) == true } ->
+                    append("☠️ تونل اصلاً بالا نیامد — سرور/پورت مرده یا بلاک (همه timeout). پینگ هم نخورده؛ حذفش کن.\n($perUrl)\n")
                 else -> append("❌ ناپایدار — $fails/${durationSec} FAIL از ثانیه $firstFailAt. $perUrl\nسرور مرده‌ست، حذفش کن.\n")
             }
             append("min=${if(minDelay>0) "${minDelay}ms" else "-"} max=${if(maxDelay>0) "${maxDelay}ms" else "-"} fails=$fails/$durationSec via SOCKS 127.0.0.1:$socksPort\n")

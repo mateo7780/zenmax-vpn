@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.79] - 2026-09-04
+
+### Fixed — ⚙️ حکمِ جدید «خطایِ خودِ تست» + ریشه‌ی cache-file
+
+- **باگِ 1.0.78:** `start or reload service: initialize cache-file: timeout` (هسته‌ی probe بالا نیامد) را verdictِ «نصفه-مرده» می‌گرفت و کاربر را به حذفِ سرورِ زنده تشویق می‌کرد — دو بار دیده شد روی `88.198.82.147/148` (زنده).
+- **ریشه:** مسیرِ probe-cache به‌خاطرِ escape‌ی اشتباهِ `\${...}` داخل string literal، با نامِ ثابت `probe-cache-${...}.db` ساخته می‌شد — همه‌ی probeها روی **همان یک فایل** قفل می‌شدند؛ وقتی هسته‌ی VPN هم زنده است، فایل‌لاک timeout میدهد.
+- **حل:** escape درست شد → هر probe مسیرِ یکتای خودش (`probe-cache-<millis>.db`). + verdictِ جدید `⚙️ خطایِ خودِ تست — هیچ پکتی زده نشد، درباره‌ی سرور نظری نمیدیم؛ دوباره 🧪 بزن` که دیگر هیچ‌وقت حکمِ مرگِ سرور را از خرابیِ تست نمی‌دهد.
+
 ## [1.0.78] - 2026-09-04
 
 ### Fixed — 🧪 verdict جدید «تونل بالا نیامد» + اشتباهِ سرورهایِ هم‌نام
