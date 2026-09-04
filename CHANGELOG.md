@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.80] - 2026-09-04
+
+### Fixed — ✅ حکمِ «سالم با لغزشِ اولیه» — دیگر سرورِ خوب حکمِ بد نمی‌گیرد
+
+- **کیسِ 88.198.82.153:** `s2 [example] FAIL timeout` ولی بعدش `example=2/3` و همه‌ی ۳ شبکه پاس شدند، `tail` سریع (`min=136-195ms`) → این «گرم‌شدنِ اولین اتصال/اولین DNS» است، نه DPI. verdict قبلی اشتباه می‌گفت «⚠️ DPI تأخیری».
+- **حل:** اگر ۱-۲ FAIL باشد ولی **هر ۳ شبکه حداقل یک بار پاس شوند** و `tail` سریع باشد → `✅ سالم — لغزشِ اولیه که جبران شد`. DPI تأخیریِ واقعی (الگوی تکرارشونده/بدترشونده) همچنان ⚠️ می‌ماند.
+
 ## [1.0.79] - 2026-09-04
 
 ### Fixed — ⚙️ حکمِ جدید «خطایِ خودِ تست» + ریشه‌ی cache-file

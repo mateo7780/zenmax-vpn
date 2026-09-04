@@ -679,7 +679,13 @@ class ProbeCoreRunner(private val context: Context) {
                 fails == 0 && maxDelay < 800 -> append("✅ سالمِ تضمینی (SOCKS×3URL) — هر ۳ شبکه (گوگل+IANA+کلودفلر) پاس شد. $perUrl\nDPI هیچ ثانیه‌ای نزد — این سرور واقعاً کار می‌کنه.\n")
                 fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — throttle (max ${maxDelay}ms). $perUrl\n")
                 fails == 0 && maxDelay > 2000 -> append("⚠️ throttle شدید (max ${maxDelay}ms). $perUrl\n")
-                fails in 1..2 -> append("⚠️ DPI تأخیری — $fails FAIL از ثانیه $firstFailAt. $perUrl\n")
+                fails in 1..2 -> {
+                    val everyUrlPassed = urlStats.all { (_, pt) -> pt.first > 0 }
+                    if (everyUrlPassed && minDelay in 1..399)
+                        append("✅ سالم — ${fails} لغزشِ اولیه (گرم‌شدن تونل/اولین DNS) که فوری جبران شد. $perUrl\nهمه‌ی ۳ شبکه حداقل یک بار پاس شدند و tail سریعه (min=${minDelay}ms) — این سرور usable ـه.\n")
+                    else
+                        append("⚠️ DPI تأخیری — $fails FAIL از ثانیه $firstFailAt. $perUrl\n")
+                }
                 fails == durationSec && samples.all { it.error?.contains("timeout", true) == true } ->
                     append("☠️ تونل اصلاً بالا نیامد — سرور/پورت مرده یا بلاک (همه timeout). پینگ هم نخورده؛ حذفش کن.\n($perUrl)\n")
                 else -> append("❌ ناپایدار — $fails/${durationSec} FAIL از ثانیه $firstFailAt. $perUrl\nسرور مرده‌ست، حذفش کن.\n")
