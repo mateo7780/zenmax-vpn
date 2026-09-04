@@ -8,6 +8,7 @@ import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -299,7 +300,7 @@ class Repository(
         if (alive.isEmpty()) return@withContext
         val runner = ProbeCoreRunner(ctx)
         for (s in alive) {
-            kotlinx.coroutines.ensureActive()
+            ensureActive()
             try {
                 val target = ProbeCoreRunner.ProbeTarget(
                     serverId = s.id,
