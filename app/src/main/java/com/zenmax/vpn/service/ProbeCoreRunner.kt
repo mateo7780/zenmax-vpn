@@ -568,8 +568,15 @@ class ProbeCoreRunner(private val context: Context) {
         val samples: List<Sample>,
         val timeline: List<String>,
     ) {
-        data class Sample(val second: Int, val delayMs: Int, val error: String?)
+        data class Sample(val second: Int, val url: String, val delayMs: Int, val error: String?)
     }
+
+    /** 3 URLs from 3 different networks — catches half-dead servers that only pass the probe URL (tgfree case). */
+    private val DEEP_URLS = listOf(
+        Triple("gstatic", "https://www.gstatic.com/generate_204", 204),
+        Triple("example", "https://example.com", 200),
+        Triple("cloudflare", "https://www.cloudflare.com/cdn-cgi/trace", 200),
+    )
 
     suspend fun deepInspect(target: ProbeTarget, durationSec: Int = 10): DeepInspection = withContext(Dispatchers.IO) {
         val flags = AppSettings.getConnectionFlags(context)
@@ -580,7 +587,7 @@ class ProbeCoreRunner(private val context: Context) {
         val timeline = mutableListOf<String>()
         fun log(msg: String) { timeline.add("[${System.currentTimeMillis() % 100000}] $msg"); LogCollector.i(TAG, "[deep] $msg") }
         log("deepInspect SOCKS ${target.protocol}/${target.host}:${target.port} sni=${target.sni.ifEmpty{target.hostHeader}} for ${durationSec}s")
-        log("fragment=${flags.enableFragment} reality=${target.publicKey.isNotEmpty()} — real SOCKS fetch via OkHttp (same path as VPN)")
+        log("fragment=${flags.enableFragment} reality=${target.publicKey.isNotEmpty()} — real SOCKS fetch via OkHttp, 3 URLs rotating: ${DEEP_URLS.joinToString("+"){it.first}} (same path as VPN)")
         val socksPort = findFreePort()
         log("SOCKS port=$socksPort")
         val config = buildProbeConfig(listOf(target), socksPort)
@@ -618,15 +625,16 @@ class ProbeCoreRunner(private val context: Context) {
 
                 for (sec in 1..durationSec) {
                     ensureActive()
+                    val (urlName, url, expect) = DEEP_URLS[(sec - 1) % DEEP_URLS.size]
                     val t0 = System.currentTimeMillis()
                     var delayMs = 0
                     var err: String? = null
                     try {
-                        val req = okhttp3.Request.Builder().url("https://www.gstatic.com/generate_204").header("User-Agent", "Mozilla/5.0").build()
+                        val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
                         val resp = okClient.newCall(req).execute()
                         val code = resp.code
                         resp.close()
-                        if (code == 204) delayMs = (System.currentTimeMillis() - t0).toInt()
+                        if (code == expect) delayMs = (System.currentTimeMillis() - t0).toInt()
                         else { err = "http $code"; delayMs = 0 }
                     } catch (e: Exception) {
                         err = e.message?.take(120) ?: e.toString().take(120)
@@ -636,39 +644,43 @@ class ProbeCoreRunner(private val context: Context) {
                     }
                     val took = System.currentTimeMillis() - t0
                     if (delayMs == 0 && err == null) err = "timeout/RST"
-                    samples.add(DeepInspection.Sample(sec, delayMs, err))
-                    log("sec $sec → ${if(delayMs>0) "${delayMs}ms" else "FAIL(${err?: "timeout"})"} (took ${took}ms) via SOCKS")
+                    samples.add(DeepInspection.Sample(sec, urlName, delayMs, err))
+                    log("sec $sec [$urlName] → ${if(delayMs>0) "${delayMs}ms" else "FAIL(${err?: "timeout"})"} (took ${took}ms) via SOCKS")
                     if (sec < durationSec) delay(1000)
                 }
             }
         } catch (e: Exception) {
             log("deepInspect exception: ${e.message}")
-            if (samples.isEmpty()) samples.add(DeepInspection.Sample(0, 0, e.message?.take(120)))
+            if (samples.isEmpty()) samples.add(DeepInspection.Sample(0, "core", 0, e.message?.take(120)))
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
             if (coreStarted) try { stopCore() } catch (_: Exception) {}
         }
 
-        // Verdict — detect delayed DPI
+        // Verdict — per-URL breakdown catches half-dead servers (pass gstatic, fail example/cloudflare)
         val fails = samples.count { it.delayMs == 0 }
+        val urlStats = DEEP_URLS.map { (name, _, _) ->
+            val mine = samples.filter { it.url == name }
+            name to (mine.size - mine.count { it.delayMs == 0 }) to mine.size // (name, pass) to total
+        }
+        val deadUrls = urlStats.filter { it.first.second == 0 }.map { it.first.first } // URL name whose pass-count is 0
         val firstFailAt = samples.firstOrNull { it.delayMs == 0 }?.second
         val maxDelay = samples.filter { it.delayMs>0 }.maxOfOrNull { it.delayMs } ?: 0
         val minDelay = samples.filter { it.delayMs>0 }.minOfOrNull { it.delayMs } ?: 0
+        val perUrl = urlStats.joinToString("  ") { (np, total) -> "${np.first}=${np.second}/${total}" }
         val verdict = buildString {
-            append("— تستِ عمیقِ واقعی (SOCKS) ${durationSec}s —\n")
-            samples.forEach { append("  s${it.second}: ${if(it.delayMs>0) "${it.delayMs}ms" else "FAIL"}${it.error?.let{ " ($it)"} ?: ""}\n") }
+            append("— تستِ عمیقِ واقعی (SOCKS×3URL) ${durationSec}s —\n")
+            samples.forEach { append("  s${it.second} [${it.url}]: ${if(it.delayMs>0) "${it.delayMs}ms" else "FAIL"}${it.error?.let{ " ($it)" } ?: ""}\n") }
             append("\n")
             when {
-                fails == 0 && maxDelay < 800 -> append("✅ سالمِ پایدار (SOCKS) — DPI هیچ ثانیه‌ای نزد. 10/10 ✅. این سرور از مسیر واقعی هم زنده‌ست — VPN هم کار می‌کنه.\n")
-                fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند (SOCKS) — DPI throttle کرده (max ${maxDelay}ms).\n")
-                fails == 0 && maxDelay > 2000 -> append("⚠️ پایدار ولی دیوونه (SOCKS) — throttle شدید (max ${maxDelay}ms).\n")
-                fails in 1..2 -> append("⚠️ DPI تأخیری (SOCKS) — $fails FAIL از ثانیه $firstFailAt. همون فریبی که گفتی: پینگ میده ولی ترافیک واقعی رو می‌زنه.\n")
-                fails >= 3 -> append("❌ DPI زد (SOCKS) — $fails/${durationSec} FAIL از ثانیه $firstFailAt. تونلِ واقعی RST می‌خوره. این سرور مرده‌ست.\n")
-                else -> append("❌ ناپایدار (SOCKS) — $fails FAIL.\n")
+                deadUrls.isNotEmpty() -> append("❌ سرورِ نصفه-مرده — این URLها کلا بلاک‌ن: ${deadUrls.joinToString()} ($perUrl)\nهمون فریبِ tgfree: probe رو پاس میده ولی وبِ واقعی رو می‌کُشه. سرور رو حذف کن.\n")
+                fails == 0 && maxDelay < 800 -> append("✅ سالمِ تضمینی (SOCKS×3URL) — هر ۳ شبکه (گوگل+IANA+کلودفلر) پاس شد. $perUrl\nDPI هیچ ثانیه‌ای نزد — این سرور واقعاً کار می‌کنه.\n")
+                fails == 0 && maxDelay in 800..2000 -> append("⚠️ پایدار ولی کند — throttle (max ${maxDelay}ms). $perUrl\n")
+                fails == 0 && maxDelay > 2000 -> append("⚠️ throttle شدید (max ${maxDelay}ms). $perUrl\n")
+                fails in 1..2 -> append("⚠️ DPI تأخیری — $fails FAIL از ثانیه $firstFailAt. $perUrl\n")
+                else -> append("❌ ناپایدار — $fails/${durationSec} FAIL از ثانیه $firstFailAt. $perUrl\nسرور مرده‌ست، حذفش کن.\n")
             }
-            append("min=${if(minDelay>0) "${minDelay}ms" else "-"} max=${if(maxDelay>0) "${maxDelay}ms" else "-"} fails=$fails/${durationSec} via SOCKS 127.0.0.1:$socksPort\n")
-            if (fails > 0) append("→ این همون باگیه که گفتی: urlTest داخلی پاس میشد ولی گوگل واقعی نه — حالا لو رفت. سرور رو حذف کن.\n")
-            else append("→ سرور از مسیر واقعی هم زنده‌ست.\n")
+            append("min=${if(minDelay>0) "${minDelay}ms" else "-"} max=${if(maxDelay>0) "${maxDelay}ms" else "-"} fails=$fails/$durationSec via SOCKS 127.0.0.1:$socksPort\n")
         }
 
         DeepInspection(

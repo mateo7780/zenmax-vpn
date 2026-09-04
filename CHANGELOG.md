@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.77] - 2026-09-04
+
+### Fixed — 🧪 3-URL deep test — سرورِ نصفه-مرده رو تضمینی می‌گیره
+
+- **لو رفتنِ tgfree:** تست کردی — با VPN فقط `gstatic` → `204 ✅` ولی `google.com`/`example.com`/`cloudflare` همه `000 ❌` (بدون VPN همه `200 ✅`). یعنی سرورِ `tgfree` فقط probe-URL رو جواب میده و بقیه‌ی وب رو `EOF` می‌کنه — `سرورِ نصفه-مرده`، نه DPI.
+- **حل:** `🧪` حالا هر ثانیه یکی از **۳ URL از ۳ شبکه‌ی جدا** رو می‌زنه (چرخشی): `gstatic` (گوگل) + `example.com` (IANA) + `cloudflare/cdn-cgi/trace` (کلودفلر). سروری که فقط یکی رو سفید کرده → `❌ سرورِ نصفه-مرده — این URLها کلا بلاک‌ن: ...` و بندازش دور.
+- **verdict جدید:** `✅ سالمِ تضمینی (SOCKS×3URL) — هر ۳ شبکه (گوگل+IANA+کلودفلر) پاس شد` / `❌ سرورِ نصفه-مرده (URLهای مرده لیست میشن)` / throttle و DPI تأخیری هم گزارش میشه. هر sample اسم URLش رو هم نشون میده: `s1 [gstatic]: 383ms`.
+- **Auto هنوز سریع:** تستِ سریعِ همه‌ی سرورها همون `gstatic` می‌مونه؛ فقط `🧪` که خودت می‌زنی ۳-URL میشه.
+
 ## [1.0.76] - 2026-09-04
 
 ### Fixed — 🧪 SOCKS real fetch — تضمینی (DPI فریب urlTest رو لو میده)

@@ -58,7 +58,7 @@ fun ProfilesScreen(
     if (deepInspection != null) {
         AlertDialog(
             onDismissRequest = { serversVm.clearDeepInspection() },
-            title = { Text("🧪 ${deepInspection!!.serverName} — تست عمیق 10s") },
+            title = { Text("🧪 ${deepInspection!!.serverName} — تست عمیق 3-URL") },
             text = {
                 val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {

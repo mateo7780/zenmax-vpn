@@ -131,7 +131,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Deep 10s inspector — 🧪 real packet sustain test. */
+    /** Deep inspector — 🧪 real SOCKS fetch, 3 URLs rotating (gstatic+example+cloudflare). */
     private val _deepInspection = MutableStateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?>(null)
     val deepInspection: StateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?> = _deepInspection
     private val _deepInspectingIds = MutableStateFlow<Set<Long>>(emptySet())
