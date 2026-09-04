@@ -160,7 +160,9 @@ class Repository(
         if (realServers.size != servers.size) {
             LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
         }
-        serverDao.resetLatenciesForProfile(profileId)
+        // DO NOT reset latencies up-front — if probe fails mid-way all pings would
+        // become 0 and fastestReachable would stay null forever. Each outcome
+        // overwrites its own slot via updateProbeResult (including 0 for dead).
         val CHUNK = 60
         val runner = ProbeCoreRunner(ctx)
         try {

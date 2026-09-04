@@ -61,8 +61,8 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val probingIds by profilesVm.probingProfileIds.collectAsState()
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
-    // Keep isAutoEnabled reactive — SharedPreferences listener
-    LaunchedEffect(Unit) {
+    // Keep isAutoEnabled reactive — STRONG ref via DisposableEffect (fixes WeakReference GC bug)
+    androidx.compose.runtime.DisposableEffect(ctx) {
         val prefs = ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == com.zenmax.vpn.ui.AppSettings.KEY_AUTO_CONNECT) {
@@ -70,8 +70,8 @@ fun NavigationRoot(app: ZenMaxApplication) {
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
-        // also poll once to ensure initial value after attach
         isAutoEnabled = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap

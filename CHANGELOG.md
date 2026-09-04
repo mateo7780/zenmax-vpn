@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.69] - 2026-09-03
+
+### Fixed — Auto truly Smart-Connect (root-cause atomic fix, 3 bugs)
+
+- **ریشه ۱ — Listener گم می‌شد (سناریو ۱ کوره):** `NavigationRoot`‌ لیسنر `SharedPreferences` را داخل `LaunchedEffect(Unit)` با متغیر local ثبت می‌کرد — SharedPreferences فقط `WeakReference` نگه می‌دارد و بعد GC لیسنر پاک می‌شد. نتیجه: تاگل Auto در Home/Settings ذخیره می‌شد اما `NavigationRoot` هرگز تغییر `isAutoEnabled` را نمی‌دید → `prevAuto` برابر مقدار فعلی می‌ماند → سناریو ۱ (`!wasAuto && isAutoEnabled`) هیچ‌وقت trigger نمی‌خورد. **حل:** `DisposableEffect(ctx)` با `onDispose unregister` و ref قوی — دقیقاً مثل `SettingsScreen` که قبلاً درست شده بود.
+- **ریشه ۲ — سوییچ واقعی تونل هرگز انجام نمی‌شد:** `probeProfileServers(autoSelectFastest=true)` فقط DB را `clearSelection+selectById` می‌کرد. `serversVm.selectServer()` که Intent سوییچ تونل (`ACTION_SWITCH_SERVER`) را می‌فرستد هرگز صدا زده نمی‌شد. چون DB سرور جدید را انتخاب‌شده علامت می‌زد، `AutoSwap` می‌دید `target.isSelected==true` و skip می‌کرد → تونل تا ابد روی سرور قبلی می‌ماند. **حل:** بلوک DB-select از `ProfilesViewModel` حذف شد — حالا فقط لاگ می‌زند و سوییچ واقعی را به `NavigationRoot`‌‌یِ AutoSwap (reactive `fastestReachable -> serversVm.selectServer(isAuto=true)`) می‌سپارد — همان مسیر تپ دستی، تک منبع حقیقت.
+- **ریشه ۳ — صفر شدن پینگ‌ها قبل از probe:** `Repository.testLatenciesForProfileReal` اول کار `resetLatenciesForProfile` می‌زد. اگر probe وسط راه fail می‌شد (اینترنت ضعیف سامانتل)، همه latencyها ۰ می‌شدند → `fastestReachable==null` → AutoSwap کور می‌ماند. **حل:** resetِ upfront حذف شد — هر `updateProbeResult` (حتی ۰ برای dead) تک‌تک جایگزین می‌شود؛ داده کهنه بهتر از داده صفرِ فیک است.
+
 ## [1.0.68] - 2026-09-03
 
 ### Added — Auto triggers test automatically (scenarios 1-3 + guard 6)
