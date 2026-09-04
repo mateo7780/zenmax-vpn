@@ -5,7 +5,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -56,19 +59,46 @@ fun ProfilesScreen(
             onDismissRequest = { serversVm.clearInspection() },
             title = { Text("🔍 ${inspection!!.serverName}") },
             text = {
+                val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(inspection!!.verdict, style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("نتیجه", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("verdict", inspection!!.verdict))
+                        }) { Text("کپی") }
+                    }
+                    SelectionContainer { Text(inspection!!.verdict, style = MaterialTheme.typography.bodySmall) }
                     Spacer(Modifier.height(8.dp))
-                    Text("${inspection!!.host}:${inspection!!.port} • ${inspection!!.protocol} • delay=${if (inspection!!.delayMs>0) "${inspection!!.delayMs}ms" else "failed"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SelectionContainer {
+                        Text("${inspection!!.host}:${inspection!!.port} • ${inspection!!.protocol} • delay=${if (inspection!!.delayMs>0) "${inspection!!.delayMs}ms" else "failed"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Spacer(Modifier.height(6.dp))
-                    Text("SNI=${inspection!!.sni}  net=${inspection!!.network} path=${inspection!!.path}", style = MaterialTheme.typography.labelSmall)
-                    Text("utls=${inspection!!.utlsFingerprint}  record_fragment=${inspection!!.recordFragment}  fragment=${inspection!!.tcpFragment}", style = MaterialTheme.typography.labelSmall)
+                    SelectionContainer {
+                        Column {
+                            Text("SNI=${inspection!!.sni}  net=${inspection!!.network} path=${inspection!!.path}", style = MaterialTheme.typography.labelSmall)
+                            Text("utls=${inspection!!.utlsFingerprint}  record_fragment=${inspection!!.recordFragment}  fragment=${inspection!!.tcpFragment}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    inspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("timeline", inspection!!.timeline.joinToString("\n")))
+                        }) { Text("کپی") }
+                    }
+                    SelectionContainer {
+                        Column { inspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) } }
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    Text(inspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("outbound", inspection!!.outboundJsonPretty))
+                        }) { Text("کپی") }
+                    }
+                    SelectionContainer {
+                        Text(inspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { serversVm.clearInspection() }) { Text("بستن") } }
