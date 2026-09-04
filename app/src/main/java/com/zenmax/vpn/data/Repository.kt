@@ -221,13 +221,6 @@ class Repository(
         }
     }
 
-    suspend fun testLatency(serverId: Long, timeoutMs: Long = 5000): Int? = withContext(Dispatchers.IO) {
-        val server = serverDao.getById(serverId) ?: return@withContext null
-        val latency = parser.testLatency(server.host, server.port, timeoutMs)
-        serverDao.updateLatency(serverId, latency, System.currentTimeMillis())
-        latency
-    }
-
     /**
      * Probe ONE server through a real sing-box core (full protocol handshake,
      * same path as profile-wide probe). Fake/info nodes return 0 immediately.

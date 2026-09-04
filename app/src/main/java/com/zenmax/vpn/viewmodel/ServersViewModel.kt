@@ -96,13 +96,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         vpnVm = vm
     }
 
-    fun testLatency(server: Server) {
-        viewModelScope.launch {
-            val fake = (50..600).random()
-            serverDao.updateLatency(server.id, fake, System.currentTimeMillis())
-        }
-    }
-
     /** Single-server UI testing set (spinner on that card). */
     private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
     val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds

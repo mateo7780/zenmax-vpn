@@ -140,9 +140,12 @@ class SubscriptionParser(
     }
 
     /**
-     * TCP connect latency to the server's host:port.
-     * Returns ms, 0 = unreachable/timeout.
+     * @deprecated Fake-positive path — raw TCP connect without protocol handshake.
+     * Produces low ping for dead Reality/VLESS servers (positive fake). DO NOT USE
+     * for auto-connect or successRate. Use Repository.testSingleServerReal / ProbeCoreRunner.
+     * Kept only for legacy import path, will be removed in 1.1.0.
      */
+    @Deprecated("Tunnel-only probe required — use ProbeCoreRunner", level = DeprecationLevel.WARNING)
     suspend fun testLatency(host: String, port: Int, timeoutMs: Long = 3000): Int =
         withContext(Dispatchers.IO) {
             val start = System.nanoTime()
@@ -157,9 +160,9 @@ class SubscriptionParser(
         }
 
     /**
-     * Batch latency test: TCP ping per server concurrently. Also supports optional generate_204 probe.
-     * Updates are returned as map serverId → latencyMs (0 = failed).
+     * @deprecated Fake-positive batch — see testLatency deprecation.
      */
+    @Deprecated("Tunnel-only probe required", level = DeprecationLevel.WARNING)
     suspend fun testLatencies(
         servers: List<Server>,
         timeoutMs: Long = 3000

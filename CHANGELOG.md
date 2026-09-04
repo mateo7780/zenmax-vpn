@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.70] - 2026-09-04
+
+### Fixed — Purge fake-positive probe paths (atomic, successRate-safe)
+
+- **حذف `ServersViewModel.testLatency(fake)`:** تابع `testLatency(server)` که `(50..600).random()` می‌زد و `updateLatency` فیک می‌کرد کامل حذف شد — اگر successRate فردا روی `latency>0` شمرده شود، این مسیر فیک‌پازیتیو را آلوده می‌کرد.
+- **حذف `Repository.testLatency(serverId)`:** تابع `parser.testLatency`ِ TCP خام (بدون هندشیک پروتکل) از Repository حذف شد — Reality مرده با پورت باز، پینگ کمِ فیک می‌داد.
+- **Deprecated `SubscriptionParser.testLatency/testLatencies`:** هر دو با `@Deprecated(WARNING)` علامت خوردند و داکِ «فقط tunnel-only via ProbeCoreRunner» اضافه شد — کامپایل هشدار می‌دهد و در 1.1.0 حذف می‌شوند. مسیرِ batch داخلی هم دیگر برای Auto استفاده نمی‌شود.
+- **نتیجه:** هیچ مسیرِ Auto/SuccessRate دیگر از TCPِ سرد رد نمی‌شود — فقط `ProbeCoreRunner.urlTest("probe-group")` با هندشیک کاملِ پروتکل (VLESS/VMess/Trojan/Reality) → `delay>0` = واقعاً وصل، `delay==0` = فیل. پایه‌ی successRate تمیز شد.
+
 ## [1.0.69] - 2026-09-03
 
 ### Fixed — Auto truly Smart-Connect (root-cause atomic fix, 3 bugs)
