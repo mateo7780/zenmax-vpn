@@ -94,9 +94,7 @@ fun HomeScreen(
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
-    val probingIds by profilesVm.probingProfileIds.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
-    val isProbingActive = activeProfile?.let { probingIds.contains(it.id) } ?: false
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
@@ -295,15 +293,6 @@ fun HomeScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (activeProfile != null) {
-                            FilledTonalIconButton(
-                                onClick = { profilesVm.probeProfileServers(activeProfile.id, autoSelectFastest = true) },
-                                enabled = !isProbingActive,
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                if (isProbingActive) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
                         Switch(
                             checked = autoEnabled,
                             onCheckedChange = {
@@ -331,7 +320,7 @@ fun HomeScreen(
                 )
                 if (autoEnabled && fastestReachable == null && servers.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Not tested yet — tap Test in Auto card to find the fastest", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Not tested yet — go to Profiles to test", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(16.dp))
                 Button(

@@ -134,23 +134,55 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val probeGuardMutex = Mutex()
+    @Volatile private var currentProbeIsAuto: Boolean = false
 
     fun probeProfileServers(
         profileId: Long,
         timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
+        isAuto: Boolean = autoSelectFastest,
     ) {
-        // Guard 6 — serialized via mutex to prevent concurrent probes on same profile
+        // Single-test globally — atomic with priority: auto can cancel manual
         ProbeScope.scope.launch {
             var shouldRun = false
+            var shouldCancelManual = false
+            var manualJobToCancel: Job? = null
             probeGuardMutex.withLock {
-                if (!_probingProfileIds.value.contains(profileId)) {
+                val currentlyProbing = _probingProfileIds.value.isNotEmpty()
+                val isManualRunning = currentlyProbing && !currentProbeIsAuto
+                if (!currentlyProbing) {
                     _probingProfileIds.value = _probingProfileIds.value + profileId
+                    currentProbeIsAuto = isAuto
                     shouldRun = true
+                } else if (isAuto && isManualRunning) {
+                    // Auto preempts manual
+                    shouldCancelManual = true
+                    manualJobToCancel = activeProbeJob ?: activeJobs.values.firstOrNull()
+                    _probingProfileIds.value = _probingProfileIds.value + profileId
+                    currentProbeIsAuto = true
+                    shouldRun = true
+                } else if (_probingProfileIds.value.contains(profileId)) {
+                    // Same profile already probing
+                    shouldRun = false
+                } else {
+                    // Different profile, single-test limit
+                    _probeError.value = "تستی در حال اجراست — اول تست قبلی را لغو کنید"
+                    shouldRun = false
                 }
             }
+            if (shouldCancelManual) {
+                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "Auto preempts manual — cancelling previous")
+                try { manualJobToCancel?.cancel() } catch (_: Exception) {}
+                // Clear previous probing set except new one, and clear testing flags
+                try { serverDao.clearAllTesting() } catch (_: Exception) {}
+                // Give core 150ms to stop
+                kotlinx.coroutines.delay(150)
+            }
             if (!shouldRun) {
-                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "Guard 6: already probing $profileId — skip")
+                if (!shouldCancelManual) {
+                    val msg = if (_probingProfileIds.value.contains(profileId)) "Guard 6: already probing $profileId — skip" else "Single-test: blocked $profileId while ${_probingProfileIds.value} running"
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", msg)
+                }
                 return@launch
             }
             val job = launch {
@@ -207,6 +239,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 activeJobs.remove(profileId)
                 probeGuardMutex.withLock {
                     _probingProfileIds.value = _probingProfileIds.value - profileId
+                    if (_probingProfileIds.value.isEmpty()) currentProbeIsAuto = false
                 }
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored

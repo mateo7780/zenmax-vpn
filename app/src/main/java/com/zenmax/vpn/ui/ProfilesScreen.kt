@@ -38,12 +38,16 @@ fun ProfilesScreen(
     val servers by serversVm.servers.collectAsState()
     val isLoading by profilesVm.isLoading.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val isProbing by profilesVm.isProbing.collectAsState()
+    val probeError by profilesVm.probeError.collectAsState()
     val singleTestingIds by serversVm.singleTestingIds.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
     val ctx = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
 
     // Reactive sort toggle — SharedPreferences listener (atomic, not polling)
     var sortByPingEnabled by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
@@ -62,8 +66,13 @@ fun ProfilesScreen(
     Scaffold(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
-                actions = { if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) })
+                actions = {
+                    if (isProbing) {
+                        FilledTonalButton(onClick = { profilesVm.cancelProbe() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("× لغو") }
+                    } else if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                })
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Filled.Add, contentDescription = "Add") }
         }
@@ -109,8 +118,8 @@ fun ProfilesScreen(
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
-                                    IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true) }, enabled = !isProbing) {
-                                        if (isProbing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
+                                        if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(
                                         checked = profile.isEnabled,

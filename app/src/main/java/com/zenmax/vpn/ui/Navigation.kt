@@ -101,13 +101,13 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // Scenario 1: Auto OFF->ON while VPN already Connected
         if (!wasAuto && isAutoEnabled && isConnected) {
             LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing ${active.name} [${active.id}]")
-            profilesVm.probeProfileServers(active.id, autoSelectFastest = true)
+            profilesVm.probeProfileServers(active.id, autoSelectFastest = true, isAuto = true)
             return@LaunchedEffect
         }
         // Scenario 3: VPN OFF->ON while Auto ON
         if (!wasConnected && isConnected && isAutoEnabled) {
             LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON -> probing ${active.name} [${active.id}]")
-            profilesVm.probeProfileServers(active.id, autoSelectFastest = true)
+            profilesVm.probeProfileServers(active.id, autoSelectFastest = true, isAuto = true)
         }
     }
 

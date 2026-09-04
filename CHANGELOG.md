@@ -3,6 +3,16 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.73] - 2026-09-04
+
+### Changed — Single-test globally + Home cleanup (atomic)
+
+- **حذف `⚡` از Home:** کارت Auto-Connect دیگر دکمه تست ندارد — فقط `Switch` می‌ماند. تست دستی فقط از `Profiles` (هر پروفایل یه `⚡`)، سردرگمی دو ورودی حذف شد. متن «Not tested yet» هم به «go to Profiles to test» تغییر کرد.
+- **تک‌تستِ سراسری:** هر لحظه فقط **یک** `probeProfileServers` در کل اپ (چه دستی چه اتوماتیک). اگر پروفایل دیگری while probing تست شود → `probeError = "تستی در حال اجراست — اول تست قبلی را لغو کنید"` و `Snackbar` نمایش می‌دهد. دیگر چند هسته موازی و `successRate` الکی خراب نمی‌شود.
+- **اولویت اتوماتیک (پادشاه):** اگر تست دستی در حال اجراست و اتوماتیک (سناریو 1/3) تریگر شد → دستی `cancel` می‌شود (150ms grace + `clearAllTesting`) و اتوماتیک می‌رود. دستی نمی‌تواند اتوماتیک را بلوکه کند — مطابق درخواست «اتوماتیک از دستی مهم‌تره».
+- **دکمه‌ی لغوِ واحد:** `TopBar` در `Profiles` وقتی `isProbing=true` دکمه `× لغو` نشان می‌دهد که `cancelProbe()` می‌زند — فقط یدونه، نه روی هر کارت. اسپینر فقط روی کارتِ در حال تست می‌چرخد، بقیه `disabled`.
+- **پاکسازی:** `HomeScreen` متغیرهای `probingIds/isProbingActive` حذف، `Navigation` هر دو سناریو با `isAuto=true` صدا می‌زند، `ProfilesScreen` دکمه تست با `isAuto=false` و `enabled=!isProbing` شد.
+
 ## [1.0.72] - 2026-09-04
 
 ### Fixed — Atomic probe + Auto race fixes (43→22 flicker)
