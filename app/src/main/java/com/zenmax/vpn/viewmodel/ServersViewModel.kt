@@ -100,6 +100,37 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
     val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds
 
+    /** Packet inspector result — 🔍 per-server deep trace. */
+    private val _inspection = MutableStateFlow<com.zenmax.vpn.service.ProbeCoreRunner.PacketInspection?>(null)
+    val inspection: StateFlow<com.zenmax.vpn.service.ProbeCoreRunner.PacketInspection?> = _inspection
+    private val _inspectingIds = MutableStateFlow<Set<Long>>(emptySet())
+    val inspectingIds: StateFlow<Set<Long>> = _inspectingIds
+    fun clearInspection() { _inspection.value = null }
+
+    fun inspectPacket(serverId: Long) {
+        if (_inspectingIds.value.contains(serverId)) return
+        viewModelScope.launch {
+            _inspectingIds.value = _inspectingIds.value + serverId
+            try {
+                val s = serverDao.getById(serverId) ?: return@launch
+                val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
+                    serverId = s.id, name = s.name, host = s.host, port = s.port,
+                    protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
+                    method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
+                    hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
+                    sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
+                    publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
+                )
+                val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).inspectPacket(target)
+                _inspection.value = res
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "inspect failed: ${e.message}")
+            } finally {
+                _inspectingIds.value = _inspectingIds.value - serverId
+            }
+        }
+    }
+
     /**
      * Probe one server through a real sing-box core handshake and update its latency.
      */

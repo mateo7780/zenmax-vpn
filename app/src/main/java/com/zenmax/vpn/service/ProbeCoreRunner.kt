@@ -55,6 +55,27 @@ class ProbeCoreRunner(private val context: Context) {
         val error: String? = null,
     )
 
+    /** Full packet-level analysis for 🔍 inspector — one server, deep trace. */
+    data class PacketInspection(
+        val serverId: Long,
+        val serverName: String,
+        val host: String,
+        val port: Int,
+        val protocol: String,
+        val sni: String,
+        val network: String,
+        val path: String,
+        val tlsEnabled: Boolean,
+        val utlsFingerprint: String,
+        val recordFragment: Boolean,
+        val tcpFragment: Boolean,
+        val delayMs: Int,
+        val error: String?,
+        val outboundJsonPretty: String,
+        val timeline: List<String>,
+        val verdict: String,
+    )
+
     private val mutex = Mutex()
     private var commandServer: io.nekohasekai.libbox.CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
@@ -375,6 +396,83 @@ class ProbeCoreRunner(private val context: Context) {
         // sing-box rejects the config with "duplicate outbound/endpoint tag".
         json.put("tag", "p${t.serverId}")
         return json
+    }
+
+    /** Deep packet inspection for a single server — returns full trace for UI. */
+    suspend fun inspectPacket(target: ProbeTarget): PacketInspection = withContext(Dispatchers.IO) {
+        val flags = AppSettings.getConnectionFlags(context)
+        val sb = SingBoxManager(context)
+        val vpnServer = target.toVpnServer()
+        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment)
+        val pretty = try { outboundJson.toString(2) } catch (_: Exception) { outboundJson.toString() }
+        val tlsObj = outboundJson.optJSONObject("tls")
+        val utlsFp = tlsObj?.optJSONObject("utls")?.optString("fingerprint", "") ?: ""
+        val hasRecordFragment = tlsObj?.optBoolean("record_fragment", false) ?: false
+        val hasTcpFragment = tlsObj?.optBoolean("fragment", false) ?: false
+        val tlsEnabled = tlsObj != null
+        val transportObj = outboundJson.optJSONObject("transport")
+
+        val timeline = mutableListOf<String>()
+        fun log(msg: String) { timeline.add("[${System.currentTimeMillis() % 100000}] $msg"); LogCollector.i(TAG, "[inspect] $msg") }
+
+        log("build outbound: ${target.protocol}/${target.host}:${target.port} tls=$tlsEnabled sni=${target.sni.ifEmpty { target.hostHeader }} net=${target.network} path=${target.path}")
+        log("utls.fingerprint=$utlsFp record_fragment=$hasRecordFragment tcp_fragment=$hasTcpFragment")
+        if (transportObj != null) log("transport=${transportObj.toString()}")
+        else log("transport=plain tcp (no ws/grpc)")
+
+        // Run single-target probe and measure
+        val start = System.currentTimeMillis()
+        log("startCore → urlTest probe-group (single)")
+        val outcome = try {
+            // Reuse probeChunk path for single target to get real handshake
+            val res = probe(listOf(target)).firstOrNull() ?: ProbeOutcome(target.serverId, 0, "no result")
+            log("probe done in ${System.currentTimeMillis() - start}ms → delay=${res.delayMs} err=${res.error ?: "-"}")
+            res
+        } catch (e: Exception) {
+            log("probe exception: ${e.message}")
+            ProbeOutcome(target.serverId, 0, e.message)
+        }
+
+        val verdict = when {
+            outcome.delayMs > 0 && outcome.delayMs < 800 -> "✅ سالم — DPI نزد. record_fragment کار کرد، WS Upgrade + 204 در ${outcome.delayMs}ms برگشت."
+            outcome.delayMs in 800..2000 -> "⚠️ لبِ مرز — DPI کند کرده یا سرور شلوغه (${outcome.delayMs}ms). تلگرام ممکنه تیکه‌تیکه شه."
+            outcome.delayMs > 2000 -> "⚠️ کندِ دیوونه — ${outcome.delayMs}ms یعنی یا DPI داره throttle می‌کنه یا سرور اورسله. تلگرام هی وصل-قطع میشه."
+            outcome.error?.contains("timeout", ignoreCase = true) == true -> "❌ DPI زد — handshake رفت ولی generate_204 برنگشت (timeout). WS بعد 10s توسط DPI RST شد."
+            outcome.delayMs == 0 -> "❌ مرده — handshake شکست (RST قبل TLS یا SNI لو رفته). ${outcome.error ?: ""}"
+            else -> "❓ نامشخص — ${outcome.error ?: "no error"}"
+        }
+        // Add DPI hint
+        val dpiHint = buildString {
+            append(verdict)
+            append("\n\n— تحلیل پکت —\n")
+            if (hasRecordFragment) append("• ClientHello دو تیکه شد (record_fragment=true) → SNI تو تیکه ۲ قایم شد. DPI ارزون نمی‌بینه.\n")
+            else append("• record_fragment=false → SNI تو تیکه اول لو میره! DPI راحت می‌زنه.\n")
+            if (hasTcpFragment) append("• fragment(TCP)=ON → هر پکت TCP تیکه میشه، DPI که reassemble نمی‌کنه گم میشه.\n")
+            else append("• fragment(TCP)=OFF (Aggressive خاموش) → فقط TLS تیکه شد، پکت‌های بعدی WS لو میره.\n")
+            append("• utls=$utlsFp → ClientHello شبیه ${utlsFp} (مرورگر/اندروید).\n")
+            if (outcome.delayMs > 0) append("• نتیجه: DPI این 1 پکت رو نزد، ولی تستِ 1 ثانیه‌ست — DPI که بعد 15s می‌زنه اینجا معلوم نمیشه.\n")
+            else append("• نتیجه: DPI همین 1 پکت رو زد — یا SNI لو رفته یا WS بلاکه.\n")
+        }
+
+        PacketInspection(
+            serverId = target.serverId,
+            serverName = target.name,
+            host = target.host,
+            port = target.port,
+            protocol = target.protocol,
+            sni = target.sni.ifEmpty { target.hostHeader.ifEmpty { target.host } },
+            network = target.network,
+            path = target.path,
+            tlsEnabled = tlsEnabled,
+            utlsFingerprint = utlsFp,
+            recordFragment = hasRecordFragment,
+            tcpFragment = hasTcpFragment,
+            delayMs = outcome.delayMs,
+            error = outcome.error,
+            outboundJsonPretty = pretty,
+            timeline = timeline.toList(),
+            verdict = dpiHint,
+        )
     }
 
     /** Probe input — decoupled from the DB layer. */

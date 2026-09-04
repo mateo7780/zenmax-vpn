@@ -49,6 +49,32 @@ fun ProfilesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
 
+    // Packet inspector dialog state
+    val inspection by serversVm.inspection.collectAsState()
+    if (inspection != null) {
+        AlertDialog(
+            onDismissRequest = { serversVm.clearInspection() },
+            title = { Text("🔍 ${inspection!!.serverName}") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(inspection!!.verdict, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("${inspection!!.host}:${inspection!!.port} • ${inspection!!.protocol} • delay=${if (inspection!!.delayMs>0) "${inspection!!.delayMs}ms" else "failed"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Text("SNI=${inspection!!.sni}  net=${inspection!!.network} path=${inspection!!.path}", style = MaterialTheme.typography.labelSmall)
+                    Text("utls=${inspection!!.utlsFingerprint}  record_fragment=${inspection!!.recordFragment}  fragment=${inspection!!.tcpFragment}", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    inspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
+                    Spacer(Modifier.height(8.dp))
+                    Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(inspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            },
+            confirmButton = { TextButton(onClick = { serversVm.clearInspection() }) { Text("بستن") } }
+        )
+    }
+
     // Reactive sort toggle — SharedPreferences listener (atomic, not polling)
     var sortByPingEnabled by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     DisposableEffect(ctx) {
@@ -140,12 +166,15 @@ fun ProfilesScreen(
                                 }
                             } else {
                                 items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
+                                    val isInspecting by serversVm.inspectingIds.collectAsState()
                                     ServerRow(
                                         server = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
+                                        isInspecting = isInspecting.contains(s.id),
                                         onSelect = { serversVm.selectServer(s) },
-                                        onTest = { serversVm.testSingleServer(s.id) }
+                                        onTest = { serversVm.testSingleServer(s.id) },
+                                        onInspect = { serversVm.inspectPacket(s.id) }
                                     )
                                 }
                             }
@@ -168,7 +197,7 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, isInspecting: Boolean, onSelect: () -> Unit, onTest: () -> Unit, onInspect: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
@@ -201,7 +230,11 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onS
                 Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             if (isSelected) Badge { Text("active") }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            IconButton(onClick = onInspect, enabled = !isInspecting, modifier = Modifier.size(32.dp)) {
+                if (isInspecting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                else Text("🔍", style = MaterialTheme.typography.labelLarge)
+            }
             FilledTonalButton(
                 onClick = onTest,
                 enabled = !isTesting,

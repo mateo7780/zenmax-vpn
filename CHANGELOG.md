@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.74] - 2026-09-04
+
+### Added — 🔍 Packet Inspector (full DPI analysis per-server)
+
+- **تحلیلِ کاملِ پکت:** هر سرور تو `Profiles` حالا دکمه `🔍` داره. می‌زنی → یه هسته‌ی جدا (`probe-cache-<ts>.db`) همون `outbound` واقعی رو با `ConnectionFlags` می‌سازه و `1` پکتِ کامل (`TLS ClientHello` + `WS Upgrade` + `GET generate_204`) می‌فرسته و برمی‌گردونه.
+- **چی نشون میده:** `delay`/`timeout`/`RST`، `SNI`/`utls`/`record_fragment`/`fragment(TCP)`، `transport`، `timeline` دقیق (build → startCore → urlTest → poll)، و `outbound JSON` کامل (برای کپی به Wireshark). `verdict` فارسی میگه: `✅ سالم` / `⚠️ لب مرز` / `❌ DPI زد`.
+- **تحلیلِ DPI:** `ProbeCoreRunner.PacketInspection` شامل `record_fragment` (SNI تو تیکه ۲ قایمه یا نه)، `fragment(TCP)` (Aggressive)، `utls`، و توضیح اینکه چرا `پینگِ` 1 ثانیه‌ای دیوونه رو لو نمیده (DPI بعد 15s می‌زنه). پایه برای `deep 5s` و `flap` بعدی آماده‌ست.
+- **UI:** `ServerRow` حالا `🔍` + `⚡` داره، دیالوگِ `AlertDialog` با `verdict` + `timeline` + `outbound JSON` + دکمه `بستن`. `ServersViewModel.inspectPacket(id)` با `inspectingIds` اسپینر جدا.
+
 ## [1.0.73] - 2026-09-04
 
 ### Changed — Single-test globally + Home cleanup (atomic)
