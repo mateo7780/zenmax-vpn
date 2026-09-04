@@ -188,7 +188,8 @@ class ZenVpnService : VpnService() {
                     protocol = SingBoxManager.Protocol.VMESS
                 )
 
-                val enableFragment = AppSettings.isAggressiveFragmentEnabled(this@ZenVpnService)
+                val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
+                val enableFragment = flags.enableFragment
                 if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
                 val pool = currentPool
                 LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, pool=${pool.size})...")

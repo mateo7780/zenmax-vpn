@@ -39,6 +39,12 @@ object AppSettings {
             .edit().putBoolean(KEY_AGGRESSIVE_FRAGMENT, enabled).apply()
     }
 
+    /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
+    data class ConnectionFlags(val enableFragment: Boolean)
+    fun getConnectionFlags(ctx: Context) = ConnectionFlags(
+        enableFragment = isAggressiveFragmentEnabled(ctx)
+    )
+
     fun isAutoConnectEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_AUTO_CONNECT, false)

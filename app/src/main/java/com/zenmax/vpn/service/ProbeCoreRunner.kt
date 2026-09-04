@@ -2,6 +2,7 @@ package com.zenmax.vpn.service
 
 import android.content.Context
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -367,7 +368,8 @@ class ProbeCoreRunner(private val context: Context) {
      */
     private fun buildOutbound(t: ProbeTarget): JSONObject {
         val sb = SingBoxManager(context)
-        val json = sb.buildOutboundPublic(t.toVpnServer(), enableFragment = false)
+        val flags = AppSettings.getConnectionFlags(context)
+        val json = sb.buildOutboundPublic(t.toVpnServer(), enableFragment = flags.enableFragment)
         // Override the hardcoded "proxy" tag with a unique per-server tag.
         // Without this, N servers produce N outbounds all tagged "proxy" →
         // sing-box rejects the config with "duplicate outbound/endpoint tag".

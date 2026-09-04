@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.71] - 2026-09-04
+
+### Changed — Probe mirrors VPN config via ConnectionFlags (future-proof sync)
+
+- **تست دقیقاً مثل وصل می‌شود:** `ProbeCoreRunner` دیگر `enableFragment=false` هاردکد نمی‌کند — حالا `AppSettings.getConnectionFlags(ctx)` را می‌خواند، دقیقاً مثل `ZenVpnService`. یعنی با `Aggressive` خاموش → هر دو `record_fragment=ON + fragment=OFF`، با `Aggressive` روشن → هر دو `fragment=ON`. پینگ تست و وصل از یک خط‌کش.
+- **جای باز برای آینده:** `AppSettings.ConnectionFlags(data class)` تنها منبع حقیقت است — فردا `uTLS`/`ECH`/`fragmentSize` اضافه شود فقط همین دیتاکلاس بزرگ می‌شود، هر دو طرف (`VPN` و `Probe`) اتومات هماهنگ می‌مانند، بدون هاردکدِ دوگانه.
+- **بی‌اثر برای حالت پیش‌فرض:** چون Aggressive پیش‌فرض خاموش است، برای ساب فعلی (`divine-morning...` با ۱۲۰ سرور `TLS+WS`) هیچ تغییرِ پینگ/سرعتی ندارد — فقط پایه‌ی `successRate` صادق شد.
+
 ## [1.0.70] - 2026-09-04
 
 ### Fixed — Purge fake-positive probe paths (atomic, successRate-safe)
