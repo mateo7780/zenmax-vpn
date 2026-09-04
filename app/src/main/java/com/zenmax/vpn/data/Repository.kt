@@ -155,7 +155,9 @@ class Repository(
         val ctx = context ?: return false
         val servers = serverDao.getByProfile(profileId)
         // Skip fake/info nodes — don't waste probe slots
-        val realServers = servers.filterNot { it.isFakeInfo() }
+        // Sort by id ASC for stable chunking — latency ordering would make first chunk all dead (-1)
+        // and cause non-monotonic alive count (43→22 flicker)
+        val realServers = servers.filterNot { it.isFakeInfo() }.sortedBy { it.id }
         if (realServers.isEmpty()) return false
         if (realServers.size != servers.size) {
             LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
@@ -200,10 +202,15 @@ class Repository(
                     )
                 }
                 val outcomes = runner.probe(targets)
+                // Batch DB updates in one transaction per chunk — single Flow emission, no flicker
+                db.withTransaction {
+                    for (o in outcomes) {
+                        serverDao.updateProbeResult(
+                            o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
+                        )
+                    }
+                }
                 for (o in outcomes) {
-                    serverDao.updateProbeResult(
-                        o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
-                    )
                     onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
                 }
                 // clear spinner for this chunk before next chunk starts

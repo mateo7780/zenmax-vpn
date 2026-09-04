@@ -3,6 +3,15 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.72] - 2026-09-04
+
+### Fixed — Atomic probe + Auto race fixes (43→22 flicker)
+
+- **ریشه ۱ — شمارش 43→22 (flicker):** `Repository.getByProfile` بر اساس `latencyMs ASC` برمی‌گرداند (`-1` اول) → چانک اول همه مرده‌ها، چانک دوم همه زنده‌ها → وسط تست 43 زنده (از چانک اول + داده کهنه) و آخر تست 22 (بعد از بازنویسی چانک دوم). **حل:** `realServers.sortedBy { id }` برای چانک‌بندی پایدار + `db.withTransaction { batch update }` هر چانک یکبار Flow emit می‌کند، بدون فلیکر تیکه‌تیکه.
+- **ریشه ۲ — گارد 6 race:** `if (contains) return` قبل از `+profileId` اتمیک نبود — دو تپ همزمان هر دو رد می‌شدند و دو probe موازی روی یک پروفایل می‌رفت. **حل:** `Mutex` اختصاصی `probeGuardMutex` با `withLock` برای check-and-set و `withLock` برای حذف، + `invokeOnCompletion` تمیز.
+- **ریشه ۳ — `probeResults` race:** `results.add(0,res)` از `Dispatchers.IO` و `probeResults.value = results.toList()` روی Main بدون lock → لیست همزمان دستکاری می‌شد. **حل:** `synchronized(results)` و کپی اتمیک.
+- **اثر روی Auto:** شمارش پایدار + گارد اتمیک → `fastestReachable` وسط تست پرش نمی‌کند و AutoSwap تصمیم اشتباه نمی‌گیرد. برای آینده `successRate` پایه تمیز است.
+
 ## [1.0.71] - 2026-09-04
 
 ### Changed — Probe mirrors VPN config via ConnectionFlags (future-proof sync)

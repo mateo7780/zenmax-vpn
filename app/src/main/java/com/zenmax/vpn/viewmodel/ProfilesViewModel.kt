@@ -9,6 +9,8 @@ import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.*
 import java.util.concurrent.ConcurrentHashMap
@@ -131,15 +133,27 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val probeGuardMutex = Mutex()
 
     fun probeProfileServers(
         profileId: Long,
         timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
     ) {
-        if (_probingProfileIds.value.contains(profileId)) return
-        val job = ProbeScope.scope.launch {
-            _probingProfileIds.value = _probingProfileIds.value + profileId
+        // Guard 6 — serialized via mutex to prevent concurrent probes on same profile
+        ProbeScope.scope.launch {
+            var shouldRun = false
+            probeGuardMutex.withLock {
+                if (!_probingProfileIds.value.contains(profileId)) {
+                    _probingProfileIds.value = _probingProfileIds.value + profileId
+                    shouldRun = true
+                }
+            }
+            if (!shouldRun) {
+                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "Guard 6: already probing $profileId — skip")
+                return@launch
+            }
+            val job = launch {
             _isProbing.value = true
             _probeError.value = null
             val app = getApplication<Application>() as ZenMaxApplication
@@ -157,8 +171,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         profileId = profileId,
                         timeoutMs = timeoutMs,
                     ) { res ->
-                        results.add(0, res)
-                        probeResults.value = results.toList()
+                        synchronized(results) { results.add(res) }
+                        // Publish incrementally but thread-safe — copy under lock
+                        val copy = synchronized(results) { results.toList() }
+                        probeResults.value = copy
                     }
                 } catch (e: Exception) {
                     // ProbeCoreRunner failed — no cold fallback. Surface the real libbox error.
@@ -189,14 +205,21 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 _probeError.value = errored
             } finally {
                 activeJobs.remove(profileId)
-                _probingProfileIds.value = _probingProfileIds.value - profileId
+                probeGuardMutex.withLock {
+                    _probingProfileIds.value = _probingProfileIds.value - profileId
+                }
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
-                probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
+                // Merge final results atomically — keep latest per serverId
+                synchronized(results) {
+                    probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
+                }
             }
+            }
+            activeJobs[profileId] = job
+            activeProbeJob = job
+            job.invokeOnCompletion { activeJobs.remove(profileId) }
         }
-        activeJobs[profileId] = job
-        activeProbeJob = job
     }
 
     /**
