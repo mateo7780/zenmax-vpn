@@ -137,7 +137,7 @@ class ProbeCoreRunner(private val context: Context) {
                 if (alive == chunk.size && alive > 0) break
                 // Adaptive exit: after 4s, if no new alive for 1.2s, dead ones won't come
                 if (now - startMs > 4000 && now - lastChangeMs > 1200) break
-                delay(400)
+                delay(250)
             }
             // Build results from delayMap / snapshot
             chunk.map { t ->

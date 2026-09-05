@@ -47,6 +47,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 val trimmedUrl = url.trim()
                 require(trimmedUrl.startsWith("http")) { "URL must start with http(s)" }
                 require(name.isNotBlank()) { "Name required" }
+                val dup = profileDao.getByUrl(trimmedUrl)
+                require(dup == null) { "این سابسکریپشن قبلاً اضافه شده (${dup?.name})" }
                 val id = profileDao.insert(Profile(name = name.trim(), url = trimmedUrl))
                 try {
                     val parser = SubscriptionParser()
@@ -74,6 +76,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 require(newName.isNotBlank()) { "Name required" }
                 require(newUrl.trim().startsWith("http")) { "Invalid URL" }
+                val clash = profileDao.getByUrl(newUrl.trim())
+                require(clash == null || clash.id == profile.id) { "این لینک مال پروفایل «${clash?.name}» است" }
                 profileDao.update(profile.copy(name = newName.trim(), url = newUrl.trim()))
             } catch (e: Exception) { _error.value = e.message }
         }

@@ -48,7 +48,9 @@ class Repository(
     suspend fun getAllProfiles(): List<Profile> = withContext(Dispatchers.IO) { profileDao.getAll() }
 
     suspend fun addProfile(name: String, url: String): Long = withContext(Dispatchers.IO) {
-        profileDao.insert(Profile(name = name, url = url))
+        val trimmed = url.trim()
+        profileDao.getByUrl(trimmed)?.let { return@withContext it.id }
+        profileDao.insert(Profile(name = name, url = trimmed))
     }
 
     suspend fun updateProfile(profile: Profile) = withContext(Dispatchers.IO) { profileDao.update(profile) }
@@ -163,13 +165,25 @@ class Repository(
         if (realServers.size != servers.size) {
             LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
         }
+        // Zero-risk skip: servers tested <90s ago keep their cached result —
+        // no core work, same values already in DB. Only stale ones are probed.
+        val nowMs = System.currentTimeMillis()
+        val (fresh, stale) = realServers.partition { it.latencyMs >= 0 && nowMs - it.latencyTestedAt < 90_000 }
+        for (f in fresh) {
+            onProgress(ProbeResult(f.id, f.latencyMs, true, null))
+        }
+        if (fresh.isNotEmpty()) {
+            LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results (<90s), probing ${stale.size} stale")
+        }
+        if (stale.isEmpty()) return true
+        val realServersToProbe = stale
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
         val CHUNK = 60
         val runner = ProbeCoreRunner(ctx)
         try {
-            for (chunk in realServers.chunked(CHUNK)) {
+            for (chunk in realServersToProbe.chunked(CHUNK)) {
                 // per-chunk spinner — never mark 2000 servers as testing at once
                 serverDao.setTesting(chunk.map { it.id })
                 val targets = chunk.map { s ->

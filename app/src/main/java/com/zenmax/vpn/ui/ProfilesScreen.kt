@@ -1,5 +1,6 @@
 package com.zenmax.vpn.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -136,11 +137,12 @@ fun ProfilesScreen(
                         // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
                         val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
 
-                        // Sort: OFF = insertion order (id ASC), ON = fastest first, dead last
+                        // Sort: selected server always pinned on top (even if dead),
+                        // then OFF = insertion order (id ASC), ON = fastest first, dead last
                         val sorted = if (sortByPingEnabled) {
-                            profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                            profileServers.sortedWith(compareBy({ !it.isSelected }, { if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
                         } else {
-                            profileServers.sortedBy { it.id }
+                            profileServers.sortedWith(compareBy({ !it.isSelected }, { it.id }))
                         }
 
                         item(key = "profile-${profile.id}") {
@@ -219,6 +221,7 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, dee
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
         ),
+        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier.fillMaxWidth().clickable { if (!isSelected) onSelect() }
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -239,7 +242,7 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, dee
                 Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            if (isSelected) Badge { Text("active") }
+            if (isSelected) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("● فعال") }
             Spacer(Modifier.width(4.dp))
             FilledTonalButton(
                 onClick = onTest,
