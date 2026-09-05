@@ -23,6 +23,8 @@ object ProbeScope {
     private val supervisorJob = SupervisorJob()
     val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + supervisorJob)
     fun cancelAll() { supervisorJob.cancelChildren() }
+    /** True while a group probe runs — single tests must wait (shared core). */
+    @Volatile var groupProbing: Boolean = false
 }
 
 class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
@@ -138,6 +140,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _deepLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
     val deepLabels: StateFlow<Map<Long, String>> = _deepLabels
 
+    /** Fast-gate winner (Top-3 parallel deep check) — UI auto-selects it. */
+    private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
+    val gatedWinner: StateFlow<com.zenmax.vpn.data.Server?> = _gatedWinner
+    fun clearGatedWinner() { _gatedWinner.value = null }
+
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -195,8 +202,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             }
             val job = launch {
             _isProbing.value = true
+            ProbeScope.groupProbing = true
             _probeError.value = null
             _deepLabels.value = emptyMap()
+            _gatedWinner.value = null
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
@@ -224,6 +233,18 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         throw IllegalStateException("Probe core خطا: $msg — دوباره تلاش کنید", e)
                     } else {
                         throw IllegalStateException("Server test failed: $msg", e)
+                    }
+                }
+                // Fast gate (auto mode): parallel deep check on Top-3 right after
+                // stage-1 — UI auto-selects the winner immediately (~5s).
+                // Stage-2 Top-12 below keeps refining badges in background.
+                if (autoSelectFastest) {
+                    try {
+                        _gatedWinner.value = repo.fastGateTop3(profileId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "fast gate failed: ${e.message}")
                     }
                 }
                 // Stage 2 (background refine): quick 3-URL check for Top-12 alive.
@@ -257,6 +278,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 _probeError.value = errored
             } finally {
                 activeJobs.remove(profileId)
+                ProbeScope.groupProbing = false
                 probeGuardMutex.withLock {
                     _probingProfileIds.value = _probingProfileIds.value - profileId
                     if (_probingProfileIds.value.isEmpty()) currentProbeIsAuto = false
@@ -284,6 +306,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         for ((_, j) in activeJobs) j.cancel()
         activeJobs.clear()
         ProbeScope.cancelAll()
+        ProbeScope.groupProbing = false
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
     }

@@ -659,7 +659,7 @@ class ProbeCoreRunner(private val context: Context) {
                         log("early exit: $consecutiveFails consecutive FAILs — server dead, skipping rest")
                         break
                     }
-                    if (sec < durationSec) delay(1000)
+                    if (sec < durationSec) delay(if (isQuick) 300 else 1000)
                 }
             }
         } catch (e: Exception) {

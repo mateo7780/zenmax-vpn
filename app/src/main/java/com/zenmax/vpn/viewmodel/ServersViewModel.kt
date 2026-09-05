@@ -168,6 +168,10 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun testSingleServer(serverId: Long) {
         if (_singleTestingIds.value.contains(serverId)) return
+        if (com.zenmax.vpn.viewmodel.ProbeScope.groupProbing) {
+            _switchMessage.value = "تست گروهی در حال اجراست — چند لحظه بعد تست تکی بگیر"
+            return
+        }
         viewModelScope.launch {
             _singleTestingIds.value = _singleTestingIds.value + serverId
             try {

@@ -8,7 +8,9 @@ import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -165,15 +167,15 @@ class Repository(
         if (realServers.size != servers.size) {
             LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
         }
-        // Zero-risk skip: servers tested <90s ago keep their cached result —
+        // Skip: servers tested <15s ago keep their cached result —
         // no core work, same values already in DB. Only stale ones are probed.
         val nowMs = System.currentTimeMillis()
-        val (fresh, stale) = realServers.partition { it.latencyMs >= 0 && nowMs - it.latencyTestedAt < 90_000 }
+        val (fresh, stale) = realServers.partition { it.latencyMs >= 0 && nowMs - it.latencyTestedAt < 15_000 }
         for (f in fresh) {
             onProgress(ProbeResult(f.id, f.latencyMs, true, null))
         }
         if (fresh.isNotEmpty()) {
-            LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results (<90s), probing ${stale.size} stale")
+            LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results (<15s), probing ${stale.size} stale")
         }
         if (stale.isEmpty()) return true
         val realServersToProbe = stale
@@ -247,7 +249,7 @@ class Repository(
      * Probe ONE server through a real sing-box core (full protocol handshake,
      * same path as profile-wide probe). Fake/info nodes return 0 immediately.
      */
-    suspend fun testSingleServerReal(serverId: Long, timeoutMs: Long = 8_000): Int {
+    suspend fun testSingleServerReal(serverId: Long, timeoutMs: Long = 5_000): Int {
         val ctx = context ?: return 0
         val server = serverDao.getById(serverId) ?: return 0
         if (server.isFakeInfo()) return 0
@@ -293,6 +295,54 @@ class Repository(
         } finally {
             serverDao.clearTesting(listOf(serverId))
         }
+    }
+
+    /**
+     * Fast gate: parallel 3-sample SOCKS check on the Top-3 fastest alive
+     * servers, returns the healthiest (fewest FAILs, then lowest max delay).
+     * Runs ~4-5s total instead of ~12s serial. Each candidate gets its own
+     * core; one failing core never kills the others (supervisorScope).
+     * Returns null when nothing usable was found.
+     */
+    suspend fun fastGateTop3(profileId: Long): Server? = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext null
+        val top3 = serverDao.getByProfile(profileId)
+            .filter { it.latencyMs > 0 && !it.isFakeInfo() }
+            .sortedBy { it.latencyMs }
+            .take(3)
+        if (top3.isEmpty()) return@withContext null
+        val scored = supervisorScope {
+            top3.map { s ->
+                async {
+                    try {
+                        val target = ProbeCoreRunner.ProbeTarget(
+                            serverId = s.id, name = s.name, host = s.host, port = s.port,
+                            protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: s.uuid ?: "",
+                            method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
+                            hostHeader = s.hostHeader ?: "", path = s.path ?: "",
+                            tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+                            sni = s.sni ?: "", insecure = s.insecure || s.allowInsecure,
+                            alpn = s.alpnOverride ?: s.alpn ?: "", fingerprint = s.fingerprint ?: "",
+                            publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "",
+                            alterId = s.alterId, security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                            obfs = s.obfs ?: "", obfsPassword = s.obfsPassword ?: "",
+                            congestionControl = s.congestionControl ?: "", udpRelayMode = s.udpRelayMode ?: "",
+                        )
+                        val deep = ProbeCoreRunner(ctx).deepInspect(target, durationSec = 3)
+                        val fails = deep.samples.count { it.delayMs == 0 }
+                        val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
+                        Triple(s, fails, maxD)
+                    } catch (e: Exception) {
+                        LogCollector.e("Repository", "fast gate ${s.id} failed: ${e.message}")
+                        Triple(s, Int.MAX_VALUE, Int.MAX_VALUE)
+                    }
+                }
+            }.map { it.await() }
+        }
+        val usable = scored.filter { it.second <= 1 }
+        val best = (usable.ifEmpty { return@withContext null }).minWithOrNull(compareBy({ it.second }, { it.third }))
+        LogCollector.i("Repository", "fast gate winner: ${best?.first?.name} fails=${best?.second} max=${best?.third}")
+        best?.first
     }
 
     /**

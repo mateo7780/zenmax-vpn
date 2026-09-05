@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
@@ -55,6 +56,34 @@ fun ProfilesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
     LaunchedEffect(formError) { formError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearError() } }
+    val switchMessage by serversVm.switchMessage.collectAsState()
+    LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
+    // Fast-gate winner -> auto-select (keeps Auto ON, hot-swaps if connected)
+    val gatedWinner by profilesVm.gatedWinner.collectAsState()
+    LaunchedEffect(gatedWinner) { gatedWinner?.let { serversVm.selectServer(it, isAuto = true); profilesVm.clearGatedWinner() } }
+    // Scroll-to-active: flat LazyColumn index of the selected server per profile
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val uiScope = rememberCoroutineScope()
+    val selectedIndexByProfile = remember(profiles, servers, expandedIds, sortByPingEnabled) {
+        val map = mutableMapOf<Long, Int>()
+        var idx = 0
+        for (profile in profiles) {
+            val ps = servers.filter { it.profileId == profile.id }
+            val ordered = if (sortByPingEnabled) {
+                ps.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+            } else ps.sortedBy { it.id }
+            idx++ // profile header
+            if (expandedIds.contains(profile.id)) {
+                if (ps.isEmpty()) idx++ // empty placeholder
+                else {
+                    val pos = ordered.indexOfFirst { it.isSelected }
+                    if (pos >= 0) map[profile.id] = idx + pos
+                    idx += ordered.size
+                }
+            }
+        }
+        map
+    }
 
     // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
@@ -129,7 +158,7 @@ fun ProfilesScreen(
                     Button(onClick = { showAdd = true }) { Text("Add Profile") }
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
                         val profileServers = servers.filter { it.profileId == profile.id }
@@ -140,12 +169,12 @@ fun ProfilesScreen(
                         // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
                         val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
 
-                        // Sort: selected server always pinned on top (even if dead),
-                        // then OFF = insertion order (id ASC), ON = fastest first, dead last
+                        // Sort: OFF = insertion order (id ASC), ON = fastest first, dead last.
+                        // Selected server is NOT pinned — use 🎯 to jump to it.
                         val sorted = if (sortByPingEnabled) {
-                            profileServers.sortedWith(compareBy({ !it.isSelected }, { if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                            profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
                         } else {
-                            profileServers.sortedWith(compareBy({ !it.isSelected }, { it.id }))
+                            profileServers.sortedBy { it.id }
                         }
 
                         item(key = "profile-${profile.id}") {
@@ -163,6 +192,14 @@ fun ProfilesScreen(
                                     }
                                     IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
                                         if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = "Update")
+                                    }
+                                    selectedIndexByProfile[profile.id]?.let { targetIdx ->
+                                        IconButton(onClick = { uiScope.launch { listState.animateScrollToItem(targetIdx) } }) {
+                                            Text("🎯", style = MaterialTheme.typography.titleMedium)
+                                        }
                                     }
                                     Switch(
                                         checked = profile.isEnabled,
