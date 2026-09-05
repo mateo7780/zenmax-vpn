@@ -244,65 +244,86 @@ class Repository(
         val CHUNK = 60
         val runner = ProbeCoreRunner(ctx)
         // Timeout-marked (not dead) servers get a patient second pass below.
-        val undecidedIds = mutableSetOf<Long>()
+        val undecidedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        // Callbacks stay sequential (early-connect state isn't thread-safe);
+        // chunks run 3-way parallel on the pooled cores.
+        val progressMutex = Mutex()
+        val chunkSlots = kotlinx.coroutines.sync.Semaphore(3)
         try {
-            for (chunk in realServersToProbe.chunked(CHUNK)) {
-                // per-chunk spinner — never mark 2000 servers as testing at once
-                serverDao.setTesting(chunk.map { it.id })
-                val targets = chunk.map { s ->
-                    ProbeCoreRunner.ProbeTarget(
-                        serverId = s.id,
-                        name = s.name,
-                        host = s.host,
-                        port = s.port,
-                        protocol = s.normalizedProtocol,
-                        uuid = s.uuid ?: "",
-                        password = s.password ?: s.uuid ?: "",
-                        method = s.method ?: "",
-                        network = s.network ?: "tcp",
-                        headerType = s.headerType ?: "",
-                        hostHeader = s.hostHeader ?: "",
-                        path = s.path ?: "",
-                        tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
-                        sni = s.sni ?: "",
-                        insecure = s.insecure || s.allowInsecure,
-                        alpn = s.alpnOverride ?: s.alpn ?: "",
-                        fingerprint = s.fingerprint ?: "",
-                        publicKey = s.publicKey ?: "",
-                        shortId = s.shortId ?: "",
-                        flow = s.flow ?: "",
-                        alterId = s.alterId,
-                        security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                        obfs = s.obfs ?: "",
-                        obfsPassword = s.obfsPassword ?: "",
-                        congestionControl = s.congestionControl ?: "",
-                        udpRelayMode = s.udpRelayMode ?: "",
-                    )
-                }
-                val outcomes = runner.probe(targets)
-                // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
-                // Timeout ("unknown") marks failed-for-routing via updateProbeTimeout WITHOUT
-                // touching success-rate counters; real deaths score a loss as before.
-                db.withTransaction {
-                    val nowT = System.currentTimeMillis()
-                    for (o in outcomes) {
-                        if (o.delayMs == 0 && isTimeoutish(o.error)) {
-                            serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core")
-                            undecidedIds.add(o.serverId)
-                        } else {
-                            serverDao.updateProbeResult(
-                                o.serverId, o.delayMs, nowT, "probe-core"
-                            )
-                            undecidedIds.remove(o.serverId)
+            supervisorScope {
+                realServersToProbe.chunked(CHUNK).map { chunk ->
+                    async {
+                        chunkSlots.withPermit {
+                            try {
+                                // per-chunk spinner — never mark 2000 servers as testing at once
+                                serverDao.setTesting(chunk.map { it.id })
+                                val targets = chunk.map { s ->
+                                    ProbeCoreRunner.ProbeTarget(
+                                        serverId = s.id,
+                                        name = s.name,
+                                        host = s.host,
+                                        port = s.port,
+                                        protocol = s.normalizedProtocol,
+                                        uuid = s.uuid ?: "",
+                                        password = s.password ?: s.uuid ?: "",
+                                        method = s.method ?: "",
+                                        network = s.network ?: "tcp",
+                                        headerType = s.headerType ?: "",
+                                        hostHeader = s.hostHeader ?: "",
+                                        path = s.path ?: "",
+                                        tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+                                        sni = s.sni ?: "",
+                                        insecure = s.insecure || s.allowInsecure,
+                                        alpn = s.alpnOverride ?: s.alpn ?: "",
+                                        fingerprint = s.fingerprint ?: "",
+                                        publicKey = s.publicKey ?: "",
+                                        shortId = s.shortId ?: "",
+                                        flow = s.flow ?: "",
+                                        alterId = s.alterId,
+                                        security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+                                        obfs = s.obfs ?: "",
+                                        obfsPassword = s.obfsPassword ?: "",
+                                        congestionControl = s.congestionControl ?: "",
+                                        udpRelayMode = s.udpRelayMode ?: "",
+                                    )
+                                }
+                                // Pass-1 deadline 3s (was 5s): pass-2 catches timeouts.
+                                val outcomes = runner.probe(targets, timeoutMs = timeoutMs)
+                                // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
+                                // Timeout ("unknown") marks failed-for-routing via updateProbeTimeout WITHOUT
+                                // touching success-rate counters; real deaths score a loss as before.
+                                db.withTransaction {
+                                    val nowT = System.currentTimeMillis()
+                                    for (o in outcomes) {
+                                        if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                                            serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core")
+                                            undecidedIds.add(o.serverId)
+                                        } else {
+                                            serverDao.updateProbeResult(
+                                                o.serverId, o.delayMs, nowT, "probe-core"
+                                            )
+                                            undecidedIds.remove(o.serverId)
+                                        }
+                                    }
+                                }
+                                progressMutex.withLock {
+                                    for (o in outcomes) {
+                                        onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
+                                    }
+                                }
+                                // clear spinner for this chunk
+                                serverDao.clearTesting(chunk.map { it.id })
+                                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
+                            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                // One bad chunk never kills the run (bad-apple isolation).
+                                LogCollector.e("Repository", "probe chunk failed isolated: ${e.message}")
+                                try { serverDao.clearTesting(chunk.map { it.id }) } catch (_: Exception) {}
+                            }
                         }
                     }
+                }.forEach {
+                    try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
-                for (o in outcomes) {
-                    onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
-                }
-                // clear spinner for this chunk before next chunk starts
-                serverDao.clearTesting(chunk.map { it.id })
-                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
             }
             // Patient second pass (weak-signal fix): undecided servers (timeout, NOT dead)
             // get one slow run — 12s deadline, NO adaptive exit. Pass-1 already delivered

@@ -295,8 +295,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (currentKept == null && rateWinner == null) {
                 // Early-connect state: published mid-probe, stands unless it fades.
+                // Repeated attempts: every 3+ new alive servers re-try (max 3) —
+                // one failed attempt must not waste the rest of the probe.
                 var earlyWinner: com.zenmax.vpn.data.Server? = null
-                var earlyAttempted = false
+                var earlyAttempts = 0
+                var earlyAttemptedAt = 0
                 val stage1StartMs = System.currentTimeMillis()
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
@@ -319,10 +322,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // ping <=2000ms wins immediately; (B) weak-signal — after 12s
                         // with >=3 alive, the best available wins regardless of ping.
                         // The rest of stage-1 keeps streaming and the full-path gate
-                        // below only replaces this winner if it fades. Single attempt —
-                        // on failure the normal full path decides (no retry loops).
+                        // below only replaces this winner if it fades. Bounded retries —
+                        // on repeated failure the normal full path decides.
                         if (autoSelectFastest && currentKept == null && rateWinner == null &&
-                            !earlyAttempted && earlyWinner == null) {
+                            earlyAttempts < 3 && earlyWinner == null) {
                             val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
                             val best = if (aliveIds.size >= 3) {
                                 repo.getServersByProfile(profileId)
@@ -332,8 +335,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             val nowMs = System.currentTimeMillis()
                             val tierA = best != null && aliveIds.size >= 5 && best.latencyMs <= 2000
                             val tierB = best != null && aliveIds.size >= 3 && nowMs - stage1StartMs > 12_000
-                            if (best != null && (tierA || tierB)) {
-                                    earlyAttempted = true
+                            if (best != null && (tierA || tierB) && aliveIds.size >= earlyAttemptedAt + 3) {
+                                    earlyAttemptedAt = aliveIds.size
+                                    earlyAttempts++
                                     try {
                                         coroutineContext.ensureActive()
                                         // One core mid-probe (bulk core is idle here — still serial).

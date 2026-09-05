@@ -252,6 +252,7 @@ fun HomeScreen(
 
     fun disconnect() {
         pendingAutoProbe = false
+        forceProbeId = null
         if (!vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
