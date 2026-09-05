@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -189,11 +190,13 @@ fun ProfilesScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("${profile.name} [${alive}/${total}]", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        val tested = profileServers.count { it.latencyMs >= 0 }
+                                        val realServers = profileServers.filterNot { it.isFakeInfo() }
+                                        val realTotal = realServers.size
+                                        val tested = realServers.count { it.latencyMs >= 0 }
                                         val ok = alive
-                                        val dead = profileServers.count { it.latencyMs == 0 }
-                                        val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
-                                        if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val dead = realServers.count { it.latencyMs == 0 }
+                                        val pending = realServers.count { it.isTesting || singleTestingIds.contains(it.id) }
+                                        if (realTotal > 0) Text("$tested/$realTotal • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
