@@ -149,6 +149,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
     val gatedWinner: StateFlow<com.zenmax.vpn.data.Server?> = _gatedWinner
     fun clearGatedWinner() { _gatedWinner.value = null }
+    /** Auto-probe verified target — Navigation auto-starts VPN when disconnected. Set only for auto probes. */
+    private val _autoTarget = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
+    val autoTarget: StateFlow<com.zenmax.vpn.data.Server?> = _autoTarget
+    fun clearAutoTarget() { _autoTarget.value = null }
+    /** Last probe start (any kind) — AutoProbe scenarios skip when fresh (<30s). */
+    @Volatile var lastProbeStartMs: Long = 0L
+        private set
 
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
@@ -212,6 +219,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _deepLabels.value = emptyMap()
             _speedLabels.value = emptyMap()
             _gatedWinner.value = null
+            _autoTarget.value = null
+            lastProbeStartMs = System.currentTimeMillis()
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
@@ -246,6 +255,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto fast path failed: ${e.message}")
                     }
                 }
+                if (isAuto && currentKept != null) _autoTarget.value = currentKept
                 // Success-rate fast lane: current failed — try Top-5 by persistent
                 // success rate (verify + 32KB proof each) BEFORE the heavy full
                 // probe. First passing candidate wins immediately (~5-10s).
@@ -275,6 +285,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                 } catch (_: Exception) {}
                                 rateWinner = cand
                                 _gatedWinner.value = cand
+                                if (isAuto) _autoTarget.value = cand
                                 break
                             } else {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane: ${cand.name} failed proof — next")
@@ -352,6 +363,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             if (winner.id != selected?.id) _gatedWinner.value = winner
                             else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
+                            // Auto-probe target publishes even when it equals current —
+                            // Navigation auto-starts the VPN from it when disconnected.
+                            if (isAuto && winner != null) _autoTarget.value = winner
                         }
                     } catch (e: CancellationException) {
                         throw e

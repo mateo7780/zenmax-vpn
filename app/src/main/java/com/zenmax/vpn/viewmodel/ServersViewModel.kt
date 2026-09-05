@@ -96,6 +96,27 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         vpnVm = vm
     }
 
+    /**
+     * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
+     * as the Home connect button). Caller must check permission + canAct().
+     */
+    fun connectToServer(server: Server) {
+        val vm = vpnVm ?: return
+        vm.setConnecting()
+        try {
+            val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), emptyList())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(ctx, intent)
+            } else {
+                ctx.startService(intent)
+            }
+            LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port})")
+        } catch (e: Exception) {
+            LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
+            vm.setFailed(e.message ?: "connect failed")
+        }
+    }
+
     /** Single-server UI testing set (spinner on that card). */
     private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
     val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds

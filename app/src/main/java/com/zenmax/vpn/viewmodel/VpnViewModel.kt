@@ -92,6 +92,10 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = VpnState.Connecting
     }
 
+    fun setFailed(msg: String) {
+        _state.value = VpnState.Failed(msg)
+    }
+
     fun setDisconnecting() {
         _state.value = VpnState.Disconnecting
     }

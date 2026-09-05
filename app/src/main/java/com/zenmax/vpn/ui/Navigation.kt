@@ -100,6 +100,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
             LogCollector.i("AutoProbe", "Guard 6: already probing ${active.name} — skip auto-probe")
             return@LaunchedEffect
         }
+        // Fresh results (<30s since last probe start) — skip, avoids a second
+        // full probe right after an auto-probe auto-connected us.
+        if (System.currentTimeMillis() - profilesVm.lastProbeStartMs < 30_000) {
+            LogCollector.i("AutoProbe", "Fresh probe (<30s) — skip auto-probe for ${active.name}")
+            return@LaunchedEffect
+        }
         // Scenario 1: Auto OFF->ON while VPN already Connected
         if (!wasAuto && isAutoEnabled && isConnected) {
             LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing ${active.name} [${active.id}]")
@@ -116,13 +122,39 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // Single auto-switch point: verified gate winner wins immediately.
     // Ping-fastest (AutoSwap below) only fires for ✅ deep-verified targets,
     // so the two paths never fight over the tunnel.
+    // The winner ALWAYS sticks in DB — selectServer hot-swaps when the tunnel
+    // is live and only re-marks selection when disconnected (used to drop it).
     LaunchedEffect(gatedWinner) {
         val w = gatedWinner ?: return@LaunchedEffect
         profilesVm.clearGatedWinner()
-        if (!isConnected) return@LaunchedEffect
+        if (!isAutoEnabled) return@LaunchedEffect
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         LogCollector.i("AutoSwap", "Gate winner verified: ${w.name} — selecting")
         serversVm.selectServer(w, isAuto = true)
+    }
+    // Auto-connect: verified auto-probe target while the tunnel is DOWN.
+    // First-run fix — previously nothing ever started the VPN after an
+    // auto-probe found its winner while disconnected (user had to tap).
+    val autoTarget by profilesVm.autoTarget.collectAsState()
+    LaunchedEffect(autoTarget, vpnState, isAutoEnabled) {
+        val t = autoTarget ?: return@LaunchedEffect
+        if (!isAutoEnabled) return@LaunchedEffect
+        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        if (vpnState is VpnViewModel.VpnState.Connected || vpnState is VpnViewModel.VpnState.Switching) {
+            profilesVm.clearAutoTarget()
+            if (t.isSelected) return@LaunchedEffect
+            LogCollector.i("AutoSwap", "Auto-target verified while live: ${t.name} — selecting")
+            serversVm.selectServer(t, isAuto = true)
+            return@LaunchedEffect
+        }
+        // Tunnel in flight — keep the target, settle on next state change.
+        if (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting) return@LaunchedEffect
+        profilesVm.clearAutoTarget()
+        serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
+        if (android.net.VpnService.prepare(ctx) != null) return@LaunchedEffect // no VPN permission yet — user taps once
+        if (!vpnVm.canAct()) return@LaunchedEffect
+        LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name}")
+        serversVm.connectToServer(t)
     }
     // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
     // — guaranteed to work because the pool/intent/serialization logic is identical.

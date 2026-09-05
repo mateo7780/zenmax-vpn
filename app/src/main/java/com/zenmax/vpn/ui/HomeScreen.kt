@@ -95,6 +95,7 @@ fun HomeScreen(
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val speedLabels by profilesVm.speedLabels.collectAsState()
+    val probingIds by profilesVm.probingProfileIds.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -223,6 +224,27 @@ fun HomeScreen(
             LogCollector.w("HomeScreen", "No server selected — navigating to servers")
             Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
             onNavigateToServers()
+            return
+        }
+        // Auto first-run: nothing ever tested — probe first, auto-connect to
+        // the verified winner (autoTarget effect). Never blind-connect to an
+        // untested server. Already-tested lists (even all-dead) use the normal
+        // path below so the user always gets immediate feedback.
+        // No VPN permission yet → normal path (permission dialog first).
+        if (autoEnabled && servers.none { it.latencyMs >= 0 } && VpnService.prepare(ctx) == null) {
+            val ap = activeProfile
+            if (ap == null) {
+                Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
+                onNavigateToServers()
+                return
+            }
+            if (probingIds.contains(ap.id)) {
+                Toast.makeText(ctx, "در حال تست سرورها…", Toast.LENGTH_SHORT).show()
+                return
+            }
+            LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
+            profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
+            Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
             return
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")
