@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Repository
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.*
@@ -245,7 +246,45 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto fast path failed: ${e.message}")
                     }
                 }
-                if (currentKept == null) {
+                // Success-rate fast lane: current failed — try Top-5 by persistent
+                // success rate (verify + 32KB proof each) BEFORE the heavy full
+                // probe. First passing candidate wins immediately (~5-10s).
+                // Every try scores via verify/proof, so the rate keeps updating
+                // even when the full probe is skipped. Stage-2 Top-12 below
+                // refines the rest in background.
+                var rateWinner: com.zenmax.vpn.data.Server? = null
+                if (autoSelectFastest && currentKept == null) {
+                    try {
+                        val selId = repo.getSelectedServer()?.id
+                        val cands = repo.getServersByProfile(profileId)
+                            .filter { !it.isFakeInfo() && it.latencyMs > 0 && it.id != selId }
+                            .sortedWith(compareByDescending<com.zenmax.vpn.data.Server> { repo.successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
+                            .take(5)
+                        for (cand in cands) {
+                            ensureActive()
+                            if (!repo.verifyServerQuick(cand.id)) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane: ${cand.name} failed verify — next")
+                                continue
+                            }
+                            val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
+                            if (bytes > 0) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane winner: ${cand.name} — skip full probe")
+                                try {
+                                    val (_, _, mbps) = repo.proofFetchBytes(cand.id, 512 * 1024)
+                                    if (mbps > 0) _speedLabels.value = _speedLabels.value + (cand.id to "• ${"%.1f".format(mbps)}MB/s")
+                                } catch (_: Exception) {}
+                                rateWinner = cand
+                                _gatedWinner.value = cand
+                                break
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane: ${cand.name} failed proof — next")
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "rate lane failed: ${e.message}")
+                    }
+                }
+                if (currentKept == null && rateWinner == null) {
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
@@ -272,7 +311,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // Verified auto flow (full path only — skipped on fast-path keep):
                 // ranked gate + 32KB proof per candidate + 512KB speed on winner.
-                if (autoSelectFastest && currentKept == null) {
+                if (autoSelectFastest && currentKept == null && rateWinner == null) {
                     try {
                         val selected = repo.getSelectedServer()
                         var winner: com.zenmax.vpn.data.Server? = null
