@@ -321,21 +321,6 @@ fun HomeScreen(
                                 autoEnabled = it
                                 AppSettings.setAutoConnectEnabled(ctx, it)
                                 LogCollector.i("HomeScreen", "Auto-connect ${if (it) "enabled" else "disabled"}")
-                                if (!it) {
-                                    // Switch OFF = cancel auto work — never kill a live
-                                    // tunnel or a manual attempt, only auto's own.
-                                    val hadTarget = profilesVm.autoTarget.value != null
-                                    val autoProbe = profilesVm.isAutoProbeRunning
-                                    profilesVm.clearAutoTarget()
-                                    profilesVm.clearGatedWinner()
-                                    if (autoProbe) {
-                                        LogCollector.i("HomeScreen", "Auto OFF during auto probe — cancelling")
-                                        try { profilesVm.cancelProbe() } catch (_: Exception) {}
-                                    } else if (hadTarget && (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Switching)) {
-                                        LogCollector.i("HomeScreen", "Auto OFF during auto attempt — aborting")
-                                        cancelConnect()
-                                    }
-                                }
                             }
                         )
                     }

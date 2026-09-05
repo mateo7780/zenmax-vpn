@@ -153,13 +153,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile var lastProbeStartMs: Long = 0L
         private set
 
-    /**
-     * True while an AUTO probe owns the guard. Switch-OFF cancels only these —
-     * a manual probe is the user's explicit action and survives.
-     */
-    val isAutoProbeRunning: Boolean
-        get() = currentProbeIsAuto && _probingProfileIds.value.isNotEmpty()
-
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
