@@ -503,7 +503,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         if (tried.count { it.coreError } >= 2) {
             com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "parallel proofs clashed — serial fallback")
             for (cand in cands) {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
                 if (bytes > 0) return cand
                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${cand.name} — next")
