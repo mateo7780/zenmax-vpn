@@ -307,7 +307,8 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, dee
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                Text("${server.host}:${server.port} • ${server.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                val rateStr = if (server.probeRuns > 0) " • ${(server.probeWins * 100) / server.probeRuns}%" else ""
+                Text("${server.host}:${server.port} • ${server.protocol}$rateStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             if (isSelected) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("● فعال") }
             Spacer(Modifier.width(4.dp))
