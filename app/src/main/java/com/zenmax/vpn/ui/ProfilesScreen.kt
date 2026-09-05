@@ -45,6 +45,7 @@ fun ProfilesScreen(
     val probingIds by profilesVm.probingProfileIds.collectAsState()
     val isProbing by profilesVm.isProbing.collectAsState()
     val probeError by profilesVm.probeError.collectAsState()
+    val formError by profilesVm.error.collectAsState()
     val singleTestingIds by serversVm.singleTestingIds.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
@@ -53,6 +54,7 @@ fun ProfilesScreen(
     val ctx = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
+    LaunchedEffect(formError) { formError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearError() } }
 
     // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
