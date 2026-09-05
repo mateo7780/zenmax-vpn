@@ -246,7 +246,7 @@ fun AppNavHost(
             )
         }
         composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm, onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
-        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm) }
+        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm, profilesVm = profilesVm) }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }
     }

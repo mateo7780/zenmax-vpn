@@ -22,12 +22,15 @@ import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
+import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.service.ZenVpnService
+import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel()) {
+fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel(), profilesVm: ProfilesViewModel = viewModel()) {
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val vpnState by vpnVm.state.collectAsState()
@@ -116,6 +119,21 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                                 Switch(checked = autoEnabled, onCheckedChange = {
                                     autoEnabled = it
                                     AppSettings.setAutoConnectEnabled(ctx, it)
+                                    LogCollector.i("ServersScreen", "Auto-connect ${if (it) "enabled" else "disabled"}")
+                                    if (!it) {
+                                        // Same contract as Home: switch OFF cancels auto's
+                                        // own work only — live tunnel and manual attempts stay.
+                                        val hadTarget = profilesVm.autoTarget.value != null
+                                        val autoProbe = profilesVm.isAutoProbeRunning
+                                        profilesVm.clearAutoTarget()
+                                        profilesVm.clearGatedWinner()
+                                        if (autoProbe) {
+                                            try { profilesVm.cancelProbe() } catch (_: Exception) {}
+                                        } else if (hadTarget && (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Switching)) {
+                                            vpnVm.resetToDisconnected()
+                                            try { ctx.startService(ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
+                                        }
+                                    }
                                 })
                                 if (fastest != null) {
                                     Button(
