@@ -184,37 +184,56 @@ fun ProfilesScreen(
 
                         item(key = "profile-${profile.id}") {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth().clickable {
                                         expandedIds = if (isExpanded) expandedIds - profile.id else expandedIds + profile.id
                                     }.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${profile.name} [${alive}/${total}]", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        val tested = profileServers.count { it.latencyMs >= 0 }
-                                        val ok = alive
-                                        val dead = profileServers.count { it.latencyMs == 0 }
-                                        val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
-                                        val deepPending = if (probingIds.contains(profile.id)) profileServers.count { it.latencyMs > 0 && deepLabels[it.id] == null } else 0
-                                        if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending" + if (deepPending > 0) " 🔍$deepPending" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                        if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                    // Row 1 — title + enable + expand
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            "${profile.name} [${alive}/${total}]",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1
+                                        )
+                                        Switch(
+                                            checked = profile.isEnabled,
+                                            onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
+                                            modifier = Modifier.height(28.dp)
+                                        )
+                                        Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
-                                        if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    // Row 2 — single tidy status line: counter + deep loupe
+                                    val tested = profileServers.count { it.latencyMs >= 0 }
+                                    val ok = alive
+                                    val dead = profileServers.count { it.latencyMs == 0 }
+                                    val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
+                                    val deepPending = if (probingIds.contains(profile.id)) profileServers.count { it.latencyMs > 0 && deepLabels[it.id] == null } else 0
+                                    if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending" + if (deepPending > 0) " • 🔍$deepPending" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                    // Row 3 — actions, evenly spaced, never crowded
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
+                                    ) {
+                                        IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
+                                            if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = "Update")
+                                        }
+                                        IconButton(onClick = { editTarget = profile }) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
+                                        IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
                                     }
-                                    IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = "Update")
-                                    }
-                                    Switch(
-                                        checked = profile.isEnabled,
-                                        onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
-                                        modifier = Modifier.height(28.dp)
-                                    )
-                                    IconButton(onClick = { editTarget = profile }) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
-                                    IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
-                                    Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
