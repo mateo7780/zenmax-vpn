@@ -275,6 +275,17 @@ fun HomeScreen(
             onNavigateToServers()
             return
         }
+        // Notification permission first — never gated behind verify/probe.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        // When VPN permission is missing we go straight to the dialog —
+        // ladder verify must not intercept (it caused the no-dialog loop).
+        var goPermission = false
         // Auto first-run: no HEALTHY server — probe first, auto-connect to
         // the verified winner (autoTarget effect). Never blind-connect to an
         // untested or all-dead list. Any alive server -> normal path below
@@ -358,6 +369,7 @@ fun HomeScreen(
             if (VpnService.prepare(ctx) != null) {
                 LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, permission first then probe")
                 pendingAutoProbe = true
+                goPermission = true
             } else {
                 LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
                 profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
@@ -369,7 +381,7 @@ fun HomeScreen(
         // Ladder: verify-first always (~2s) — never blind-connect, manual or
         // auto. Skipped for immediate reconnects (<30s) and while a probe owns
         // the truth (guard: no parallel cores outside it).
-        if (!vpnVm.recentlyDisconnected() && probingIds.isEmpty()) {
+        if (!goPermission && !vpnVm.recentlyDisconnected() && probingIds.isEmpty()) {
             if (waitingLoad || verifying) return // wait already in flight — ignore repeat taps
             verifying = true
             val targetId = target.id
@@ -394,13 +406,6 @@ fun HomeScreen(
                 }
             }
             return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
         }
         val prepareIntent: android.content.Intent? = try {
             VpnService.prepare(ctx)
