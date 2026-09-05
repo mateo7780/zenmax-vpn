@@ -10,6 +10,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.Flow
@@ -250,7 +251,7 @@ class Repository(
             // fast results (early-connect fired from them), so this patience costs the
             // user nothing. Skipped entirely when pass-1 decided everything.
             if (undecidedIds.isNotEmpty()) {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 LogCollector.i("Repository", "probe: patient pass-2 for ${undecidedIds.size} undecided")
                 val retryTargets = serverDao.getByProfile(profileId)
                     .filter { it.id in undecidedIds }
