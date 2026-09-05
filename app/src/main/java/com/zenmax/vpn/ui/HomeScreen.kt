@@ -180,6 +180,7 @@ fun HomeScreen(
             LogCollector.i("HomeScreen", "VPN service start requested")
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
+            vpnVm.setFailed(e.message ?: "Failed to start VPN")
             Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -215,7 +216,26 @@ fun HomeScreen(
             ctx.startService(intent)
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
+            vpnVm.setFailed(e.message ?: "Disconnect failed")
             try { ctx.stopService(ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Cancel from ANY busy state — always allowed, never debounced.
+     * Kills a pending auto-connect (so it can't reconnect after cancel),
+     * stops the probe if one is running, tells the service to stop, and
+     * frees the button immediately (service broadcast converges after).
+     */
+    fun cancelConnect() {
+        LogCollector.i("HomeScreen", "User cancelled connect")
+        profilesVm.clearAutoTarget()
+        try { profilesVm.cancelProbe() } catch (_: Exception) {}
+        vpnVm.resetToDisconnected()
+        try {
+            ctx.startService(ZenVpnService.disconnectIntent(ctx))
+        } catch (e: Exception) {
+            LogCollector.e("HomeScreen", "cancel disconnect failed: ${e.message}")
         }
     }
 
@@ -350,18 +370,39 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        if (isConnected) disconnect() else checkAndConnect()
+                        when {
+                            // Cancel wins everywhere: probe, connecting, switching.
+                            autoProbing && !isBusy && !isConnected -> cancelConnect()
+                            vpnState is VpnViewModel.VpnState.Connecting -> cancelConnect()
+                            vpnState is VpnViewModel.VpnState.Switching -> cancelConnect()
+                            isConnected -> disconnect()
+                            else -> checkAndConnect()
+                        }
                     },
-                    enabled = !isBusy && !autoProbing,
+                    enabled = !isBusy && !autoProbing
+                        || (autoProbing && !isBusy && !isConnected)
+                        || vpnState is VpnViewModel.VpnState.Connecting
+                        || vpnState is VpnViewModel.VpnState.Switching,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy || autoProbing) {
+                    if (autoProbing && !isBusy && !isConnected) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Disconnecting) "Disconnecting..." else "Connecting...", style = MaterialTheme.typography.titleMedium)
+                            Text("لغو تست", style = MaterialTheme.typography.titleMedium)
+                        }
+                    } else if (isBusy || autoProbing) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Text(
+                                if (vpnState is VpnViewModel.VpnState.Disconnecting) "Disconnecting..."
+                                else if (vpnState is VpnViewModel.VpnState.Switching) "لغو سوییچ"
+                                else if (vpnState is VpnViewModel.VpnState.Connecting) "لغو اتصال"
+                                else "Connecting...",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                         }
                     } else {
                         Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)

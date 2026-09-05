@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -94,6 +95,8 @@ class ZenVpnService : VpnService() {
     /** Pool the current config was built from (for switchServer tag resolution). */
     @Volatile private var currentPool: List<SingBoxManager.VpnServer> = emptyList()
     @Volatile private var vpnJob: Job? = null
+    /** Last server the tunnel actually reached — for truth broadcasts on dropped intents. */
+    @Volatile private var currentServerName: String? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -164,12 +167,14 @@ class ZenVpnService : VpnService() {
         synchronized(vpnLock) {
             val now = System.currentTimeMillis()
             if (now - lastStartMs < 800) {
-                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
+                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms — broadcasting truth")
+                broadcastTruth()
                 return
             }
             lastStartMs = now
             if (vpnJob?.isActive == true) {
-                LogCollector.w(TAG, "VPN already running — ignoring")
+                LogCollector.w(TAG, "VPN already running — broadcasting truth instead of ignoring")
+                broadcastTruth()
                 return
             }
         }
@@ -201,6 +206,7 @@ class ZenVpnService : VpnService() {
                 launch(Dispatchers.Main) {
                     updateNotification("Connected — ${targetServer.name}")
                 }
+                currentServerName = targetServer.name
                 broadcastStatus("connected", targetServer.name)
                 LogCollector.i(TAG, "VPN CONNECTED: ${targetServer.name}")
             } catch (e: Exception) {
@@ -226,6 +232,7 @@ class ZenVpnService : VpnService() {
             vpnJob?.cancel()
             vpnJob = null
             currentPool = emptyList()
+            currentServerName = null
         }
         // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
         teardownScope.launch {
@@ -309,6 +316,7 @@ class ZenVpnService : VpnService() {
         updateNotification("Switching to ${server.name}...")
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
+            try {
             // For switch we MUST NOT call stopVpn() — it does stopSelf() and kills the service
             // before the new start. Do engine-only stop.
             if (wasRunning || singBoxManager?.isRunning() == true) {
@@ -338,6 +346,10 @@ class ZenVpnService : VpnService() {
             // Reset debounce so rapid switch isn't ignored (lastStartMs <800ms)
             synchronized(vpnLock) { lastStartMs = 0 }
             startVpn(server)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                LogCollector.e(TAG, "SWITCH failed: ${e.message} — broadcasting truth")
+                broadcastTruth()
+            }
         }
     }
 
@@ -347,6 +359,21 @@ class ZenVpnService : VpnService() {
             putExtra(EXTRA_MESSAGE, message)
             setPackage(packageName)
         })
+    }
+
+    /**
+     * Never leave the UI on an optimistic state: when an intent is dropped
+     * (debounce/duplicate) the service answers with the actual engine truth
+     * instead of silence, so a stuck Connecting/Switching always settles.
+     */
+    private fun broadcastTruth() {
+        if (singBoxManager?.isRunning() == true) {
+            broadcastStatus("connected", currentServerName ?: "Connected")
+            LogCollector.i(TAG, "truth: engine running — broadcast connected")
+        } else {
+            broadcastStatus("disconnected", "Disconnected")
+            LogCollector.i(TAG, "truth: engine idle — broadcast disconnected")
+        }
     }
 
     private fun createNotificationChannel() {

@@ -221,6 +221,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
+                // Global cap: the probe must always settle (button + autoProbing
+                // lock on it) — a hung core becomes an error, never a hang.
+                kotlinx.coroutines.withTimeout(180_000) {
                 // Auto fast path: current server FIRST, before stage-1.
                 // If the previously selected server still passes quick verify +
                 // 32KB proof, keep it — skip the heavy full-probe entirely.
@@ -450,6 +453,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "probe done -> fastest ${fastest.name} ${fastest.latencyMs}ms, deferring switch to AutoSwap")
                     }
                 }
+            } // withTimeout (180s global probe cap)
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                errored = "تست زمان‌بر شد — دوباره تلاش کنید"
+                _probeError.value = errored
             } catch (e: CancellationException) {
                 // Probe was cancelled — don't treat as error
             } catch (e: Exception) {

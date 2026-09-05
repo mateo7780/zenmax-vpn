@@ -7,11 +7,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.ZenVpnService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Single source of truth for VPN connection state.
@@ -20,6 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
  *  - rapid click race (debounce + isBusy guard)
  *  - tab navigation losing state (remember -> ViewModel survives)
  *  - system VPN key toggle drift (broadcast listener at app scope)
+ *  - stuck Connecting/Switching/Disconnecting (watchdog -> terminal state,
+ *    so the button can never hang forever and cancel always works)
  */
 class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -41,12 +47,19 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
 
+    // Watchdog: a transient state that never settles is a hang. Force a
+    // terminal state so the button re-enables and the user can retry/cancel.
+    private var watchdogJob: Job? = null
+    private val connectingTimeoutMs = 25_000L
+    private val switchingTimeoutMs = 25_000L
+    private val disconnectingTimeoutMs = 15_000L
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             val status = intent.getStringExtra(ZenVpnService.EXTRA_STATUS) ?: return
             val msg = intent.getStringExtra(ZenVpnService.EXTRA_MESSAGE) ?: ""
             val prev = _state.value
-            _state.value = when (status) {
+            val next = when (status) {
                 "connected" -> VpnState.Connected
                 "connecting" -> VpnState.Connecting
                 "disconnected" -> VpnState.Disconnected
@@ -54,6 +67,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 "failed" -> VpnState.Failed(msg)
                 else -> return
             }
+            setState(next)
             LogCollector.i("VpnViewModel", "broadcast $status ($msg) $prev -> ${_state.value}")
         }
     }
@@ -76,7 +90,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     /** Returns true if action was allowed, false if debounced/busy */
     fun canAct(): Boolean {
         if (isBusy) {
-            LogCollector.w("VpnViewModel", "blocked: busy $_state")
+            LogCollector.w("VpnViewModel", "blocked: busy ${_state.value}")
             return false
         }
         val now = System.currentTimeMillis()
@@ -89,15 +103,51 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setConnecting() {
-        _state.value = VpnState.Connecting
+        setState(VpnState.Connecting)
     }
 
     fun setFailed(msg: String) {
-        _state.value = VpnState.Failed(msg)
+        setState(VpnState.Failed(msg))
     }
 
     fun setDisconnecting() {
-        _state.value = VpnState.Disconnecting
+        setState(VpnState.Disconnecting)
+    }
+
+    /**
+     * Cancel path: always allowed (never debounced, never busy-blocked).
+     * Forces Disconnected locally so the button frees immediately; the
+     * caller must also send the disconnect intent so the service converges
+     * to the same truth (its "disconnected" broadcast is then a no-op).
+     */
+    fun resetToDisconnected() {
+        lastActionMs = System.currentTimeMillis()
+        setState(VpnState.Disconnected)
+    }
+
+    private fun setState(next: VpnState) {
+        _state.value = next
+        watchdogJob?.cancel()
+        watchdogJob = null
+        val timeout = when (next) {
+            is VpnState.Connecting -> connectingTimeoutMs
+            is VpnState.Switching -> switchingTimeoutMs
+            is VpnState.Disconnecting -> disconnectingTimeoutMs
+            else -> return
+        }
+        val guarded = next
+        watchdogJob = viewModelScope.launch {
+            delay(timeout)
+            // Still stuck in the same transient state — force a terminal one.
+            if (_state.value::class == guarded::class) {
+                LogCollector.w("VpnViewModel", "watchdog: stuck in $guarded for ${timeout}ms — forcing terminal state")
+                if (guarded is VpnState.Disconnecting) {
+                    _state.value = VpnState.Disconnected
+                } else {
+                    _state.value = VpnState.Failed("Timeout — try again")
+                }
+            }
+        }
     }
 
     override fun onCleared() {
