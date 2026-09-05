@@ -373,7 +373,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                     winner = earlyWinner
                                     earlyStands = true
                                 }
-                                }
                                 if (!earlyStands) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner faded — gating")
                             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                 com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto: early re-verify failed: ${e.message}")
