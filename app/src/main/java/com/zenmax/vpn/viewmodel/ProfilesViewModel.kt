@@ -283,6 +283,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (currentKept == null && rateWinner == null) {
+                // Early-connect state: published mid-probe, stands unless it fades.
+                var earlyWinner: com.zenmax.vpn.data.Server? = null
+                var earlyAttempted = false
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
@@ -297,8 +300,45 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // Publish incrementally but thread-safe — copy under lock
                         val copy = synchronized(results) { results.toList() }
                         probeResults.value = copy
+                        // Early-connect (sequential-safe, zero race): this callback runs
+                        // AFTER each chunk's probe() returned, while the stage-1 core
+                        // is idle — verify + 32KB proof below never overlap the bulk
+                        // core. First 5 alive with best ping <=2000ms wins immediately;
+                        // the rest of stage-1 keeps streaming and the full-path gate
+                        // below only replaces this winner if it fades. Single attempt —
+                        // on failure the normal full path decides (no retry loops).
+                        if (autoSelectFastest && currentKept == null && rateWinner == null &&
+                            !earlyAttempted && earlyWinner == null) {
+                            val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
+                            if (aliveIds.size >= 5) {
+                                val best = repo.getServersByProfile(profileId)
+                                    .filter { it.id in aliveIds }
+                                    .minByOrNull { it.latencyMs }
+                                if (best != null && best.latencyMs <= 2000) {
+                                    earlyAttempted = true
+                                    try {
+                                        coroutineContext.ensureActive()
+                                        if (repo.verifyServerQuick(best.id)) {
+                                            val (pb, _, _) = repo.proofFetchBytes(best.id, 32 * 1024)
+                                            if (pb > 0) {
+                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
+                                                earlyWinner = best
+                                                _gatedWinner.value = best
+                                                if (isAuto) _autoTarget.value = best
+                                            } else {
+                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed proof — full path decides")
+                                            }
+                                        } else {
+                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed verify — full path decides")
+                                        }
+                                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early-connect failed: ${e.message}")
+                                    }
+                                }
+                            }
+                        }
                     }
-                } catch (e: Exception) {
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     // ProbeCoreRunner failed — no cold fallback. Surface the real libbox error.
                     val msg = e.message ?: "probe failed"
                     if (msg.contains("cache-file", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
@@ -313,6 +353,28 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         val selected = repo.getSelectedServer()
                         var winner: com.zenmax.vpn.data.Server? = null
+                        // Early-connect published mid-probe — re-verify cheaply. Healthy =
+                        // stands with NO republish (Navigation consume-and-clears; re-emitting
+                        // the same id would cause a second switch/start).
+                        var earlyStands = false
+                        val earlyId = earlyWinner?.id
+                        if (earlyId != null) {
+                            try {
+                                ensureActive()
+                                if (repo.verifyServerQuick(earlyId)) {
+                                    val (b, _, _) = repo.proofFetchBytes(earlyId, 32 * 1024)
+                                    if (b > 0) {
+                                        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner still healthy — keep, no republish")
+                                        winner = earlyWinner
+                                        earlyStands = true
+                                    }
+                                }
+                                if (!earlyStands) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner faded — gating")
+                            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto: early re-verify failed: ${e.message}")
+                            }
+                        }
+                        if (!earlyStands) {
                         if (selected != null && selected.profileId == profileId && selected.latencyMs > 0) {
                             if (repo.verifyServerQuick(selected.id)) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current ${selected.name} still healthy — keep, no switch")
@@ -341,13 +403,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             }
                         }
-                        if (winner != null) {
+                        if (winner != null && !earlyStands) {
                             if (winner.id != selected?.id) _gatedWinner.value = winner
                             else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
                             // Auto-probe target publishes even when it equals current —
                             // Navigation auto-starts the VPN from it when disconnected.
                             if (isAuto && winner != null) _autoTarget.value = winner
+                        } else if (earlyStands) {
+                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner stands — no republish, no second switch")
                         }
+                        } // end if (!earlyStands) — early winner keeps its mid-probe publish
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

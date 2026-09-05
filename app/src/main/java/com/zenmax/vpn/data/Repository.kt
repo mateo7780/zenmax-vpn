@@ -8,6 +8,7 @@ import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
@@ -393,7 +394,7 @@ class Repository(
             val won = deep.samples.count { it.delayMs == 0 } == 0
             try { serverDao.recordOutcome(serverId, won, System.currentTimeMillis()) } catch (_: Exception) {}
             won
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "verify $serverId failed: ${e.message}")
             try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
             false
@@ -402,8 +403,7 @@ class Repository(
 
     /**
      * Download up to [maxBytes] through the server's own probe core.
-     * Returns (bytesRead, elapsedMs, mbPerSec). Liveness proof (32KB) and
-     * speed test (512KB) run winner-only.
+     * Returns (bytesRead, elapsedMs, mbPerSec). Liveness proof (32KB) runs winner-only.
      */
     suspend fun proofFetchBytes(serverId: Long, maxBytes: Int, url: String = "https://speed.cloudflare.com/__down?bytes=$maxBytes"): Triple<Long, Long, Double> = withContext(Dispatchers.IO) {
         val ctx = context ?: return@withContext Triple(0L, 0L, 0.0)
@@ -417,7 +417,7 @@ class Repository(
                 try { serverDao.recordOutcome(serverId, bytes > 0, System.currentTimeMillis()) } catch (_: Exception) {}
             }
             Triple(bytes, ms, mbps)
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "proof $serverId failed: ${e.message}")
             try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
             Triple(0L, 0L, 0.0)
