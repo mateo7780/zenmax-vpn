@@ -178,7 +178,6 @@ fun HomeScreen(
             LogCollector.i("HomeScreen", "VPN service start requested")
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
-            vpnVm.setFailed(e.message ?: "Failed to start VPN")
             Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -214,26 +213,7 @@ fun HomeScreen(
             ctx.startService(intent)
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
-            vpnVm.setFailed(e.message ?: "Disconnect failed")
             try { ctx.stopService(ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
-        }
-    }
-
-    /**
-     * Cancel from ANY busy state — always allowed, never debounced.
-     * Kills a pending auto-connect (so it can't reconnect after cancel),
-     * stops the probe if one is running, tells the service to stop, and
-     * frees the button immediately (service broadcast converges after).
-     */
-    fun cancelConnect() {
-        LogCollector.i("HomeScreen", "User cancelled connect")
-        profilesVm.clearAutoTarget()
-        try { profilesVm.cancelProbe() } catch (_: Exception) {}
-        vpnVm.resetToDisconnected()
-        try {
-            ctx.startService(ZenVpnService.disconnectIntent(ctx))
-        } catch (e: Exception) {
-            LogCollector.e("HomeScreen", "cancel disconnect failed: ${e.message}")
         }
     }
 
@@ -382,14 +362,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        when {
-                            // Cancel wins everywhere: probe, connecting, switching.
-                            autoProbing && !isBusy && !isConnected -> cancelConnect()
-                            vpnState is VpnViewModel.VpnState.Connecting -> cancelConnect()
-                            vpnState is VpnViewModel.VpnState.Switching -> cancelConnect()
-                            isConnected -> disconnect()
-                            else -> checkAndConnect()
-                        }
+                        if (isConnected) disconnect() else checkAndConnect()
                     },
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
