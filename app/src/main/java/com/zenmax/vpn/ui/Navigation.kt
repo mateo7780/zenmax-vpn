@@ -149,15 +149,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
         // Tunnel in flight — keep the target, settle on next state change.
         if (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting) return@LaunchedEffect
-        serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
-        if (android.net.VpnService.prepare(ctx) != null) {
-            profilesVm.clearAutoTarget() // no VPN permission yet — user taps once (normal path)
-            return@LaunchedEffect
-        }
-        // Keep the target when debounced/busy so the next state change retries —
-        // clearing here used to swallow the winner and auto never connected.
-        if (!vpnVm.canAct()) return@LaunchedEffect
         profilesVm.clearAutoTarget()
+        serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
+        if (android.net.VpnService.prepare(ctx) != null) return@LaunchedEffect // no VPN permission yet — user taps once
+        if (!vpnVm.canAct()) return@LaunchedEffect
         LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name}")
         serversVm.connectToServer(t)
     }
