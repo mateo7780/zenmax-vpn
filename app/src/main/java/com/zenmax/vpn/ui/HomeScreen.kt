@@ -229,7 +229,7 @@ fun HomeScreen(
                 // set this flag, so manual behavior is untouched.
                 pendingAutoProbe = false
                 val ap = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
-                if (ap != null && servers.none { it.latencyMs >= 0 }) {
+                if (ap != null && servers.none { it.latencyMs > 0 }) {
                     LogCollector.i("HomeScreen", "post-permission auto probe on ${ap.name}")
                     profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
                     Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
@@ -271,13 +271,13 @@ fun HomeScreen(
             onNavigateToServers()
             return
         }
-        // Auto first-run: nothing ever tested — probe first, auto-connect to
+        // Auto first-run: no HEALTHY server — probe first, auto-connect to
         // the verified winner (autoTarget effect). Never blind-connect to an
-        // untested server. Already-tested lists (even all-dead) use the normal
-        // path below so the user always gets immediate feedback.
+        // untested or all-dead list. Any alive server -> normal path below
+        // connects immediately, even with a probe running elsewhere.
         // Manual mode never enters here (autoEnabled gate) — manual connects
         // immediately with zero test, as before.
-        if (autoEnabled && servers.none { it.latencyMs >= 0 }) {
+        if (autoEnabled && servers.none { it.latencyMs > 0 }) {
             if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
             val ap = activeProfile
             if (ap == null) {
@@ -297,9 +297,18 @@ fun HomeScreen(
                             if (found != null) break
                         }
                         if (found != null) {
-                            LogCollector.i("HomeScreen", "checkAndConnect: profile loaded late, probing ${found.name}")
-                            profilesVm.probeProfileServers(found.id, autoSelectFastest = true, isAuto = true)
-                            Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
+                            // Re-check alive on fresh data: a concurrent probe may
+                            // have delivered winners while we waited — then just
+                            // connect instead of firing a redundant probe.
+                            val aliveNow = serversVm.servers.value.any { it.latencyMs > 0 }
+                            if (aliveNow) {
+                                LogCollector.i("HomeScreen", "checkAndConnect: winners arrived during load-wait — connecting")
+                                checkAndConnect()
+                            } else {
+                                LogCollector.i("HomeScreen", "checkAndConnect: profile loaded late, probing ${found.name}")
+                                profilesVm.probeProfileServers(found.id, autoSelectFastest = true, isAuto = true)
+                                Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
+                            }
                         } else {
                             Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
                             onNavigateToServers()
