@@ -504,6 +504,44 @@ class Repository(
         }
     }
 
+    /**
+     * CAREFUL-SPEED: verify + proof on ONE core (one startup instead of two).
+     * Scoring is identical to verifyServerQuick + proofFetchBytes called in
+     * sequence: verify win recorded, proof win recorded only for <=32KB wins,
+     * verify loss recorded, timeout-only stays neutral. Same verdicts, less wait.
+     * Returns (verified, proofBytes).
+     */
+    suspend fun verifyAndProof(serverId: Long, maxBytes: Int = 32 * 1024): Pair<Boolean, Long> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext false to 0L
+        try {
+            val s = serverDao.getById(serverId) ?: return@withContext false to 0L
+            val nowV = System.currentTimeMillis()
+            val (verified, bytes, verr) = ProbeCoreRunner(ctx).verifyAndProof(targetOf(s))
+            if (!verified) {
+                if (verr != null && isTimeoutish(verr)) {
+                    LogCollector.i("Repository", "verifyAndProof $serverId timeout-only — neutral, rate untouched")
+                } else {
+                    try { serverDao.recordOutcome(serverId, false, nowV) } catch (_: Exception) {}
+                }
+                return@withContext false to 0L
+            }
+            try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
+            LogCollector.i("Repository", "verifyAndProof $serverId: verified + $bytes proof bytes on one core")
+            if (maxBytes <= 32 * 1024 && bytes > 0) {
+                try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
+            }
+            true to bytes
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            LogCollector.e("Repository", "verifyAndProof $serverId failed: ${e.message}")
+            if (!isTimeoutish(e.message)) {
+                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+            } else {
+                LogCollector.i("Repository", "verifyAndProof $serverId timeout exception — neutral")
+            }
+            false to 0L
+        }
+    }
+
     /** Persistent success rate 0..1; new servers (0 runs) get 0.5 neutral so they keep their chance. */
     fun successRate(s: Server): Double =
         if (s.probeRuns <= 0) 0.5 else s.probeWins.toDouble() / s.probeRuns.toDouble()

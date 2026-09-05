@@ -47,6 +47,28 @@ class ProbeCoreRunner(private val context: Context) {
         private const val PARALLEL_URLTEST = 8
         @Volatile private var libboxSetupDone = false
         private val libboxSetupLock = Any()
+        // Port allocator: parallel cores must never share a SOCKS port.
+        // findFreePort has a TOCTOU race (socket closed before the core
+        // binds); reserve until released so concurrent runners can't collide.
+        private val reservedPorts = mutableSetOf<Int>()
+        @Synchronized
+        fun allocatePort(): Int {
+            repeat(20) {
+                val p = try { java.net.ServerSocket(0).use { it.localPort } } catch (_: Exception) { 20808 }
+                if (p !in reservedPorts) {
+                    reservedPorts.add(p)
+                    return p
+                }
+            }
+            var fallback = 22000 + (Math.random() * 1000).toInt()
+            while (fallback in reservedPorts) fallback++
+            reservedPorts.add(fallback)
+            return fallback
+        }
+        @Synchronized
+        fun releasePort(p: Int) {
+            reservedPorts.remove(p)
+        }
     }
 
     data class ProbeOutcome(
@@ -603,7 +625,7 @@ class ProbeCoreRunner(private val context: Context) {
         fun log(msg: String) { timeline.add("[${System.currentTimeMillis() % 100000}] $msg"); LogCollector.i(TAG, "[deep] $msg") }
         log("deepInspect SOCKS ${target.protocol}/${target.host}:${target.port} sni=${target.sni.ifEmpty{target.hostHeader}} for ${durationSec}s")
         log("fragment=${flags.enableFragment} reality=${target.publicKey.isNotEmpty()} — real SOCKS fetch via OkHttp, 3 URLs rotating: ${DEEP_URLS.joinToString("+"){it.first}} (same path as VPN)")
-        val socksPort = findFreePort()
+        val socksPort = allocatePort()
         log("SOCKS port=$socksPort")
         val config = buildProbeConfig(listOf(target), socksPort)
 
@@ -678,6 +700,7 @@ class ProbeCoreRunner(private val context: Context) {
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
             if (coreStarted) try { stopCore() } catch (_: Exception) {}
+            releasePort(socksPort)
         }
 
         // Verdict — per-URL breakdown catches half-dead servers (pass gstatic, fail example/cloudflare)
@@ -741,7 +764,7 @@ class ProbeCoreRunner(private val context: Context) {
         maxBytes: Int = 32 * 1024,
         timeoutSec: Long = 8,
     ): Pair<Long, Long> = withContext(Dispatchers.IO) {
-        val socksPort = findFreePort()
+        val socksPort = allocatePort()
         val config = buildProbeConfig(listOf(target), socksPort)
         val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
         val okClient = okhttp3.OkHttpClient.Builder()
@@ -790,6 +813,95 @@ class ProbeCoreRunner(private val context: Context) {
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
             if (coreStarted) try { stopCore() } catch (_: Exception) {}
+            releasePort(socksPort)
+        }
+    }
+
+    /**
+     * CAREFUL-SPEED: verify + proof on ONE core instead of two.
+     * Same verdict semantics as deepInspect(durationSec=1) followed by
+     * fetchViaProxy: a single quick SOCKS sample first (same URL, same
+     * quick timeouts, same error classification), proof only if alive.
+     * Saves one full core startup (~0.5-1.5s) per candidate.
+     * Returns (verified, proofBytes, verifyError).
+     */
+    suspend fun verifyAndProof(
+        target: ProbeTarget,
+        url: String = "https://speed.cloudflare.com/__down?bytes=32768",
+        maxBytes: Int = 32 * 1024,
+    ): Triple<Boolean, Long, String?> = withContext(Dispatchers.IO) {
+        val socksPort = allocatePort()
+        val config = buildProbeConfig(listOf(target), socksPort)
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
+        val okClient = okhttp3.OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .proxyAuthenticator { _, _ -> null }
+            .build()
+        var coreStarted = false
+        try {
+            mutex.withLock {
+                delayMap.clear(); outboundsSnapshot.set(emptyList())
+                ensureLibboxSetup()
+                try { io.nekohasekai.libbox.Libbox.checkConfig(config) } catch (e: Exception) { throw IllegalStateException("config invalid: ${e.message}", e) }
+                val manager = SingBoxManager(context)
+                val cs = manager.newProbeRunner()
+                commandServer = cs
+                cs.start()
+                cs.startOrReloadService(config, io.nekohasekai.libbox.OverrideOptions())
+                attachClient()
+                val waitStart = System.currentTimeMillis()
+                while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
+                if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
+                coreStarted = true
+                delay(300)
+            }
+            // Step 1 (verify): single quick sample, same as deepInspect sec-1.
+            val (_, durl, expect) = DEEP_URLS[0]
+            var verified = false
+            var verr: String? = null
+            try {
+                val req = okhttp3.Request.Builder().url(durl).header("User-Agent", "Mozilla/5.0").build()
+                val resp = okClient.newCall(req).execute()
+                val code = resp.code
+                resp.close()
+                if (code == expect) verified = true else verr = "http $code"
+            } catch (e: Exception) {
+                var err = e.message?.take(120) ?: e.toString().take(120)
+                if (err.contains("timeout", true) || err.contains("timed out", true)) err = "timeout/RST"
+                else if (err.contains("refused", true) || err.contains("failed to connect", true)) err = "RST/timeout"
+                verr = err
+            }
+            if (!verified) {
+                if (verr == null) verr = "timeout/RST"
+                return@withContext Triple(false, 0L, verr)
+            }
+            // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
+            val t0 = System.currentTimeMillis()
+            var read = 0L
+            try {
+                val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
+                okClient.newCall(req).execute().use { resp ->
+                    val body = resp.body ?: return@withContext Triple(true, 0L, null)
+                    val buf = ByteArray(16 * 1024)
+                    while (read < maxBytes) {
+                        ensureActive()
+                        val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
+                        if (n <= 0) break
+                        read += n
+                    }
+                }
+            } catch (e: Exception) {
+                LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
+                return@withContext Triple(true, 0L, null)
+            }
+            Triple(true, read, null)
+        } finally {
+            try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
+            if (coreStarted) try { stopCore() } catch (_: Exception) {}
+            releasePort(socksPort)
         }
     }
 }

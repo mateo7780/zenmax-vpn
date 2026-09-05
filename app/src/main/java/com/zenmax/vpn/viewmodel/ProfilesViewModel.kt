@@ -230,16 +230,15 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         val pre = repo.getSelectedServer()
                         if (pre != null && pre.profileId == profileId) {
-                            if (repo.verifyServerQuick(pre.id)) {
-                                val (pb, _, _) = repo.proofFetchBytes(pre.id, 32 * 1024)
-                                if (pb > 0) {
-                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} healthy — keep, skip full probe")
-                                    currentKept = pre
-                                } else {
-                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed proof — full probe")
-                                }
-                            } else {
+                            // One core for verify+proof (was two sequential cores).
+                            val (ok, pb) = repo.verifyAndProof(pre.id)
+                            if (ok && pb > 0) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} healthy — keep, skip full probe")
+                                currentKept = pre
+                            } else if (!ok) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed verify — full probe")
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed proof — full probe")
                             }
                         }
                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -263,11 +262,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             .take(5)
                         for (cand in cands) {
                             ensureActive()
-                            if (!repo.verifyServerQuick(cand.id)) {
+                            // One core per candidate (was two sequential cores).
+                            val (ok, bytes) = repo.verifyAndProof(cand.id)
+                            if (!ok) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane: ${cand.name} failed verify — next")
                                 continue
                             }
-                            val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
                             if (bytes > 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane winner: ${cand.name} — skip full probe")
                                 rateWinner = cand
@@ -325,18 +325,17 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                     earlyAttempted = true
                                     try {
                                         coroutineContext.ensureActive()
-                                        if (repo.verifyServerQuick(best.id)) {
-                                            val (pb, _, _) = repo.proofFetchBytes(best.id, 32 * 1024)
-                                            if (pb > 0) {
-                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
-                                                earlyWinner = best
-                                                _gatedWinner.value = best
-                                                if (isAuto) _autoTarget.value = best
-                                            } else {
-                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed proof — full path decides")
-                                            }
-                                        } else {
+                                        // One core mid-probe (bulk core is idle here — still serial).
+                                        val (ok, pb) = repo.verifyAndProof(best.id)
+                                        if (ok && pb > 0) {
+                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
+                                            earlyWinner = best
+                                            _gatedWinner.value = best
+                                            if (isAuto) _autoTarget.value = best
+                                        } else if (!ok) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed verify — full path decides")
+                                        } else {
+                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed proof — full path decides")
                                         }
                                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early-connect failed: ${e.message}")
@@ -367,13 +366,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         if (earlyId != null) {
                             try {
                                 ensureActive()
-                                if (repo.verifyServerQuick(earlyId)) {
-                                    val (b, _, _) = repo.proofFetchBytes(earlyId, 32 * 1024)
-                                    if (b > 0) {
-                                        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner still healthy — keep, no republish")
-                                        winner = earlyWinner
-                                        earlyStands = true
-                                    }
+                                // One core for re-verify+proof.
+                                val (ok, b) = repo.verifyAndProof(earlyId)
+                                if (ok && b > 0) {
+                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner still healthy — keep, no republish")
+                                    winner = earlyWinner
+                                    earlyStands = true
+                                }
                                 }
                                 if (!earlyStands) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner faded — gating")
                             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -390,23 +389,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         if (winner == null) {
-                            for (cand in repo.gatedRanking(profileId)) {
-                                ensureActive()
-                                val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
-                                if (bytes > 0) { winner = cand; break }
-                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${cand.name} — next")
-                            }
+                            // Parallel proofs (one round, fastest proven wins).
+                            winner = parallelFirstProven(repo, repo.gatedRanking(profileId))
+                            if (winner == null) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: no gate candidate proven — staying")
                         } else {
                             // Current kept — still prove liveness cheaply
                             val (bytes, _, _) = repo.proofFetchBytes(winner.id, 32 * 1024)
                             if (bytes <= 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current failed proof — gating")
                                 winner = null
-                                for (cand in repo.gatedRanking(profileId)) {
-                                    ensureActive()
-                                    val (b, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
-                                    if (b > 0) { winner = cand; break }
-                                }
+                                winner = parallelFirstProven(repo, repo.gatedRanking(profileId))
                             }
                         }
                         if (winner != null && !earlyStands) {
@@ -474,6 +466,55 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             activeProbeJob = job
             job.invokeOnCompletion { activeJobs.remove(profileId) }
         }
+    }
+
+    /**
+     * CAREFUL-SPEED: gate proofs in parallel — one round over the ranked
+     * candidates (≤3), each on its OWN core with a reserved SOCKS port.
+     * Fastest proven candidate wins (better than old first-pass-wins and
+     * ~2-4s faster). Scoring is unchanged: proofFetchBytes scores
+     * internally, serial or parallel.
+     * Safety (same precedent as the Top-3 gate): >=2 core/start errors
+     * (not clean proof fails) in one round means the parallel cores
+     * clashed → serial fallback over the same list.
+     */
+    private suspend fun parallelFirstProven(
+        repo: Repository,
+        cands: List<com.zenmax.vpn.data.Server>,
+    ): com.zenmax.vpn.data.Server? {
+        if (cands.isEmpty()) return null
+        data class P(val s: com.zenmax.vpn.data.Server, val bytes: Long, val ms: Long, val coreError: Boolean)
+        val tried = supervisorScope {
+            cands.map { cand ->
+                async {
+                    try {
+                        val (bytes, ms, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
+                        P(cand, bytes, ms, false)
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "parallel proof ${cand.name} core error: ${e.message}")
+                        P(cand, 0L, Long.MAX_VALUE, true)
+                    }
+                }
+            }.map { it.await() }
+        }
+        tried.filter { it.bytes > 0 }.minByOrNull { it.ms }?.let {
+            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "parallel gate proof winner: ${it.s.name} (${it.ms}ms)")
+            return it.s
+        }
+        if (tried.count { it.coreError } >= 2) {
+            com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "parallel proofs clashed — serial fallback")
+            for (cand in cands) {
+                ensureActive()
+                val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
+                if (bytes > 0) return cand
+                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${cand.name} — next")
+            }
+        } else {
+            for (t in tried) {
+                if (!t.coreError) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${t.s.name} — skip")
+            }
+        }
+        return null
     }
 
     /**
