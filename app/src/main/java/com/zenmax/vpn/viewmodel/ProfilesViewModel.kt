@@ -141,10 +141,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _deepLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
     val deepLabels: StateFlow<Map<Long, String>> = _deepLabels
 
-    /** Winner-only speed labels: serverId -> "• 1.2MB/s". */
-    private val _speedLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
-    val speedLabels: StateFlow<Map<Long, String>> = _speedLabels
-
     /** Fast-gate winner (verified) — Navigation auto-selects it. */
     private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
     val gatedWinner: StateFlow<com.zenmax.vpn.data.Server?> = _gatedWinner
@@ -217,7 +213,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             ProbeScope.groupProbing = true
             _probeError.value = null
             _deepLabels.value = emptyMap()
-            _speedLabels.value = emptyMap()
             _gatedWinner.value = null
             _autoTarget.value = null
             lastProbeStartMs = System.currentTimeMillis()
@@ -239,10 +234,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                 val (pb, _, _) = repo.proofFetchBytes(pre.id, 32 * 1024)
                                 if (pb > 0) {
                                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} healthy — keep, skip full probe")
-                                    try {
-                                        val (_, _, mbps) = repo.proofFetchBytes(pre.id, 512 * 1024)
-                                        if (mbps > 0) _speedLabels.value = _speedLabels.value + (pre.id to "• ${"%.1f".format(mbps)}MB/s")
-                                    } catch (_: Exception) {}
                                     currentKept = pre
                                 } else {
                                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed proof — full probe")
@@ -279,10 +270,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
                             if (bytes > 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane winner: ${cand.name} — skip full probe")
-                                try {
-                                    val (_, _, mbps) = repo.proofFetchBytes(cand.id, 512 * 1024)
-                                    if (mbps > 0) _speedLabels.value = _speedLabels.value + (cand.id to "• ${"%.1f".format(mbps)}MB/s")
-                                } catch (_: Exception) {}
                                 rateWinner = cand
                                 _gatedWinner.value = cand
                                 if (isAuto) _autoTarget.value = cand
@@ -321,7 +308,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 // Verified auto flow (full path only — skipped on fast-path keep):
-                // ranked gate + 32KB proof per candidate + 512KB speed on winner.
+                // ranked gate + 32KB proof per candidate.
                 if (autoSelectFastest && currentKept == null && rateWinner == null) {
                     try {
                         val selected = repo.getSelectedServer()
@@ -355,12 +342,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         if (winner != null) {
-                            try {
-                                val (_, _, mbps) = repo.proofFetchBytes(winner.id, 512 * 1024)
-                                if (mbps > 0) _speedLabels.value = _speedLabels.value + (winner.id to "• ${"%.1f".format(mbps)}MB/s")
-                            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "speed test failed: ${e.message}")
-                            }
                             if (winner.id != selected?.id) _gatedWinner.value = winner
                             else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
                             // Auto-probe target publishes even when it equals current —

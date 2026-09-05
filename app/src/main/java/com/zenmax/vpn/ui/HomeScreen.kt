@@ -94,7 +94,6 @@ fun HomeScreen(
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
-    val speedLabels by profilesVm.speedLabels.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
@@ -307,7 +306,7 @@ fun HomeScreen(
                         Column {
                             Text("Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" + (speedLabels[it.id] ?: "") } ?: "Fastest server will be selected")
+                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
                                 else "Off — manual selection",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -337,7 +336,7 @@ fun HomeScreen(
                     Text(effectiveServer?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
                 }
                 Text(
-                    effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" + (speedLabels[it.id] ?: "") else "") } ?: "Add a subscription profile to get servers",
+                    effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

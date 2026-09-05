@@ -59,7 +59,6 @@ fun ProfilesScreen(
     val switchMessage by serversVm.switchMessage.collectAsState()
     LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
     // Auto-select of the verified winner lives in Navigation (single switch point).
-    val speedLabels by profilesVm.speedLabels.collectAsState()
 
     // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
@@ -250,7 +249,6 @@ fun ProfilesScreen(
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
                                         deepLabel = deepLabels[s.id],
-                                        speedLabel = speedLabels[s.id],
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
                                     )
@@ -275,11 +273,11 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, speedLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
-        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}${speedLabel ?: ""}"
+        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}"
         server.latencyMs == 0 -> "failed"
         else -> "—"
     }
