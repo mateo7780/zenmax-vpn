@@ -207,7 +207,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
 
     Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
-            AppNavHost(navController)
+            AppNavHost(navController, vpnVm, serversVm, profilesVm)
         }
     }
 }
@@ -223,16 +223,25 @@ fun navigateToTab(navController: NavHostController, route: String) {
 }
 
 @Composable
-fun AppNavHost(navController: NavHostController, startDestination: String = Screen.Home.route) {
+fun AppNavHost(
+    navController: NavHostController,
+    vpnVm: VpnViewModel,
+    serversVm: ServersViewModel,
+    profilesVm: ProfilesViewModel,
+    startDestination: String = Screen.Home.route
+) {
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Screen.Home.route) {
             HomeScreen(
                 onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) },
-                onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }
+                onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) },
+                serversVm = serversVm,
+                vpnVm = vpnVm,
+                profilesVm = profilesVm
             )
         }
-        composable(Screen.Profiles.route) { ProfilesScreen(onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
-        composable(Screen.Servers.route) { ServersScreen() }
+        composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm, onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
+        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm) }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }
     }
