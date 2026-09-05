@@ -99,9 +99,21 @@ fun HomeScreen(
     val probingIds by profilesVm.probingProfileIds.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    // Probe errors surface here too (ProfilesScreen has its own snackbar) —
+    // on Home the user otherwise never learns why auto didn't connect.
+    val probeError by profilesVm.probeError.collectAsState()
+    LaunchedEffect(probeError) {
+        probeError?.let {
+            Toast.makeText(ctx, it, Toast.LENGTH_LONG).show()
+            profilesVm.clearProbeError()
+        }
+    }
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
+    // Auto with nothing alive yet: the card must not present an arbitrary
+    // untested server as "the" choice — fastestAny is just list order then.
+    val untested = servers.isNotEmpty() && servers.none { it.latencyMs > 0 }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
     // No-risk memo: garbled-name detection (regex + Base64) runs once per
@@ -298,8 +310,33 @@ fun HomeScreen(
                 }
                 return
             }
-            if (probingIds.contains(ap.id)) {
+            if (probingIds.isNotEmpty()) {
+                if (waitingLoad) return // join-wait already in flight — ignore repeat taps
+                // Join the running probe instead of firing a blocked duplicate:
+                // an auto probe's target connects us on finish; otherwise we
+                // re-enter below once the run settles.
+                waitingLoad = true
                 Toast.makeText(ctx, "در حال تست سرورها…", Toast.LENGTH_SHORT).show()
+                LogCollector.i("HomeScreen", "checkAndConnect: joining running probe $probingIds")
+                uiScope.launch {
+                    try {
+                        var waited = 0
+                        while (profilesVm.probingProfileIds.value.isNotEmpty() && waited < 150_000) {
+                            delay(500); waited += 500
+                        }
+                        waitingLoad = false
+                        if (profilesVm.probingProfileIds.value.isNotEmpty()) {
+                            Toast.makeText(ctx, "تست طول کشید — دوباره تلاش کنید", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        // The finished probe may have connected us already (autoTarget).
+                        val vs = vpnVm.state.value
+                        if (vs is VpnViewModel.VpnState.Connected || vs is VpnViewModel.VpnState.Connecting || vs is VpnViewModel.VpnState.Switching) return@launch
+                        checkAndConnect()
+                    } catch (_: Exception) {
+                        waitingLoad = false
+                    }
+                }
                 return
             }
             // No VPN permission yet → ask first, probe AFTER grant (launcher
@@ -402,32 +439,36 @@ fun HomeScreen(
                 if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(effectiveName ?: "") }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
-                    Text(effectiveName ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
+                    Text(
+                        if (autoEnabled && untested) "Not tested yet"
+                        else effectiveName ?: "No server selected",
+                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null && !(autoEnabled && untested)) showFullName = true })
                 }
                 Text(
-                    effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",
+                    if (autoEnabled && untested) "Tap Connect to test & auto-connect"
+                    else effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (autoEnabled && fastestReachable == null && servers.isNotEmpty()) {
+                if (autoEnabled && fastestReachable == null && servers.isNotEmpty() && !untested) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Not tested yet — go to Profiles to test", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("All known servers failed — tap Connect to re-test", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
                         if (isConnected) disconnect() else checkAndConnect()
                     },
-                    enabled = !isBusy,
+                    enabled = !isBusy && !waitingLoad,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy) {
+                    if (isBusy || waitingLoad) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else if (waitingLoad) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)

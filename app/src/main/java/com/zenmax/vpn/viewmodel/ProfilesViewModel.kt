@@ -158,6 +158,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val probeGuardMutex = Mutex()
     @Volatile private var currentProbeIsAuto: Boolean = false
+    // Auto retry-once: a failed AUTO probe retries itself a single time so one
+    // transient core error doesn't strand the user on Home with no winner.
+    // Manual probes never retry (user is watching and decides).
+    @Volatile private var autoRetryUsed = false
+    // Marks a retry run so its start doesn't reopen the retry budget (one retry ever per failure).
+    @Volatile private var retryInFlight = false
 
     fun probeProfileServers(
         profileId: Long,
@@ -212,6 +218,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _isProbing.value = true
             ProbeScope.groupProbing = true
             _probeError.value = null
+            // A retry run consumes the budget; only a fresh run reopens it.
+            if (retryInFlight) retryInFlight = false else autoRetryUsed = false
             _deepLabels.value = emptyMap()
             _gatedWinner.value = null
             _autoTarget.value = null
@@ -459,6 +467,18 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 synchronized(results) {
                     probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
                 }
+                // One automatic retry for AUTO probes only: a transient core
+                // failure shouldn't strand Home with no winner and no error path.
+                // Cancelled runs (errored == null) and manual runs never retry.
+                if (errored != null && isAuto && !autoRetryUsed) {
+                    autoRetryUsed = true
+                    retryInFlight = true
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto probe failed ($errored) — one retry")
+                    try {
+                        kotlinx.coroutines.delay(1000)
+                        probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto)
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                }
             }
             }
             activeJobs[profileId] = job
@@ -528,6 +548,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         ProbeScope.groupProbing = false
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
+        autoRetryUsed = false
+        retryInFlight = false
     }
     override fun onCleared() {
         cancelProbe()
