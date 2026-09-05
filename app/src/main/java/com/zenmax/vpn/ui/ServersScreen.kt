@@ -211,8 +211,11 @@ private fun displayName(s: Server): String {
 @Composable
 private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
+    // No-risk memo: garbled-name detection runs once per server change.
+    val id = s.id; val nm = s.name; val uri = s.rawUri
+    val name = remember(id, nm, uri) { displayName(s) }
     if (showFullName) {
-        AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
+        AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(name) },
             confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
     }
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -227,7 +230,7 @@ private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDele
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(displayName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
+                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
                     if (s.isSelected) Badge { Text("active") }
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }

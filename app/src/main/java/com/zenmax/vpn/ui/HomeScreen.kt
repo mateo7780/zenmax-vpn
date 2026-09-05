@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.data.isFakeInfo
@@ -102,6 +104,21 @@ fun HomeScreen(
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
+    // No-risk memo: garbled-name detection (regex + Base64) runs once per
+    // server change, not on every recomposition.
+    val effectiveName = remember(effectiveServer?.id, effectiveServer?.name, effectiveServer?.rawUri, effectiveServer) {
+        effectiveServer?.let { displayNameHome(it) }
+    }
+    // Fastest-card name, memoized for the same reason.
+    val fastestName: @Composable (com.zenmax.vpn.data.Server) -> String = {
+        val id = it.id; val nm = it.name; val uri = it.rawUri
+        remember(id, nm, uri) { displayNameHome(it) }
+    }
+    val uiScope = rememberCoroutineScope()
+    // Cold-start guards: flows may be empty on the very first tap.
+    var waitingLoad by remember { mutableStateOf(false) }
+    // Auto asked for permission first — on grant, probe (never blind-connect).
+    var pendingAutoProbe by remember { mutableStateOf(false) }
 
     fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
         val proto = when (s.normalizedProtocol.lowercase()) {
@@ -194,14 +211,31 @@ fun HomeScreen(
         LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
         if (result.resultCode == Activity.RESULT_OK) {
             LogCollector.i("HomeScreen", "VPN permission GRANTED — starting service")
-            effectiveServer?.let { startVpnService(it) }
+            if (pendingAutoProbe) {
+                // Auto path: permission was asked BEFORE the test — probe now,
+                // never blind-connect to an untested server. Manual taps never
+                // set this flag, so manual behavior is untouched.
+                pendingAutoProbe = false
+                val ap = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
+                if (ap != null && servers.none { it.latencyMs >= 0 }) {
+                    LogCollector.i("HomeScreen", "post-permission auto probe on ${ap.name}")
+                    profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
+                    Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
+                } else {
+                    effectiveServer?.let { startVpnService(it) }
+                }
+            } else {
+                effectiveServer?.let { startVpnService(it) }
+            }
         } else {
+            pendingAutoProbe = false
             LogCollector.w("HomeScreen", "VPN permission DENIED by user")
             Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun disconnect() {
+        pendingAutoProbe = false
         if (!vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
@@ -229,22 +263,57 @@ fun HomeScreen(
         // the verified winner (autoTarget effect). Never blind-connect to an
         // untested server. Already-tested lists (even all-dead) use the normal
         // path below so the user always gets immediate feedback.
-        // No VPN permission yet → normal path (permission dialog first).
-        if (autoEnabled && servers.none { it.latencyMs >= 0 } && VpnService.prepare(ctx) == null) {
+        // Manual mode never enters here (autoEnabled gate) — manual connects
+        // immediately with zero test, as before.
+        if (autoEnabled && servers.none { it.latencyMs >= 0 }) {
+            if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
             val ap = activeProfile
             if (ap == null) {
-                Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
-                onNavigateToServers()
+                // Cold start: flows not loaded yet — wait briefly for the active
+                // profile instead of bouncing the user to Servers. Genuinely
+                // empty (no profile at all) still navigates after the wait.
+                waitingLoad = true
+                Toast.makeText(ctx, "در حال بارگذاری…", Toast.LENGTH_SHORT).show()
+                uiScope.launch {
+                    try {
+                        var waited = 0
+                        var found: com.zenmax.vpn.data.Profile? = null
+                        while (waited < 3000) {
+                            delay(200); waited += 200
+                            val ps = profilesVm.profiles.value
+                            found = ps.firstOrNull { it.isEnabled } ?: ps.firstOrNull()
+                            if (found != null) break
+                        }
+                        if (found != null) {
+                            LogCollector.i("HomeScreen", "checkAndConnect: profile loaded late, probing ${found.name}")
+                            profilesVm.probeProfileServers(found.id, autoSelectFastest = true, isAuto = true)
+                            Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
+                            onNavigateToServers()
+                        }
+                    } finally {
+                        waitingLoad = false
+                    }
+                }
                 return
             }
             if (probingIds.contains(ap.id)) {
                 Toast.makeText(ctx, "در حال تست سرورها…", Toast.LENGTH_SHORT).show()
                 return
             }
-            LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
-            profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
-            Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
-            return
+            // No VPN permission yet → ask first, probe AFTER grant (launcher
+            // routes back here via pendingAutoProbe). Falls through to the
+            // normal path below which opens the permission dialog.
+            if (VpnService.prepare(ctx) != null) {
+                LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, permission first then probe")
+                pendingAutoProbe = true
+            } else {
+                LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
+                profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
+                Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
+                return
+            }
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -306,7 +375,7 @@ fun HomeScreen(
                         Column {
                             Text("Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
+                                if (autoEnabled) (fastestReachable?.let { fastestName(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
                                 else "Off — manual selection",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,10 +399,10 @@ fun HomeScreen(
         }
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayNameHome(effectiveServer)) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
+                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(effectiveName ?: "") }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
-                    Text(effectiveServer?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
+                    Text(effectiveName ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
                 }
                 Text(
                     effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",
