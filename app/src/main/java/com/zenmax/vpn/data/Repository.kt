@@ -304,9 +304,11 @@ class Repository(
      */
     suspend fun gatedRanking(profileId: Long): List<Server> = withContext(Dispatchers.IO) {
         val ctx = context ?: return@withContext emptyList()
+        // Candidate pool ordered by persistent success rate first, then ping —
+        // reliable servers float up, new ones (0.5 neutral) keep their chance.
         val top3 = serverDao.getByProfile(profileId)
             .filter { it.latencyMs > 0 && !it.isFakeInfo() }
-            .sortedBy { it.latencyMs }
+            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
             .take(3)
         if (top3.isEmpty()) return@withContext emptyList()
         val scored = supervisorScope {
@@ -356,6 +358,11 @@ class Repository(
             }
         }
         val ranked = scoredAll.filter { it.second <= 1 }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
+        // Score gate outcomes so success rate learns every auto run.
+        val nowGate = System.currentTimeMillis()
+        for ((s, fails, _) in scoredAll) {
+            try { serverDao.recordOutcome(s.id, fails <= 1, nowGate) } catch (_: Exception) {}
+        }
         LogCollector.i("Repository", "gate ranking: ${ranked.map { it.name }}")
         ranked
     }
@@ -383,9 +390,12 @@ class Repository(
         try {
             val s = serverDao.getById(serverId) ?: return@withContext false
             val deep = ProbeCoreRunner(ctx).deepInspect(targetOf(s), durationSec = 1)
-            deep.samples.count { it.delayMs == 0 } == 0
+            val won = deep.samples.count { it.delayMs == 0 } == 0
+            try { serverDao.recordOutcome(serverId, won, System.currentTimeMillis()) } catch (_: Exception) {}
+            won
         } catch (e: Exception) {
             LogCollector.e("Repository", "verify $serverId failed: ${e.message}")
+            try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
             false
         }
     }
@@ -402,12 +412,21 @@ class Repository(
             val (bytes, ms) = ProbeCoreRunner(ctx).fetchViaProxy(targetOf(s), url = url, maxBytes = maxBytes)
             val mbps = if (ms > 0 && bytes > 0) bytes.toDouble() / 1024.0 / 1024.0 / (ms.toDouble() / 1000.0) else 0.0
             LogCollector.i("Repository", "proof $serverId: $bytes bytes in ${ms}ms (${"%.2f".format(mbps)} MB/s)")
+            // Score liveness proofs only (32KB) — 512KB speed re-tests would double-count wins.
+            if (maxBytes <= 32 * 1024) {
+                try { serverDao.recordOutcome(serverId, bytes > 0, System.currentTimeMillis()) } catch (_: Exception) {}
+            }
             Triple(bytes, ms, mbps)
         } catch (e: Exception) {
             LogCollector.e("Repository", "proof $serverId failed: ${e.message}")
+            try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
             Triple(0L, 0L, 0.0)
         }
     }
+
+    /** Persistent success rate 0..1; new servers (0 runs) get 0.5 neutral so they keep their chance. */
+    fun successRate(s: Server): Double =
+        if (s.probeRuns <= 0) 0.5 else s.probeWins.toDouble() / s.probeRuns.toDouble()
 
     /**
      * Stage 2 of the unified pipeline — quick 3-URL SOCKS check (one sample per
@@ -468,6 +487,7 @@ class Repository(
                     else -> "⚠️"
                 }
                 onResult(s.id, label, deep.verdict)
+                try { serverDao.recordOutcome(s.id, fails <= 1, System.currentTimeMillis()) } catch (_: Exception) {}
             } catch (e: Exception) {
                 LogCollector.e("Repository", "quick deep ${s.id} failed: ${e.message}")
             }

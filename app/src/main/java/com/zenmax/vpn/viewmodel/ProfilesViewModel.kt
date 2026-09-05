@@ -216,6 +216,36 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
+                // Auto fast path: current server FIRST, before stage-1.
+                // If the previously selected server still passes quick verify +
+                // 32KB proof, keep it — skip the heavy full-probe entirely.
+                // Cache (15s) still applies to the full path below.
+                var currentKept: com.zenmax.vpn.data.Server? = null
+                if (autoSelectFastest) {
+                    try {
+                        val pre = repo.getSelectedServer()
+                        if (pre != null && pre.profileId == profileId) {
+                            if (repo.verifyServerQuick(pre.id)) {
+                                val (pb, _, _) = repo.proofFetchBytes(pre.id, 32 * 1024)
+                                if (pb > 0) {
+                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} healthy — keep, skip full probe")
+                                    try {
+                                        val (_, _, mbps) = repo.proofFetchBytes(pre.id, 512 * 1024)
+                                        if (mbps > 0) _speedLabels.value = _speedLabels.value + (pre.id to "• ${"%.1f".format(mbps)}MB/s")
+                                    } catch (_: Exception) {}
+                                    currentKept = pre
+                                } else {
+                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed proof — full probe")
+                                }
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fast path: current ${pre.name} failed verify — full probe")
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto fast path failed: ${e.message}")
+                    }
+                }
+                if (currentKept == null) {
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
@@ -240,11 +270,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         throw IllegalStateException("Server test failed: $msg", e)
                     }
                 }
-                // Verified auto flow: 1) current server first — if it passes a
-                // quick check, keep it (zero switches). 2) else ranked gate +
-                // 32KB liveness proof per candidate in order. 3) 512KB speed
-                // test on the winner. Only a verified winner is published.
-                if (autoSelectFastest) {
+                // Verified auto flow (full path only — skipped on fast-path keep):
+                // ranked gate + 32KB proof per candidate + 512KB speed on winner.
+                if (autoSelectFastest && currentKept == null) {
                     try {
                         val selected = repo.getSelectedServer()
                         var winner: com.zenmax.vpn.data.Server? = null
@@ -292,6 +320,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "verified auto failed: ${e.message}")
                     }
                 }
+                } // end full-probe skip when current kept (fast path)
                 // Stage 2 (background refine): quick 3-URL check for Top-12 alive.
                 // Stage-1 latencies are already visible; labels refine progressively.
                 try {

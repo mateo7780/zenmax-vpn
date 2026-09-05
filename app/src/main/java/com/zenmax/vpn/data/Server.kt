@@ -132,6 +132,13 @@ data class Server(
     val isTesting: Boolean = false,
     /** Whether the latency result is fresh (within probeMaxAgeMs). */
     val latencyDirty: Boolean = true,
+    // ── Success rate (persistent across re-probes) ──────────────────
+    /** Total scored runs (probe + verify + proof). */
+    val probeRuns: Int = 0,
+    /** Healthy runs (latency>0 or proof bytes>0 or verify pass). */
+    val probeWins: Int = 0,
+    /** Epoch millis of last win — tie-breaker for equal rates. */
+    val lastWinAt: Long = 0L,
 ) {
     companion object {
         const val PROTOCOL_VLESS = "vless"

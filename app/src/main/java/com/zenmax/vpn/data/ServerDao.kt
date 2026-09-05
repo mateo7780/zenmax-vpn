@@ -99,7 +99,10 @@ interface ServerDao {
     @Query(
         "UPDATE servers SET " +
         "latencyMs = :latency, latencyTestedAt = :testedAt, " +
-        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0, " +
+        "probeRuns = probeRuns + 1, " +
+        "probeWins = probeWins + CASE WHEN :latency > 0 THEN 1 ELSE 0 END, " +
+        "lastWinAt = CASE WHEN :latency > 0 THEN :testedAt ELSE lastWinAt END " +
         "WHERE id = :id"
     )
     suspend fun updateProbeResult(
@@ -108,6 +111,16 @@ interface ServerDao {
         testedAt: Long,
         probeSource: String,
     )
+
+    /** Score a verify/proof run without touching latency (fast path + gate). */
+    @Query(
+        "UPDATE servers SET " +
+        "probeRuns = probeRuns + 1, " +
+        "probeWins = probeWins + CASE WHEN :won THEN 1 ELSE 0 END, " +
+        "lastWinAt = CASE WHEN :won THEN :at ELSE lastWinAt END " +
+        "WHERE id = :id"
+    )
+    suspend fun recordOutcome(id: Long, won: Boolean, at: Long)
 
     @Query("UPDATE servers SET isTesting = 1 WHERE id IN (:ids)")
     suspend fun setTesting(ids: List<Long>)
