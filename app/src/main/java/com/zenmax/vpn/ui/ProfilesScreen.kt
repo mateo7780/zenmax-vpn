@@ -168,7 +168,7 @@ fun ProfilesScreen(
                         val profileServers = servers.filter { it.profileId == profile.id }
                         val alive = profileServers.count { it.latencyMs > 0 }
                         val total = profileServers.size
-                        val isProbing = probingIds.contains(profile.id)
+                        val isThisProbing = probingIds.contains(profile.id)
 
                         // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
                         val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
@@ -204,7 +204,8 @@ fun ProfilesScreen(
                                         )
                                         Switch(
                                             checked = profile.isEnabled,
-                                            onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
+                                            onCheckedChange = { if (!isProbing) profilesVm.toggleProfileEnabled(profile) },
+                                            enabled = !isProbing,
                                             modifier = Modifier.height(28.dp)
                                         )
                                         Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -225,13 +226,13 @@ fun ProfilesScreen(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
                                     ) {
                                         IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
-                                            if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (isThisProbing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
+                                        IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading && !isProbing) {
                                             Icon(Icons.Filled.Refresh, contentDescription = "Update")
                                         }
-                                        IconButton(onClick = { editTarget = profile }) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
-                                        IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
+                                        IconButton(onClick = { if (!isThisProbing) editTarget = profile }, enabled = !isThisProbing) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
+                                        IconButton(onClick = { if (!isThisProbing) confirmDelete = profile }, enabled = !isThisProbing) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
                                     }
                                 }
                             }

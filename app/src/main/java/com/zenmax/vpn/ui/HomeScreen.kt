@@ -91,10 +91,12 @@ fun HomeScreen(
     val ctx = LocalContext.current
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
-    val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
+    val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting || vpnState is VpnViewModel.VpnState.Switching
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    // Auto first-run probe counts as connecting — the button must reflect it.
+    val autoProbing = probingIds.isNotEmpty()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -238,7 +240,8 @@ fun HomeScreen(
                 return
             }
             if (probingIds.contains(ap.id)) {
-                Toast.makeText(ctx, "در حال تست سرورها…", Toast.LENGTH_SHORT).show()
+                // Button is disabled while probing — repeat taps are ignored silently.
+                LogCollector.i("HomeScreen", "checkAndConnect: already probing, ignoring repeat tap")
                 return
             }
             LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
@@ -349,16 +352,16 @@ fun HomeScreen(
                     onClick = {
                         if (isConnected) disconnect() else checkAndConnect()
                     },
-                    enabled = !isBusy,
+                    enabled = !isBusy && !autoProbing,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy) {
+                    if (isBusy || autoProbing) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Disconnecting) "Disconnecting..." else "Connecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)

@@ -30,6 +30,9 @@ import com.zenmax.vpn.viewmodel.VpnViewModel
 fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel()) {
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
+    val vpnState by vpnVm.state.collectAsState()
+    // Same family as the Home connect bug: no selection change while the tunnel is in flight.
+    val vpnBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting || vpnState is VpnViewModel.VpnState.Switching
     val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
@@ -117,7 +120,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                                 if (fastest != null) {
                                     Button(
                                         onClick = { vm.selectServer(fastest) },
-                                        enabled = !fastest.isSelected,
+                                        enabled = !fastest.isSelected && !vpnBusy,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) { Text(if (fastest.isSelected) "Selected" else "Use Fastest", style = MaterialTheme.typography.labelSmall) }
                                 }
@@ -148,7 +151,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                     }
                 }
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, selectEnabled = !vpnBusy, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }
         }
@@ -209,7 +212,7 @@ private fun displayName(s: Server): String {
 }
 
 @Composable
-private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(s: Server, stableNumber: Int, selectEnabled: Boolean = true, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayName(s)) },
@@ -241,7 +244,7 @@ private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDele
             }
         }
         Row(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onSelect, enabled = !s.isSelected, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isSelected) "Selected" else "Use") }
+            Button(onClick = onSelect, enabled = !s.isSelected && selectEnabled, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(if (s.isSelected) "Selected" else "Use") }
         }
     }
 }
