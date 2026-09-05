@@ -195,6 +195,7 @@ class SingBoxManager(private val context: Context) {
         server: VpnServer,
         enableFragment: Boolean = false,
         allServers: List<VpnServer> = emptyList(),
+        enableDpiBypass: Boolean = false,
     ): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
@@ -303,7 +304,7 @@ class SingBoxManager(private val context: Context) {
                     val tag = stableTag(s)
                     if (!seenTags.add(tag)) continue // same node exported twice by provider
                     try {
-                        put(buildOutbound(s, enableFragment).put("tag", tag))
+                        put(buildOutbound(s, enableFragment, enableDpiBypass).put("tag", tag))
                         memberTags.add(tag)
                     } catch (e: Exception) {
                         LogCollector.e(TAG, "Skipping bad outbound ${s.address}:${s.port} (${s.name}): ${e.message}")
@@ -324,7 +325,7 @@ class SingBoxManager(private val context: Context) {
                 })
                 LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique, default=$launchedTag")
             } else {
-                put(buildOutbound(server, enableFragment))
+                put(buildOutbound(server, enableFragment, enableDpiBypass))
             }
             put(JSONObject().apply {
                 put("type", "direct")
@@ -372,10 +373,10 @@ class SingBoxManager(private val context: Context) {
     // ── Outbound builders (shapes verified against sing-box 1.13.21) ──────────
 
     /** Public wrapper so [com.zenmax.vpn.service.ProbeCoreRunner] can reuse the exact same outbound serialization. */
-    fun buildOutboundPublic(server: VpnServer, enableFragment: Boolean = false): JSONObject =
-        buildOutbound(server, enableFragment)
+    fun buildOutboundPublic(server: VpnServer, enableFragment: Boolean = false, enableDpiBypass: Boolean = false): JSONObject =
+        buildOutbound(server, enableFragment, enableDpiBypass)
 
-    private fun buildOutbound(server: VpnServer, enableFragment: Boolean = false): JSONObject {
+    private fun buildOutbound(server: VpnServer, enableFragment: Boolean = false, enableDpiBypass: Boolean = false): JSONObject {
         return when (server.protocol) {
             Protocol.VMESS -> JSONObject().apply {
                 put("type", "vmess")
@@ -386,7 +387,7 @@ class SingBoxManager(private val context: Context) {
                 put("alter_id", server.alterId)
                 put("security", server.security.ifEmpty { "auto" })
                 addTransport(server)
-                addTls(server, force = false, enableFragment = enableFragment)
+                addTls(server, force = false, enableFragment = enableFragment, enableDpiBypass = enableDpiBypass)
             }
             Protocol.VLESS -> JSONObject().apply {
                 put("type", "vless")
@@ -396,7 +397,7 @@ class SingBoxManager(private val context: Context) {
                 put("uuid", server.uuid)
                 if (server.flow.isNotEmpty()) put("flow", server.flow)
                 addTransport(server)
-                addTls(server, force = false, enableFragment = enableFragment)
+                addTls(server, force = false, enableFragment = enableFragment, enableDpiBypass = enableDpiBypass)
             }
             Protocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
@@ -405,7 +406,7 @@ class SingBoxManager(private val context: Context) {
                 put("server_port", server.port)
                 put("password", server.password.ifEmpty { server.uuid })
                 addTransport(server)
-                addTls(server, force = false, enableFragment = enableFragment)
+                addTls(server, force = false, enableFragment = enableFragment, enableDpiBypass = enableDpiBypass)
             }
             Protocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
@@ -427,7 +428,7 @@ class SingBoxManager(private val context: Context) {
                         put("password", server.obfsPassword)
                     })
                 }
-                addTls(server, force = true)
+                addTls(server, force = true, enableDpiBypass = enableDpiBypass)
             }
             Protocol.TUIC -> JSONObject().apply {
                 put("type", "tuic")
@@ -438,7 +439,7 @@ class SingBoxManager(private val context: Context) {
                 if (server.password.isNotEmpty()) put("password", server.password)
                 if (server.congestionControl.isNotEmpty()) put("congestion_control", server.congestionControl)
                 if (server.udpRelayMode.isNotEmpty()) put("udp_relay_mode", server.udpRelayMode)
-                addTls(server, force = true, defaultAlpn = "h3")
+                addTls(server, force = true, defaultAlpn = "h3", enableDpiBypass = enableDpiBypass)
             }
             Protocol.WIREGUARD -> JSONObject().apply {
                 put("type", "wireguard")
@@ -496,8 +497,54 @@ class SingBoxManager(private val context: Context) {
      *    most natural ClientHello for mobile traffic) whenever the subscription
      *    doesn't specify one (`fp=`). Reality keeps its own handshake and must
      *    NOT be uTLS-fragmented, so both defaults are skipped for Reality.
+     * DPI Bypass toggle: raw TLS (NO utls object — same intent as Xray
+     * `unsafe`) + TLS 1.2 cipher allowlist + fragment, applied to every
+     * plain-TLS outbound. Reality is untouched (fingerprint is protocol).
      */
-    private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null, enableFragment: Boolean = false) {
+    /**
+     * uTLS fingerprints sing-box actually knows. Anything else (notably
+     * Xray-world `unsafe`/`none` stamped by proxy-builder-style subs) fails
+     * checkConfig — and in a multi-outbound probe config ONE bad value kills
+     * the WHOLE chunk. Always sanitize; never pass raw link fp through.
+     */
+    private val VALID_UTLS = setOf(
+        "chrome", "firefox", "safari", "ios", "android", "edge",
+        "360", "qq", "random", "randomized"
+    )
+
+    /**
+     * TLS 1.2 cipher allowlist for DPI Bypass (Cloudflare trick). Only Go-known
+     * names — an unknown name fails checkConfig exactly like a bad fingerprint.
+     * TLS 1.3 suites are not configurable in sing-box, so they are omitted.
+     */
+    private val DPI_CIPHERS = listOf(
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+        "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+        "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+        "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"
+    )
+
+    private fun sanitizeFp(raw: String, default: String): String {
+        val f = raw.trim()
+        if (f.isEmpty()) return default
+        if (f.equals("none", ignoreCase = true) || f.equals("unsafe", ignoreCase = true)) {
+            LogCollector.w(TAG, "Fingerprint '$f' is Xray-only — using $default")
+            return default
+        }
+        if (!VALID_UTLS.contains(f.lowercase())) {
+            LogCollector.w(TAG, "Unknown fingerprint '$f' — using $default")
+            return default
+        }
+        return f
+    }
+
+    private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null, enableFragment: Boolean = false, enableDpiBypass: Boolean = false) {
         val rawPk = s.publicKey.trim()
         val isValidPk = rawPk.length >= 20 && !rawPk.equals("enabled", ignoreCase = true) && !rawPk.equals("true", ignoreCase = true) && !rawPk.equals("1", ignoreCase = true)
         val reality = isValidPk
@@ -513,22 +560,30 @@ class SingBoxManager(private val context: Context) {
             val alpnList = alpnRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
             if (!reality) {
-                // uTLS: subscription `fp=` wins; no sanitizing — one bad fingerprint only fails that one server (single outbound, no pool)
-                val fp = s.fingerprint.trim().ifEmpty { "android" }
-                put("utls", JSONObject().apply {
-                    put("enabled", true)
-                    put("fingerprint", fp)
-                })
-                // SNI stealth: split handshake into multiple TLS records so cheap
-                // DPI can't read SNI from the first record (anti throttle/probe).
-                // Applied on ALL plain-TLS outbounds — Iran's DPI throttles upload
-                // by SNI classification (net4people #171).
-                put("record_fragment", true)
-                if (enableFragment) put("fragment", true)
+                if (enableDpiBypass) {
+                    // Raw-TLS disguise: no utls at all, common ciphers, fragment.
+                    put("cipher_suites", JSONArray(DPI_CIPHERS))
+                    put("record_fragment", true)
+                    put("fragment", true)
+                } else {
+                    // Sanitized — an unknown fp (e.g. Xray `unsafe`) fails
+                    // checkConfig for the whole config, not just this server.
+                    val fp = sanitizeFp(s.fingerprint, "android")
+                    put("utls", JSONObject().apply {
+                        put("enabled", true)
+                        put("fingerprint", fp)
+                    })
+                    // SNI stealth: split handshake into multiple TLS records so cheap
+                    // DPI can't read SNI from the first record (anti throttle/probe).
+                    // Applied on ALL plain-TLS outbounds — Iran's DPI throttles upload
+                    // by SNI classification (net4people #171).
+                    put("record_fragment", true)
+                    if (enableFragment) put("fragment", true)
+                }
             }
             if (reality) {
-                // Reality REQUIRES uTLS — no sanitizing, same isolation
-                val fp = s.fingerprint.trim().ifEmpty { "chrome" }
+                // Reality REQUIRES uTLS — sanitize the value, keep the mechanism.
+                val fp = sanitizeFp(s.fingerprint, "chrome")
                 put("utls", JSONObject().apply {
                     put("enabled", true)
                     put("fingerprint", fp)
@@ -555,9 +610,9 @@ class SingBoxManager(private val context: Context) {
 
     /**
      * Generate config for the first server in a list (convenience). */
-    fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false): String {
+    fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false, enableDpiBypass: Boolean = false): String {
         require(servers.isNotEmpty()) { "Server list is empty" }
-        return generateConfig(servers.first(), enableFragment)
+        return generateConfig(servers.first(), enableFragment, emptyList(), enableDpiBypass)
     }
 
     /**

@@ -17,6 +17,7 @@ import com.zenmax.vpn.BuildConfig
 object AppSettings {
     const val PREFS = "zenmax_settings"
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
+    const val KEY_DPI_BYPASS = "dpi_bypass"
     const val KEY_AUTO_CONNECT = "auto_connect"
     const val KEY_SORT_BY_PING = "sort_by_ping"
     const val KEY_THEME_MODE = "theme_mode" // 0 = system, 1 = light, 2 = dark
@@ -39,10 +40,20 @@ object AppSettings {
             .edit().putBoolean(KEY_AGGRESSIVE_FRAGMENT, enabled).apply()
     }
 
+    fun isDpiBypassEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DPI_BYPASS, false)
+
+    fun setDpiBypassEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DPI_BYPASS, enabled).apply()
+    }
+
     /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
-    data class ConnectionFlags(val enableFragment: Boolean)
+    data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
     fun getConnectionFlags(ctx: Context) = ConnectionFlags(
-        enableFragment = isAggressiveFragmentEnabled(ctx)
+        enableFragment = isAggressiveFragmentEnabled(ctx),
+        enableDpiBypass = isDpiBypassEnabled(ctx)
     )
 
     fun isAutoConnectEnabled(ctx: Context): Boolean =
@@ -69,6 +80,7 @@ object AppSettings {
 fun SettingsScreen() {
     val ctx = LocalContext.current
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
+    var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
@@ -82,6 +94,7 @@ fun SettingsScreen() {
                 AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
                 AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
                 AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
+                AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -209,6 +222,28 @@ fun SettingsScreen() {
                             onCheckedChange = {
                                 aggressive = it
                                 AppSettings.setAggressiveFragmentEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("DPI Bypass (Cloudflare trick)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Raw TLS (no uTLS fingerprint) + common cipher list + fragment, applied to ALL servers. Overrides per-link fp. Reality untouched. Turn on for patterniha-style subs.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = dpiBypass,
+                            onCheckedChange = {
+                                dpiBypass = it
+                                AppSettings.setDpiBypassEnabled(ctx, it)
                             }
                         )
                     }

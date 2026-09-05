@@ -191,9 +191,10 @@ class ZenVpnService : VpnService() {
                 val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
                 val enableFragment = flags.enableFragment
                 if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
+                if (flags.enableDpiBypass) LogCollector.i(TAG, "DPI Bypass ENABLED — raw TLS + ciphers + fragment")
                 val pool = currentPool
-                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, pool=${pool.size})...")
-                val config = singBoxManager!!.generateConfig(targetServer, enableFragment, pool)
+                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, dpiBypass=${flags.enableDpiBypass}, pool=${pool.size})...")
+                val config = singBoxManager!!.generateConfig(targetServer, enableFragment, pool, flags.enableDpiBypass)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)

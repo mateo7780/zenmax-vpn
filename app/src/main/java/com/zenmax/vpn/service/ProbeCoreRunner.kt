@@ -430,7 +430,7 @@ class ProbeCoreRunner(private val context: Context) {
     private fun buildOutbound(t: ProbeTarget): JSONObject {
         val sb = SingBoxManager(context)
         val flags = AppSettings.getConnectionFlags(context)
-        val json = sb.buildOutboundPublic(t.toVpnServer(), enableFragment = flags.enableFragment)
+        val json = sb.buildOutboundPublic(t.toVpnServer(), enableFragment = flags.enableFragment, enableDpiBypass = flags.enableDpiBypass)
         // Override the hardcoded "proxy" tag with a unique per-server tag.
         // Without this, N servers produce N outbounds all tagged "proxy" →
         // sing-box rejects the config with "duplicate outbound/endpoint tag".
@@ -443,7 +443,7 @@ class ProbeCoreRunner(private val context: Context) {
         val flags = AppSettings.getConnectionFlags(context)
         val sb = SingBoxManager(context)
         val vpnServer = target.toVpnServer()
-        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment)
+        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment, enableDpiBypass = flags.enableDpiBypass)
         val pretty = try { outboundJson.toString(2) } catch (_: Exception) { outboundJson.toString() }
         val tlsObj = outboundJson.optJSONObject("tls")
         val utlsFp = tlsObj?.optJSONObject("utls")?.optString("fingerprint", "") ?: ""
@@ -619,7 +619,7 @@ class ProbeCoreRunner(private val context: Context) {
         val flags = AppSettings.getConnectionFlags(context)
         val sb = SingBoxManager(context)
         val vpnServer = target.toVpnServer()
-        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment)
+        val outboundJson = sb.buildOutboundPublic(vpnServer, enableFragment = flags.enableFragment, enableDpiBypass = flags.enableDpiBypass)
         val pretty = try { outboundJson.toString(2) } catch (_: Exception) { outboundJson.toString() }
         val timeline = mutableListOf<String>()
         fun log(msg: String) { timeline.add("[${System.currentTimeMillis() % 100000}] $msg"); LogCollector.i(TAG, "[deep] $msg") }
