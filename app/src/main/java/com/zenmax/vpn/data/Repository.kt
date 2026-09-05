@@ -159,14 +159,13 @@ class Repository(
     ): Boolean {
         val ctx = context ?: return false
         val servers = serverDao.getByProfile(profileId)
-        // Skip fake/info nodes — don't waste probe slots
+        // Every server goes through the real test — including dummy-host nodes.
+        // A dummy host is still a syntactically valid outbound; urlTest simply
+        // reports it dead. No special-casing, counter always completes.
         // Sort by id ASC for stable chunking — latency ordering would make first chunk all dead (-1)
         // and cause non-monotonic alive count (43→22 flicker)
-        val realServers = servers.filterNot { it.isFakeInfo() }.sortedBy { it.id }
+        val realServers = servers.sortedBy { it.id }
         if (realServers.isEmpty()) return false
-        if (realServers.size != servers.size) {
-            LogCollector.i("Repository", "probe: skipped ${servers.size - realServers.size} fake/info nodes")
-        }
         // Skip: servers tested <15s ago keep their cached result —
         // no core work, same values already in DB. Only stale ones are probed.
         val nowMs = System.currentTimeMillis()
@@ -234,7 +233,7 @@ class Repository(
                 serverDao.clearTesting(chunk.map { it.id })
                 LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
             }
-            val total = serverDao.getByProfile(profileId).filterNot { it.isFakeInfo() }
+            val total = serverDao.getByProfile(profileId)
             LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {
@@ -252,7 +251,6 @@ class Repository(
     suspend fun testSingleServerReal(serverId: Long, timeoutMs: Long = 5_000): Int {
         val ctx = context ?: return 0
         val server = serverDao.getById(serverId) ?: return 0
-        if (server.isFakeInfo()) return 0
         serverDao.setTesting(listOf(serverId))
         try {
             val runner = ProbeCoreRunner(ctx)
