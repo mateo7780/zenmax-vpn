@@ -154,6 +154,42 @@ class Repository(
      * No fallback — if the probe core fails, the error is propagated so the UI
      * can show "VPN required" instead of silently returning fake TCP pings.
      */
+    /**
+     * TCP pre-screen: raw socket connect (no core, no TLS) with bounded
+     * concurrency. Returns ids with an open port. Cheap negative filter —
+     * never used as a positive verdict (TCP-open still needs the real
+     * handshake in stage-1).
+     */
+    private suspend fun tcpPrescreen(
+        servers: List<Server>,
+        timeoutMs: Int = 3000,
+        concurrency: Int = 128,
+    ): Set<Long> = withContext(Dispatchers.IO) {
+        if (servers.isEmpty()) return@withContext emptySet()
+        val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
+        val open = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        supervisorScope {
+            servers.map { s ->
+                async {
+                    sem.withPermit {
+                        try {
+                            ensureActive()
+                            java.net.Socket().use { sock ->
+                                sock.connect(java.net.InetSocketAddress(s.host, s.port), timeoutMs)
+                                open.add(s.id)
+                            }
+                        } catch (_: Exception) {
+                            // closed/filtered/slow — stage-1 skips it as dead
+                        }
+                    }
+                }
+            }.forEach {
+                try { it.await() } catch (_: Exception) {}
+            }
+        }
+        open
+    }
+
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
         timeoutMs: Long = 3_000,
@@ -168,18 +204,38 @@ class Repository(
         // and cause non-monotonic alive count (43→22 flicker)
         val realServers = servers.sortedBy { it.id }
         if (realServers.isEmpty()) return false
-        // Skip: servers tested <15s ago keep their cached result —
-        // no core work, same values already in DB. Only stale ones are probed.
+        // Smart cache: proven winners stay fresh minutes, everything else seconds.
+        // A winner that died is caught by fast-path verify (self-healing) —
+        // it just costs one check, while skipping hundreds of re-tests.
         val nowMs = System.currentTimeMillis()
-        val (fresh, stale) = realServers.partition { it.latencyMs >= 0 && nowMs - it.latencyTestedAt < 15_000 }
+        val (fresh, stale) = realServers.partition { s ->
+            if (s.latencyMs < 0) false
+            else if (s.latencyMs > 0 && s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 300_000) true
+            else nowMs - s.latencyTestedAt < 15_000
+        }
         for (f in fresh) {
             onProgress(ProbeResult(f.id, f.latencyMs, true, null))
         }
         if (fresh.isNotEmpty()) {
-            LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results (<15s), probing ${stale.size} stale")
+            LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results, probing ${stale.size} stale")
         }
         if (stale.isEmpty()) return true
-        val realServersToProbe = stale
+        // TCP pre-screen: raw connect filters certainly-dead before any core.
+        // A 3s TCP failure means the sing-box dial would fail too — sound to
+        // mark dead (loss auto-scored, counter completes, no core spent).
+        val openIds = tcpPrescreen(stale)
+        val (toProbe, tcpDead) = stale.partition { it.id in openIds }
+        if (tcpDead.isNotEmpty()) {
+            LogCollector.i("Repository", "probe: TCP pre-screen dropped ${tcpDead.size}/${stale.size} dead")
+            db.withTransaction {
+                for (d in tcpDead) serverDao.updateProbeResult(d.id, 0, nowMs, "tcp-screen")
+            }
+            for (d in tcpDead) {
+                onProgress(ProbeResult(d.id, 0, true, "tcp refused"))
+            }
+        }
+        if (toProbe.isEmpty()) return true
+        val realServersToProbe = toProbe
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
@@ -340,102 +396,67 @@ class Repository(
     }
 
     /**
-     * Fast gate: parallel 3-sample SOCKS check on the Top-3 fastest alive
-     * servers, returns them ranked (fewest FAILs, then lowest max delay).
-     * Runs ~4-5s total instead of ~12s serial. Each candidate gets its own
-     * core; one failing core never kills the others (supervisorScope).
-     * If >=2 cores clash, falls back to one shared core, serially.
+     * Gate winner in ONE parallel round: Top-3 by rate/ping get verify+proof
+     * on one core each (was: 3s-deep round + separate proof round). Ranked
+     * order decides — first proven candidate in ranking wins. Scoring is
+     * internal to verifyAndProof (identical math: verify win, <=32KB proof
+     * win, loss, timeout-neutral), so no separate scoring loop.
+     * All-fail fallback: one serial retry (rules out a parallel clash).
      */
-    suspend fun gatedRanking(profileId: Long): List<Server> = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext emptyList()
+    suspend fun gateWinner(profileId: Long): Server? = withContext(Dispatchers.IO) {
+        context ?: return@withContext null
         // Candidate pool ordered by persistent success rate first, then ping —
         // reliable servers float up, new ones (0.5 neutral) keep their chance.
         val top3 = serverDao.getByProfile(profileId)
             .filter { it.latencyMs > 0 && !it.isFakeInfo() }
             .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
             .take(3)
-        if (top3.isEmpty()) return@withContext emptyList()
-        // Per-candidate timeout-only flags for neutral scoring (weak-signal fix).
-        val gateTimeoutOnly = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
-        fun markGateTimeout(sid: Long, deep: ProbeCoreRunner.DeepInspection) {
-            val f = deep.samples.filter { it.delayMs == 0 }
-            gateTimeoutOnly[sid] = f.isNotEmpty() && f.all { isTimeoutish(it.error) }
-        }
-        val scored = supervisorScope {
-            top3.map { s ->
-                async {
+        if (top3.isEmpty()) return@withContext null
+        data class G(val s: Server, val ok: Boolean, val bytes: Long)
+        suspend fun round(cands: List<Server>, parallel: Boolean): List<G> {
+            if (!parallel) {
+                return cands.map { s ->
                     try {
-                        val target = ProbeCoreRunner.ProbeTarget(
-                            serverId = s.id, name = s.name, host = s.host, port = s.port,
-                            protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: s.uuid ?: "",
-                            method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
-                            hostHeader = s.hostHeader ?: "", path = s.path ?: "",
-                            tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
-                            sni = s.sni ?: "", insecure = s.insecure || s.allowInsecure,
-                            alpn = s.alpnOverride ?: s.alpn ?: "", fingerprint = s.fingerprint ?: "",
-                            publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "",
-                            alterId = s.alterId, security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                            obfs = s.obfs ?: "", obfsPassword = s.obfsPassword ?: "",
-                            congestionControl = s.congestionControl ?: "", udpRelayMode = s.udpRelayMode ?: "",
-                        )
-                        val deep = ProbeCoreRunner(ctx).deepInspect(target, durationSec = 3)
-                        val fails = deep.samples.count { it.delayMs == 0 }
-                        val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
-                        markGateTimeout(s.id, deep)
-                        Triple(s, fails, maxD)
-                    } catch (e: Exception) {
-                        LogCollector.e("Repository", "fast gate ${s.id} failed: ${e.message}")
-                        Triple(s, Int.MAX_VALUE, Int.MAX_VALUE)
+                        currentCoroutineContext().ensureActive()
+                        val (ok, bytes) = verifyAndProof(s.id)
+                        G(s, ok, bytes)
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        LogCollector.e("Repository", "gate serial ${s.id} failed: ${e.message}")
+                        G(s, false, 0L)
                     }
                 }
-            }.map { it.await() }
-        }
-        var scoredAll = scored
-        val coreFails = scored.count { it.second == Int.MAX_VALUE }
-        if (scoredAll.count { it.second <= 1 } < 2 && coreFails >= 2) {
-            // Parallel cores clashed — serial fallback on one shared core
-            LogCollector.w("Repository", "fast gate: $coreFails core failures, serial fallback")
-            val runner = ProbeCoreRunner(ctx)
-            scoredAll = top3.map { s ->
-                try {
-                    val deep = runner.deepInspect(targetOf(s), durationSec = 3)
-                    val fails = deep.samples.count { it.delayMs == 0 }
-                    val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
-                    markGateTimeout(s.id, deep)
-                    Triple(s, fails, maxD)
-                } catch (e: Exception) {
-                    LogCollector.e("Repository", "serial gate ${s.id} failed: ${e.message}")
-                    Triple(s, Int.MAX_VALUE, Int.MAX_VALUE)
-                }
+            }
+            return supervisorScope {
+                cands.map { s ->
+                    async {
+                        try {
+                            val (ok, bytes) = verifyAndProof(s.id)
+                            G(s, ok, bytes)
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                            LogCollector.e("Repository", "gate parallel ${s.id} failed: ${e.message}")
+                            G(s, false, 0L)
+                        }
+                    }
+                }.map { it.await() }
             }
         }
-        val strict = scoredAll.filter { it.second <= 1 }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
-        // Best-effort fallback (weak-signal fix): a strict-empty gate must not mean "no
-        // server" while slow-but-usable ones exist — return fewest-fails ordering and let
-        // the 32KB proof (final bar in the caller) decide. Core-crashed entries excluded.
-        val ranked = if (strict.isNotEmpty()) {
-            strict
-        } else {
-            val effort = scoredAll.filter { it.second != Int.MAX_VALUE }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
-            if (effort.isNotEmpty()) LogCollector.i("Repository", "gate: strict empty — best-effort fallback ${effort.map { it.name }}")
-            effort
+        var tried = round(top3, parallel = true)
+        // Best-effort: no proven candidate — a verified-only one still beats
+        // nothing (caller connects, fast-path re-checks). Empty only if all dead.
+        var winner = tried.firstOrNull { it.ok && it.bytes > 0 }?.s
+            ?: tried.firstOrNull { it.ok }?.s
+        if (winner == null) {
+            LogCollector.w("Repository", "gate: all failed — one serial retry to rule out a clash")
+            tried = round(top3, parallel = false)
+            winner = tried.firstOrNull { it.ok && it.bytes > 0 }?.s
+                ?: tried.firstOrNull { it.ok }?.s
         }
-        // Score gate outcomes so success rate learns every auto run — except
-        // timeout-only failures ("unknown", neutral).
-        val nowGate = System.currentTimeMillis()
-        for ((s, fails, _) in scoredAll) {
-            if (fails > 1 && gateTimeoutOnly[s.id] == true) {
-                LogCollector.i("Repository", "gate ${s.id} timeout-only — neutral")
-            } else {
-                try { serverDao.recordOutcome(s.id, fails <= 1, nowGate) } catch (_: Exception) {}
-            }
-        }
-        LogCollector.i("Repository", "gate ranking: ${ranked.map { it.name }}")
-        ranked
+        if (winner != null) LogCollector.i("Repository", "gate winner: ${winner.name}")
+        winner
     }
 
     /** Back-compat single winner. */
-    suspend fun fastGateTop3(profileId: Long): Server? = gatedRanking(profileId).firstOrNull()
+    suspend fun fastGateTop3(profileId: Long): Server? = gateWinner(profileId)
 
     private fun targetOf(s: Server): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
         serverId = s.id, name = s.name, host = s.host, port = s.port,

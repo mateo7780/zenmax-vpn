@@ -396,8 +396,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         if (winner == null) {
-                            // Parallel proofs (one round, fastest proven wins).
-                            winner = parallelFirstProven(repo, repo.gatedRanking(profileId))
+                            // One parallel gate round (verify+proof); first proven in ranking wins.
+                            winner = repo.gateWinner(profileId)
                             if (winner == null) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: no gate candidate proven — staying")
                         } else {
                             // Current kept — still prove liveness cheaply
@@ -405,7 +405,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             if (bytes <= 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current failed proof — gating")
                                 winner = null
-                                winner = parallelFirstProven(repo, repo.gatedRanking(profileId))
+                                winner = repo.gateWinner(profileId)
                             }
                         }
                         if (winner != null && !earlyStands) {
@@ -485,55 +485,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             activeProbeJob = job
             job.invokeOnCompletion { activeJobs.remove(profileId) }
         }
-    }
-
-    /**
-     * CAREFUL-SPEED: gate proofs in parallel — one round over the ranked
-     * candidates (≤3), each on its OWN core with a reserved SOCKS port.
-     * Fastest proven candidate wins (better than old first-pass-wins and
-     * ~2-4s faster). Scoring is unchanged: proofFetchBytes scores
-     * internally, serial or parallel.
-     * Safety (same precedent as the Top-3 gate): >=2 core/start errors
-     * (not clean proof fails) in one round means the parallel cores
-     * clashed → serial fallback over the same list.
-     */
-    private suspend fun parallelFirstProven(
-        repo: Repository,
-        cands: List<com.zenmax.vpn.data.Server>,
-    ): com.zenmax.vpn.data.Server? {
-        if (cands.isEmpty()) return null
-        data class P(val s: com.zenmax.vpn.data.Server, val bytes: Long, val ms: Long, val coreError: Boolean)
-        val tried = supervisorScope {
-            cands.map { cand ->
-                async {
-                    try {
-                        val (bytes, ms, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
-                        P(cand, bytes, ms, false)
-                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "parallel proof ${cand.name} core error: ${e.message}")
-                        P(cand, 0L, Long.MAX_VALUE, true)
-                    }
-                }
-            }.map { it.await() }
-        }
-        tried.filter { it.bytes > 0 }.minByOrNull { it.ms }?.let {
-            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "parallel gate proof winner: ${it.s.name} (${it.ms}ms)")
-            return it.s
-        }
-        if (tried.count { it.coreError } >= 2) {
-            com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "parallel proofs clashed — serial fallback")
-            for (cand in cands) {
-                currentCoroutineContext().ensureActive()
-                val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
-                if (bytes > 0) return cand
-                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${cand.name} — next")
-            }
-        } else {
-            for (t in tried) {
-                if (!t.coreError) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${t.s.name} — skip")
-            }
-        }
-        return null
     }
 
     /**
