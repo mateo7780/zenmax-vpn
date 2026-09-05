@@ -117,75 +117,24 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Quick verify for the connect ladder (~2s, 1 sample). Never throws. */
+    suspend fun quickVerify(serverId: Long): Boolean {
+        return try {
+            Repository(db, ctx).verifyServerQuick(serverId)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Single-server UI testing set (spinner on that card). */
     private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
     val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds
 
-    /** Packet inspector result — 🔍 per-server deep trace. */
-    private val _inspection = MutableStateFlow<com.zenmax.vpn.service.ProbeCoreRunner.PacketInspection?>(null)
-    val inspection: StateFlow<com.zenmax.vpn.service.ProbeCoreRunner.PacketInspection?> = _inspection
-    private val _inspectingIds = MutableStateFlow<Set<Long>>(emptySet())
-    val inspectingIds: StateFlow<Set<Long>> = _inspectingIds
-    fun clearInspection() { _inspection.value = null }
-
-    fun inspectPacket(serverId: Long) {
-        if (_inspectingIds.value.contains(serverId)) return
-        viewModelScope.launch {
-            _inspectingIds.value = _inspectingIds.value + serverId
-            try {
-                val s = serverDao.getById(serverId) ?: return@launch
-                val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
-                    serverId = s.id, name = s.name, host = s.host, port = s.port,
-                    protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
-                    method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
-                    hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
-                    sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
-                    publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
-                )
-                val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).inspectPacket(target)
-                _inspection.value = res
-            } catch (e: Exception) {
-                LogCollector.e("ServersViewModel", "inspect failed: ${e.message}")
-            } finally {
-                _inspectingIds.value = _inspectingIds.value - serverId
-            }
-        }
-    }
-
-    /** Deep inspector — 🧪 real SOCKS fetch, 3 URLs rotating (gstatic+example+cloudflare). */
-    private val _deepInspection = MutableStateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?>(null)
-    val deepInspection: StateFlow<com.zenmax.vpn.service.ProbeCoreRunner.DeepInspection?> = _deepInspection
-    private val _deepInspectingIds = MutableStateFlow<Set<Long>>(emptySet())
-    val deepInspectingIds: StateFlow<Set<Long>> = _deepInspectingIds
-    fun clearDeepInspection() { _deepInspection.value = null }
-    fun deepInspectPacket(serverId: Long) {
-        if (_deepInspectingIds.value.contains(serverId)) return
-        viewModelScope.launch {
-            _deepInspectingIds.value = _deepInspectingIds.value + serverId
-            try {
-                val s = serverDao.getById(serverId) ?: return@launch
-                val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
-                    serverId = s.id, name = s.name, host = s.host, port = s.port,
-                    protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
-                    method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
-                    hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
-                    sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
-                    publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
-                )
-                val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).deepInspect(target, durationSec = 10)
-                _deepInspection.value = res
-            } catch (e: Exception) {
-                LogCollector.e("ServersViewModel", "deepInspect failed: ${e.message}")
-            } finally {
-                _deepInspectingIds.value = _deepInspectingIds.value - serverId
-            }
-        }
-    }
-
     /**
-     * Single manual test (one button): fast single handshake first; if alive,
-     * auto-continues with a quick 3-sample SOCKS check and opens the verdict
-     * dialog. Dead servers finish after step 1 (~2s), alive take ~6s total.
+     * Single manual test (one button): verify + 32KB proof on one core
+     * (~2-4s). Result shows inline on the row (latency/failed via DB flow);
+     * the score feeds the success rate, so manual tests help auto too.
+     * No dialog, no deep run.
      */
     fun testSingleServer(serverId: Long) {
         if (_singleTestingIds.value.contains(serverId)) return
@@ -196,25 +145,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _singleTestingIds.value = _singleTestingIds.value + serverId
             try {
-                val delayMs = Repository(db, ctx).testSingleServerReal(serverId)
-                if (delayMs > 0) {
-                    try {
-                        val dao = db.serverDao()
-                        val s = dao.getById(serverId) ?: return@launch
-                        val target = com.zenmax.vpn.service.ProbeCoreRunner.ProbeTarget(
-                            serverId = s.id, name = s.name, host = s.host, port = s.port,
-                            protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: "",
-                            method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
-                            hostHeader = s.hostHeader ?: "", path = s.path ?: "", tls = (s.security == "tls" || s.security == "reality" || s.sni?.isNotEmpty() == true),
-                            sni = s.sni ?: "", insecure = s.insecure, alpn = s.alpn ?: "", fingerprint = s.fingerprint ?: "",
-                            publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "", alterId = s.alterId,
-                        )
-                        val res = com.zenmax.vpn.service.ProbeCoreRunner(ctx).deepInspect(target, durationSec = 3)
-                        _deepInspection.value = res
-                    } catch (e: Exception) {
-                        LogCollector.e("ServersViewModel", "single quick deep failed: ${e.message}")
-                    }
+                val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
+                if (!ok) {
+                    _switchMessage.value = "سرور جواب نداد — failed"
+                } else if (bytes <= 0) {
+                    _switchMessage.value = "وصل شد ولی ترافیک رد نشد"
                 }
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "single test failed: ${e.message}")
+                _switchMessage.value = "تست ناموفق بود"
             } finally {
                 _singleTestingIds.value = _singleTestingIds.value - serverId
             }

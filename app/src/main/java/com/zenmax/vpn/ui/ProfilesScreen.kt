@@ -60,41 +60,6 @@ fun ProfilesScreen(
     LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
     // Auto-select of the verified winner lives in Navigation (single switch point).
 
-    // Deep verdict dialog (single manual test auto-opens it for alive servers)
-    val deepInspection by serversVm.deepInspection.collectAsState()
-    val deepLabels by profilesVm.deepLabels.collectAsState()
-    if (deepInspection != null) {
-        AlertDialog(
-            onDismissRequest = { serversVm.clearDeepInspection() },
-            title = { Text("🧪 ${deepInspection!!.serverName} — تست عمیق 3-URL") },
-            text = {
-                val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("نتیجه عمیق", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep", deepInspection!!.verdict)) }) { Text("کپی") }
-                    }
-                    SelectionContainer { Text(deepInspection!!.verdict, style = MaterialTheme.typography.bodySmall) }
-                    Spacer(Modifier.height(8.dp))
-                    SelectionContainer { Text("${deepInspection!!.host}:${deepInspection!!.port} • ${deepInspection!!.protocol}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("— timeline —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep-timeline", deepInspection!!.timeline.joinToString("\n"))) }) { Text("کپی") }
-                    }
-                    SelectionContainer { Column { deepInspection!!.timeline.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) } } }
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("— outbound JSON —", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("deep-json", deepInspection!!.outboundJsonPretty)) }) { Text("کپی") }
-                    }
-                    SelectionContainer { Text(deepInspection!!.outboundJsonPretty, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
-                }
-            },
-            confirmButton = { TextButton(onClick = { serversVm.clearDeepInspection() }) { Text("بستن") } }
-        )
-    }
-
     // Reactive sort toggle — SharedPreferences listener (atomic, not polling)
     var sortByPingEnabled by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     DisposableEffect(ctx) {
@@ -214,8 +179,7 @@ fun ProfilesScreen(
                                     val ok = alive
                                     val dead = profileServers.count { it.latencyMs == 0 }
                                     val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
-                                    val deepPending = if (probingIds.contains(profile.id)) profileServers.count { it.latencyMs > 0 && deepLabels[it.id] == null } else 0
-                                    if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending" + if (deepPending > 0) " • 🔍$deepPending" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     // Row 3 — actions, evenly spaced, never crowded
@@ -248,7 +212,6 @@ fun ProfilesScreen(
                                         server = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
-                                        deepLabel = deepLabels[s.id],
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
                                     )
@@ -273,11 +236,11 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
-        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}"
+        server.latencyMs > 0 -> "${server.latencyMs}ms"
         server.latencyMs == 0 -> "failed"
         else -> "—"
     }

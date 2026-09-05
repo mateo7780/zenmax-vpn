@@ -129,6 +129,10 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
+    // Ladder verify in flight (~2s) — button shows Connecting, taps ignored.
+    var verifying by remember { mutableStateOf(false) }
+    // verify-first failed under auto — re-entry for the SAME server probes.
+    var forceProbeId by remember { mutableStateOf<Long?>(null) }
     // Auto asked for permission first — on grant, probe (never blind-connect).
     var pendingAutoProbe by remember { mutableStateOf(false) }
 
@@ -274,10 +278,10 @@ fun HomeScreen(
         // Auto first-run: no HEALTHY server — probe first, auto-connect to
         // the verified winner (autoTarget effect). Never blind-connect to an
         // untested or all-dead list. Any alive server -> normal path below
-        // connects immediately, even with a probe running elsewhere.
-        // Manual mode never enters here (autoEnabled gate) — manual connects
-        // immediately with zero test, as before.
-        if (autoEnabled && servers.none { it.latencyMs > 0 }) {
+        // (which verifies-first before connecting).
+        // Manual mode never enters here (autoEnabled gate).
+        if (autoEnabled && (servers.none { it.latencyMs > 0 } || (forceProbeId != null && effectiveServer?.id == forceProbeId))) {
+            forceProbeId = null
             if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
             val ap = activeProfile
             if (ap == null) {
@@ -362,6 +366,35 @@ fun HomeScreen(
             }
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")
+        // Ladder: verify-first always (~2s) — never blind-connect, manual or
+        // auto. Skipped for immediate reconnects (<30s) and while a probe owns
+        // the truth (guard: no parallel cores outside it).
+        if (!vpnVm.recentlyDisconnected() && probingIds.isEmpty()) {
+            if (waitingLoad || verifying) return // wait already in flight — ignore repeat taps
+            verifying = true
+            val targetId = target.id
+            uiScope.launch {
+                try {
+                    val ok = serversVm.quickVerify(targetId)
+                    verifying = false
+                    if (ok) {
+                        val fresh = serversVm.servers.value.firstOrNull { it.id == targetId } ?: target
+                        startVpnService(fresh)
+                    } else {
+                        LogCollector.w("HomeScreen", "ladder: ${target.name} failed verify")
+                        if (autoEnabled) {
+                            forceProbeId = targetId
+                            checkAndConnect()
+                        } else {
+                            Toast.makeText(ctx, "سرور جواب نداد — یکی دیگه انتخاب کن", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (_: Exception) {
+                    verifying = false
+                }
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -468,16 +501,16 @@ fun HomeScreen(
                     onClick = {
                         if (isConnected) disconnect() else checkAndConnect()
                     },
-                    enabled = !isBusy && !waitingLoad,
+                    enabled = !isBusy && !waitingLoad && !verifying,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy || waitingLoad) {
+                    if (isBusy || waitingLoad || verifying) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else if (waitingLoad) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting || verifying) "Connecting..." else if (waitingLoad) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)

@@ -347,57 +347,6 @@ class Repository(
     }
 
     /**
-     * Probe ONE server through a real sing-box core (full protocol handshake,
-     * same path as profile-wide probe). Fake/info nodes return 0 immediately.
-     */
-    suspend fun testSingleServerReal(serverId: Long, timeoutMs: Long = 5_000): Int {
-        val ctx = context ?: return 0
-        val server = serverDao.getById(serverId) ?: return 0
-        serverDao.setTesting(listOf(serverId))
-        try {
-            val runner = ProbeCoreRunner(ctx)
-            val target = ProbeCoreRunner.ProbeTarget(
-                serverId = server.id,
-                name = server.name,
-                host = server.host,
-                port = server.port,
-                protocol = server.normalizedProtocol,
-                uuid = server.uuid ?: "",
-                password = server.password ?: server.uuid ?: "",
-                method = server.method ?: "",
-                network = server.network ?: "tcp",
-                headerType = server.headerType ?: "",
-                hostHeader = server.hostHeader ?: "",
-                path = server.path ?: "",
-                tls = (server.security?.lowercase() == "tls" || server.security?.lowercase() == "reality"),
-                sni = server.sni ?: "",
-                insecure = server.insecure || server.allowInsecure,
-                alpn = server.alpnOverride ?: server.alpn ?: "",
-                fingerprint = server.fingerprint ?: "",
-                publicKey = server.publicKey ?: "",
-                shortId = server.shortId ?: "",
-                flow = server.flow ?: "",
-                alterId = server.alterId,
-                security = server.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                obfs = server.obfs ?: "",
-                obfsPassword = server.obfsPassword ?: "",
-                congestionControl = server.congestionControl ?: "",
-                udpRelayMode = server.udpRelayMode ?: "",
-            )
-            val outcomes = runner.probe(listOf(target))
-            val outcome = outcomes.firstOrNull() ?: return 0
-            serverDao.updateProbeResult(outcome.serverId, outcome.delayMs, System.currentTimeMillis(), "probe-core")
-            return outcome.delayMs
-        } catch (e: Exception) {
-            LogCollector.e("Repository", "single probe $serverId failed: ${e.message}")
-            serverDao.updateProbeResult(serverId, 0, System.currentTimeMillis(), "probe-core")
-            return 0
-        } finally {
-            serverDao.clearTesting(listOf(serverId))
-        }
-    }
-
-    /**
      * Gate winner in ONE parallel round: Top-3 by rate/ping get verify+proof
      * on one core each (was: 3s-deep round + separate proof round). Ranked
      * order decides — first proven candidate in ranking wins. Scoring is
@@ -578,80 +527,6 @@ class Repository(
         if (e.contains("refused") || e.contains("failed to connect")) return false
         if (e == "rst/timeout") return false
         return e.contains("timeout") || e.contains("timed out") || e.contains("no result")
-    }
-
-    /**
-     * Stage 2 of the unified pipeline — quick 3-URL SOCKS check (one sample per
-     * URL) for the Top-K fastest alive servers of a profile.
-     * Dead servers never enter here; each check is ~4s with early exit.
-     * Calls [onResult] progressively per server: (serverId, shortLabel, fullVerdict).
-     */
-    suspend fun testDeepForTopK(
-        profileId: Long,
-        topK: Int = 12,
-        onResult: suspend (serverId: Long, label: String, verdict: String) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext
-        val alive = serverDao.getByProfile(profileId)
-            .filter { it.latencyMs > 0 && !it.isFakeInfo() }
-            .sortedBy { it.latencyMs }
-            .take(topK)
-        if (alive.isEmpty()) return@withContext
-        val runner = ProbeCoreRunner(ctx)
-        for (s in alive) {
-            ensureActive()
-            try {
-                val target = ProbeCoreRunner.ProbeTarget(
-                    serverId = s.id,
-                    name = s.name,
-                    host = s.host,
-                    port = s.port,
-                    protocol = s.normalizedProtocol,
-                    uuid = s.uuid ?: "",
-                    password = s.password ?: s.uuid ?: "",
-                    method = s.method ?: "",
-                    network = s.network ?: "tcp",
-                    headerType = s.headerType ?: "",
-                    hostHeader = s.hostHeader ?: "",
-                    path = s.path ?: "",
-                    tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
-                    sni = s.sni ?: "",
-                    insecure = s.insecure || s.allowInsecure,
-                    alpn = s.alpnOverride ?: s.alpn ?: "",
-                    fingerprint = s.fingerprint ?: "",
-                    publicKey = s.publicKey ?: "",
-                    shortId = s.shortId ?: "",
-                    flow = s.flow ?: "",
-                    alterId = s.alterId,
-                    security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                    obfs = s.obfs ?: "",
-                    obfsPassword = s.obfsPassword ?: "",
-                    congestionControl = s.congestionControl ?: "",
-                    udpRelayMode = s.udpRelayMode ?: "",
-                )
-                val deep = runner.deepInspect(target, durationSec = 3)
-                val fails = deep.samples.count { it.delayMs == 0 }
-                val byUrl = deep.samples.groupBy { it.url }
-                val deadUrl = byUrl.any { (_, v) -> v.isNotEmpty() && v.all { it.delayMs == 0 } }
-                val label = when {
-                    fails == 0 -> "✅"
-                    deadUrl || fails >= 2 -> "❌"
-                    else -> "⚠️"
-                }
-                onResult(s.id, label, deep.verdict)
-                // Timeout-only failures are "unknown": skip scoring so slow weak-signal
-                // servers don't accumulate losses. Real deaths (refused/RST) score a loss.
-                val failedDeep = deep.samples.filter { it.delayMs == 0 }
-                val timeoutsOnly = failedDeep.isNotEmpty() && failedDeep.all { isTimeoutish(it.error) }
-                if (fails <= 1 || !timeoutsOnly) {
-                    try { serverDao.recordOutcome(s.id, fails <= 1, System.currentTimeMillis()) } catch (_: Exception) {}
-                } else {
-                    LogCollector.i("Repository", "quick deep ${s.id} timeout-only — neutral")
-                }
-            } catch (e: Exception) {
-                LogCollector.e("Repository", "quick deep ${s.id} failed: ${e.message}")
-            }
-        }
     }
 
     // ── Helpers ─────────────────────────────────────────────────

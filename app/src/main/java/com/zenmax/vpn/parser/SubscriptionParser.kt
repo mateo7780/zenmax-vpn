@@ -142,7 +142,7 @@ class SubscriptionParser(
     /**
      * @deprecated Fake-positive path — raw TCP connect without protocol handshake.
      * Produces low ping for dead Reality/VLESS servers (positive fake). DO NOT USE
-     * for auto-connect or successRate. Use Repository.testSingleServerReal / ProbeCoreRunner.
+     * for auto-connect or successRate. Use Repository.verifyAndProof / ProbeCoreRunner.
      * Kept only for legacy import path, will be removed in 1.1.0.
      */
     @Deprecated("Tunnel-only probe required — use ProbeCoreRunner", level = DeprecationLevel.WARNING)

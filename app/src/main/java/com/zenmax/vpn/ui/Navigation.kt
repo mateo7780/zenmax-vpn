@@ -59,7 +59,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
-    val deepLabels by profilesVm.deepLabels.collectAsState()
+    val verifiedIds by profilesVm.verifiedIds.collectAsState()
     val gatedWinner by profilesVm.gatedWinner.collectAsState()
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
@@ -175,9 +175,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (target.latencyMs <= 0) return@LaunchedEffect
         if (target.isSelected) return@LaunchedEffect
-        // Verified-only: never chase an unverified ping (gate winner has its own path above)
-        if (deepLabels[target.id] != "✅") {
-            LogCollector.i("AutoSwap", "Auto suppressed — ${target.name} not deep-verified yet")
+        // Verified-only: never chase an unverified ping (gate winner has its own path above).
+        // Proof-verified (verify + 32KB on one core) replaces the old deep-✅ labels.
+        if (target.id !in verifiedIds) {
+            LogCollector.i("AutoSwap", "Auto suppressed — ${target.name} not proof-verified yet")
             return@LaunchedEffect
         }
         if (target.id == lastAutoSwitchedId) return@LaunchedEffect

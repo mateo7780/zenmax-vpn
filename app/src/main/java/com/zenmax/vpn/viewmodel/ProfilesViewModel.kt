@@ -137,9 +137,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    /** Stage-2 quick verdicts: serverId -> ✅/⚠️/❌ (Top-K of the last bulk probe). */
-    private val _deepLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
-    val deepLabels: StateFlow<Map<Long, String>> = _deepLabels
+    /** Proof-verified server ids of recent runs — AutoSwap's switch gate. */
+    private val _verifiedIds = MutableStateFlow<Set<Long>>(emptySet())
+    val verifiedIds: StateFlow<Set<Long>> = _verifiedIds
+    private fun markVerified(id: Long) { _verifiedIds.value = _verifiedIds.value + id }
 
     /** Fast-gate winner (verified) — Navigation auto-selects it. */
     private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
@@ -220,7 +221,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _probeError.value = null
             // A retry run consumes the budget; only a fresh run reopens it.
             if (retryInFlight) retryInFlight = false else autoRetryUsed = false
-            _deepLabels.value = emptyMap()
+            _verifiedIds.value = emptySet()
             _gatedWinner.value = null
             _autoTarget.value = null
             lastProbeStartMs = System.currentTimeMillis()
@@ -254,6 +255,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (isAuto && currentKept != null) _autoTarget.value = currentKept
+                if (currentKept != null) markVerified(currentKept.id)
                 // Success-rate fast lane: current failed — try Top-5 by persistent
                 // success rate (verify + 32KB proof each) BEFORE the heavy full
                 // probe. First passing candidate wins immediately (~5-10s).
@@ -279,6 +281,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             if (bytes > 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane winner: ${cand.name} — skip full probe")
                                 rateWinner = cand
+                                markVerified(cand.id)
                                 _gatedWinner.value = cand
                                 if (isAuto) _autoTarget.value = cand
                                 break
@@ -338,6 +341,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                         if (ok && pb > 0) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
                                             earlyWinner = best
+                                            markVerified(best.id)
                                             _gatedWinner.value = best
                                             if (isAuto) _autoTarget.value = best
                                         } else if (!ok) {
@@ -409,6 +413,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         if (winner != null && !earlyStands) {
+                            markVerified(winner.id)
                             if (winner.id != selected?.id) _gatedWinner.value = winner
                             else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
                             // Auto-probe target publishes even when it equals current —
@@ -425,17 +430,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 } // end full-probe skip when current kept (fast path)
-                // Stage 2 (background refine): quick 3-URL check for Top-12 alive.
-                // Stage-1 latencies are already visible; labels refine progressively.
-                try {
-                    repo.testDeepForTopK(profileId = profileId, topK = 12) { id, label, _ ->
-                        _deepLabels.value = _deepLabels.value + (id to label)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "stage-2 quick deep failed: ${e.message}")
-                }
                 if (autoSelectFastest) {
                     // Smart-Connect: DO NOT touch DB selection here — let NavigationRoot's
                     // AutoSwap (reactive fastestReachable -> serversVm.selectServer) handle
