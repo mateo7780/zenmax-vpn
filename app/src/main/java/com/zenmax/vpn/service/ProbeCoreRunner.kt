@@ -718,4 +718,68 @@ class ProbeCoreRunner(private val context: Context) {
             timeline = timeline.toList(),
         )
     }
+
+    /**
+     * Fetch [url] through [target]'s own probe core (SOCKS) and read up to
+     * [maxBytes]. Returns (bytesRead, elapsedMs). bytesRead==0 means nothing
+     * flowed (dead/stall). Same path as deepInspect, single object download —
+     * used as liveness proof (32KB) and speed test (512KB) on the winner only.
+     */
+    suspend fun fetchViaProxy(
+        target: ProbeTarget,
+        url: String = "https://www.cloudflare.com/cdn-cgi/trace",
+        maxBytes: Int = 32 * 1024,
+        timeoutSec: Long = 8,
+    ): Pair<Long, Long> = withContext(Dispatchers.IO) {
+        val socksPort = findFreePort()
+        val config = buildProbeConfig(listOf(target), socksPort)
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
+        val okClient = okhttp3.OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            .proxyAuthenticator { _, _ -> null }
+            .build()
+        var coreStarted = false
+        try {
+            mutex.withLock {
+                delayMap.clear(); outboundsSnapshot.set(emptyList())
+                ensureLibboxSetup()
+                try { io.nekohasekai.libbox.Libbox.checkConfig(config) } catch (e: Exception) { throw IllegalStateException("config invalid: ${e.message}", e) }
+                val manager = SingBoxManager(context)
+                val cs = manager.newProbeRunner()
+                commandServer = cs
+                cs.start()
+                cs.startOrReloadService(config, io.nekohasekai.libbox.OverrideOptions())
+                attachClient()
+                val waitStart = System.currentTimeMillis()
+                while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
+                if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
+                coreStarted = true
+                delay(300)
+            }
+            val t0 = System.currentTimeMillis()
+            var read = 0L
+            try {
+                val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
+                okClient.newCall(req).execute().use { resp ->
+                    val body = resp.body ?: return@withContext 0L to (System.currentTimeMillis() - t0)
+                    val buf = ByteArray(16 * 1024)
+                    while (read < maxBytes) {
+                        val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
+                        if (n <= 0) break
+                        read += n
+                    }
+                }
+            } catch (e: Exception) {
+                LogCollector.e(TAG, "fetchViaProxy failed: ${e.message}")
+                return@withContext 0L to (System.currentTimeMillis() - t0)
+            }
+            read to (System.currentTimeMillis() - t0)
+        } finally {
+            try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
+            if (coreStarted) try { stopCore() } catch (_: Exception) {}
+        }
+    }
 }

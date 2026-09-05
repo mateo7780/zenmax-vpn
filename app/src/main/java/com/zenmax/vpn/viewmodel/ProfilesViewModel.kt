@@ -140,7 +140,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _deepLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
     val deepLabels: StateFlow<Map<Long, String>> = _deepLabels
 
-    /** Fast-gate winner (Top-3 parallel deep check) — UI auto-selects it. */
+    /** Winner-only speed labels: serverId -> "• 1.2MB/s". */
+    private val _speedLabels = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val speedLabels: StateFlow<Map<Long, String>> = _speedLabels
+
+    /** Fast-gate winner (verified) — Navigation auto-selects it. */
     private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
     val gatedWinner: StateFlow<com.zenmax.vpn.data.Server?> = _gatedWinner
     fun clearGatedWinner() { _gatedWinner.value = null }
@@ -205,6 +209,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             ProbeScope.groupProbing = true
             _probeError.value = null
             _deepLabels.value = emptyMap()
+            _speedLabels.value = emptyMap()
             _gatedWinner.value = null
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
@@ -235,16 +240,56 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         throw IllegalStateException("Server test failed: $msg", e)
                     }
                 }
-                // Fast gate (auto mode): parallel deep check on Top-3 right after
-                // stage-1 — UI auto-selects the winner immediately (~5s).
-                // Stage-2 Top-12 below keeps refining badges in background.
+                // Verified auto flow: 1) current server first — if it passes a
+                // quick check, keep it (zero switches). 2) else ranked gate +
+                // 32KB liveness proof per candidate in order. 3) 512KB speed
+                // test on the winner. Only a verified winner is published.
                 if (autoSelectFastest) {
                     try {
-                        _gatedWinner.value = repo.fastGateTop3(profileId)
+                        val selected = repo.getSelectedServer()
+                        var winner: com.zenmax.vpn.data.Server? = null
+                        if (selected != null && selected.profileId == profileId && selected.latencyMs > 0) {
+                            if (repo.verifyServerQuick(selected.id)) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current ${selected.name} still healthy — keep, no switch")
+                                winner = selected
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current ${selected.name} failed verify — gating")
+                            }
+                        }
+                        if (winner == null) {
+                            for (cand in repo.gatedRanking(profileId)) {
+                                ensureActive()
+                                val (bytes, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
+                                if (bytes > 0) { winner = cand; break }
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: proof failed for ${cand.name} — next")
+                            }
+                        } else {
+                            // Current kept — still prove liveness cheaply
+                            val (bytes, _, _) = repo.proofFetchBytes(winner.id, 32 * 1024)
+                            if (bytes <= 0) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: current failed proof — gating")
+                                winner = null
+                                for (cand in repo.gatedRanking(profileId)) {
+                                    ensureActive()
+                                    val (b, _, _) = repo.proofFetchBytes(cand.id, 32 * 1024)
+                                    if (b > 0) { winner = cand; break }
+                                }
+                            }
+                        }
+                        if (winner != null) {
+                            try {
+                                val (_, _, mbps) = repo.proofFetchBytes(winner.id, 512 * 1024)
+                                if (mbps > 0) _speedLabels.value = _speedLabels.value + (winner.id to "• ${"%.1f".format(mbps)}MB/s")
+                            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "speed test failed: ${e.message}")
+                            }
+                            if (winner.id != selected?.id) _gatedWinner.value = winner
+                            else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "fast gate failed: ${e.message}")
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "verified auto failed: ${e.message}")
                     }
                 }
                 // Stage 2 (background refine): quick 3-URL check for Top-12 alive.

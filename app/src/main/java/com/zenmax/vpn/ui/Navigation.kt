@@ -59,6 +59,8 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val deepLabels by profilesVm.deepLabels.collectAsState()
+    val gatedWinner by profilesVm.gatedWinner.collectAsState()
     val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
     // Keep isAutoEnabled reactive — STRONG ref via DisposableEffect (fixes WeakReference GC bug)
@@ -111,6 +113,17 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
     }
 
+    // Single auto-switch point: verified gate winner wins immediately.
+    // Ping-fastest (AutoSwap below) only fires for ✅ deep-verified targets,
+    // so the two paths never fight over the tunnel.
+    LaunchedEffect(gatedWinner) {
+        val w = gatedWinner ?: return@LaunchedEffect
+        profilesVm.clearGatedWinner()
+        if (!isConnected) return@LaunchedEffect
+        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        LogCollector.i("AutoSwap", "Gate winner verified: ${w.name} — selecting")
+        serversVm.selectServer(w, isAuto = true)
+    }
     // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
     // — guaranteed to work because the pool/intent/serialization logic is identical.
     var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }
@@ -130,6 +143,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (target.latencyMs <= 0) return@LaunchedEffect
         if (target.isSelected) return@LaunchedEffect
+        // Verified-only: never chase an unverified ping (gate winner has its own path above)
+        if (deepLabels[target.id] != "✅") {
+            LogCollector.i("AutoSwap", "Auto suppressed — ${target.name} not deep-verified yet")
+            return@LaunchedEffect
+        }
         if (target.id == lastAutoSwitchedId) return@LaunchedEffect
         // debounce: let probe chunk settle
         kotlinx.coroutines.delay(700)

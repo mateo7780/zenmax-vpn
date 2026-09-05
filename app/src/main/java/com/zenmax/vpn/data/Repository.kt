@@ -297,18 +297,18 @@ class Repository(
 
     /**
      * Fast gate: parallel 3-sample SOCKS check on the Top-3 fastest alive
-     * servers, returns the healthiest (fewest FAILs, then lowest max delay).
+     * servers, returns them ranked (fewest FAILs, then lowest max delay).
      * Runs ~4-5s total instead of ~12s serial. Each candidate gets its own
      * core; one failing core never kills the others (supervisorScope).
-     * Returns null when nothing usable was found.
+     * If >=2 cores clash, falls back to one shared core, serially.
      */
-    suspend fun fastGateTop3(profileId: Long): Server? = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext null
+    suspend fun gatedRanking(profileId: Long): List<Server> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext emptyList()
         val top3 = serverDao.getByProfile(profileId)
             .filter { it.latencyMs > 0 && !it.isFakeInfo() }
             .sortedBy { it.latencyMs }
             .take(3)
-        if (top3.isEmpty()) return@withContext null
+        if (top3.isEmpty()) return@withContext emptyList()
         val scored = supervisorScope {
             top3.map { s ->
                 async {
@@ -337,10 +337,76 @@ class Repository(
                 }
             }.map { it.await() }
         }
-        val usable = scored.filter { it.second <= 1 }
-        val best = (usable.ifEmpty { return@withContext null }).minWithOrNull(compareBy({ it.second }, { it.third }))
-        LogCollector.i("Repository", "fast gate winner: ${best?.first?.name} fails=${best?.second} max=${best?.third}")
-        best?.first
+        var scoredAll = scored
+        val coreFails = scored.count { it.second == Int.MAX_VALUE }
+        if (scoredAll.count { it.second <= 1 } < 2 && coreFails >= 2) {
+            // Parallel cores clashed — serial fallback on one shared core
+            LogCollector.w("Repository", "fast gate: $coreFails core failures, serial fallback")
+            val runner = ProbeCoreRunner(ctx)
+            scoredAll = top3.map { s ->
+                try {
+                    val deep = runner.deepInspect(targetOf(s), durationSec = 3)
+                    val fails = deep.samples.count { it.delayMs == 0 }
+                    val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
+                    Triple(s, fails, maxD)
+                } catch (e: Exception) {
+                    LogCollector.e("Repository", "serial gate ${s.id} failed: ${e.message}")
+                    Triple(s, Int.MAX_VALUE, Int.MAX_VALUE)
+                }
+            }
+        }
+        val ranked = scoredAll.filter { it.second <= 1 }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
+        LogCollector.i("Repository", "gate ranking: ${ranked.map { it.name }}")
+        ranked
+    }
+
+    /** Back-compat single winner. */
+    suspend fun fastGateTop3(profileId: Long): Server? = gatedRanking(profileId).firstOrNull()
+
+    private fun targetOf(s: Server): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
+        serverId = s.id, name = s.name, host = s.host, port = s.port,
+        protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: s.uuid ?: "",
+        method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
+        hostHeader = s.hostHeader ?: "", path = s.path ?: "",
+        tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
+        sni = s.sni ?: "", insecure = s.insecure || s.allowInsecure,
+        alpn = s.alpnOverride ?: s.alpn ?: "", fingerprint = s.fingerprint ?: "",
+        publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "",
+        alterId = s.alterId, security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
+        obfs = s.obfs ?: "", obfsPassword = s.obfsPassword ?: "",
+        congestionControl = s.congestionControl ?: "", udpRelayMode = s.udpRelayMode ?: "",
+    )
+
+    /** One-sample quick verify of a single server (current-server fast path). */
+    suspend fun verifyServerQuick(serverId: Long): Boolean = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext false
+        try {
+            val s = serverDao.getById(serverId) ?: return@withContext false
+            val deep = ProbeCoreRunner(ctx).deepInspect(targetOf(s), durationSec = 1)
+            deep.samples.count { it.delayMs == 0 } == 0
+        } catch (e: Exception) {
+            LogCollector.e("Repository", "verify $serverId failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Download up to [maxBytes] through the server's own probe core.
+     * Returns (bytesRead, elapsedMs, mbPerSec). Liveness proof (32KB) and
+     * speed test (512KB) run winner-only.
+     */
+    suspend fun proofFetchBytes(serverId: Long, maxBytes: Int, url: String = "https://speed.cloudflare.com/__down?bytes=$maxBytes"): Triple<Long, Long, Double> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext Triple(0L, 0L, 0.0)
+        try {
+            val s = serverDao.getById(serverId) ?: return@withContext Triple(0L, 0L, 0.0)
+            val (bytes, ms) = ProbeCoreRunner(ctx).fetchViaProxy(targetOf(s), url = url, maxBytes = maxBytes)
+            val mbps = if (ms > 0 && bytes > 0) bytes.toDouble() / 1024.0 / 1024.0 / (ms.toDouble() / 1000.0) else 0.0
+            LogCollector.i("Repository", "proof $serverId: $bytes bytes in ${ms}ms (${"%.2f".format(mbps)} MB/s)")
+            Triple(bytes, ms, mbps)
+        } catch (e: Exception) {
+            LogCollector.e("Repository", "proof $serverId failed: ${e.message}")
+            Triple(0L, 0L, 0.0)
+        }
     }
 
     /**

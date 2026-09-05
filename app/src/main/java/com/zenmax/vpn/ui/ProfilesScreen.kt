@@ -58,9 +58,8 @@ fun ProfilesScreen(
     LaunchedEffect(formError) { formError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearError() } }
     val switchMessage by serversVm.switchMessage.collectAsState()
     LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
-    // Fast-gate winner -> auto-select (keeps Auto ON, hot-swaps if connected)
-    val gatedWinner by profilesVm.gatedWinner.collectAsState()
-    LaunchedEffect(gatedWinner) { gatedWinner?.let { serversVm.selectServer(it, isAuto = true); profilesVm.clearGatedWinner() } }
+    // Auto-select of the verified winner lives in Navigation (single switch point).
+    val speedLabels by profilesVm.speedLabels.collectAsState()
 
     // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
@@ -140,6 +139,10 @@ fun ProfilesScreen(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
+                    val globalSelectedIdx = selectedIndexByProfile.values.minOrNull()
+                    if (globalSelectedIdx != null) {
+                        IconButton(onClick = { uiScope.launch { listState.animateScrollToItem(globalSelectedIdx) } }) { Text("🎯") }
+                    }
                     if (isProbing) {
                         FilledTonalButton(onClick = { profilesVm.cancelProbe() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("× لغو") }
                     } else if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -193,7 +196,8 @@ fun ProfilesScreen(
                                         val ok = alive
                                         val dead = profileServers.count { it.latencyMs == 0 }
                                         val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
-                                        if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val deepPending = if (probingIds.contains(profile.id)) profileServers.count { it.latencyMs > 0 && deepLabels[it.id] == null } else 0
+                                        if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending" + if (deepPending > 0) " 🔍$deepPending" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
@@ -202,11 +206,6 @@ fun ProfilesScreen(
                                     }
                                     IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
                                         Icon(Icons.Filled.Refresh, contentDescription = "Update")
-                                    }
-                                    selectedIndexByProfile[profile.id]?.let { targetIdx ->
-                                        IconButton(onClick = { uiScope.launch { listState.animateScrollToItem(targetIdx) } }) {
-                                            Text("🎯", style = MaterialTheme.typography.titleMedium)
-                                        }
                                     }
                                     Switch(
                                         checked = profile.isEnabled,
@@ -232,6 +231,7 @@ fun ProfilesScreen(
                                         stableNumber = idToStableNumber[s.id] ?: 0,
                                         isTesting = singleTestingIds.contains(s.id),
                                         deepLabel = deepLabels[s.id],
+                                        speedLabel = speedLabels[s.id],
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
                                     )
@@ -256,11 +256,11 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, deepLabel: String?, speedLabel: String?, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
     val latencyStr = when {
         isTesting -> "…"
-        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}"
+        server.latencyMs > 0 -> "${server.latencyMs}ms${deepLabel ?: ""}${speedLabel ?: ""}"
         server.latencyMs == 0 -> "failed"
         else -> "—"
     }
