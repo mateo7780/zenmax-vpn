@@ -184,6 +184,8 @@ class Repository(
         // overwrites its own slot via updateProbeResult (including 0 for dead).
         val CHUNK = 60
         val runner = ProbeCoreRunner(ctx)
+        // Timeout-marked (not dead) servers get a patient second pass below.
+        val undecidedIds = mutableSetOf<Long>()
         try {
             for (chunk in realServersToProbe.chunked(CHUNK)) {
                 // per-chunk spinner — never mark 2000 servers as testing at once
@@ -219,12 +221,21 @@ class Repository(
                     )
                 }
                 val outcomes = runner.probe(targets)
-                // Batch DB updates in one transaction per chunk — single Flow emission, no flicker
+                // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
+                // Timeout ("unknown") marks failed-for-routing via updateProbeTimeout WITHOUT
+                // touching success-rate counters; real deaths score a loss as before.
                 db.withTransaction {
+                    val nowT = System.currentTimeMillis()
                     for (o in outcomes) {
-                        serverDao.updateProbeResult(
-                            o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
-                        )
+                        if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                            serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core")
+                            undecidedIds.add(o.serverId)
+                        } else {
+                            serverDao.updateProbeResult(
+                                o.serverId, o.delayMs, nowT, "probe-core"
+                            )
+                            undecidedIds.remove(o.serverId)
+                        }
                     }
                 }
                 for (o in outcomes) {
@@ -233,6 +244,37 @@ class Repository(
                 // clear spinner for this chunk before next chunk starts
                 serverDao.clearTesting(chunk.map { it.id })
                 LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
+            }
+            // Patient second pass (weak-signal fix): undecided servers (timeout, NOT dead)
+            // get one slow run — 12s deadline, NO adaptive exit. Pass-1 already delivered
+            // fast results (early-connect fired from them), so this patience costs the
+            // user nothing. Skipped entirely when pass-1 decided everything.
+            if (undecidedIds.isNotEmpty()) {
+                ensureActive()
+                LogCollector.i("Repository", "probe: patient pass-2 for ${undecidedIds.size} undecided")
+                val retryTargets = serverDao.getByProfile(profileId)
+                    .filter { it.id in undecidedIds }
+                    .map { targetOf(it) }
+                serverDao.setTesting(undecidedIds.toList())
+                try {
+                    val retryOutcomes = runner.probe(retryTargets, timeoutMs = 12_000, adaptiveExit = false)
+                    db.withTransaction {
+                        val nowT = System.currentTimeMillis()
+                        for (o in retryOutcomes) {
+                            if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                                serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core-pass2")
+                            } else {
+                                serverDao.updateProbeResult(o.serverId, o.delayMs, nowT, "probe-core-pass2")
+                            }
+                        }
+                    }
+                    for (o in retryOutcomes) {
+                        onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
+                    }
+                    LogCollector.i("Repository", "probe pass-2 done: ${retryOutcomes.count { it.delayMs > 0 }}/${retryOutcomes.size} revived")
+                } finally {
+                    serverDao.clearTesting(undecidedIds.toList())
+                }
             }
             val total = serverDao.getByProfile(profileId)
             LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
@@ -312,6 +354,12 @@ class Repository(
             .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
             .take(3)
         if (top3.isEmpty()) return@withContext emptyList()
+        // Per-candidate timeout-only flags for neutral scoring (weak-signal fix).
+        val gateTimeoutOnly = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
+        fun markGateTimeout(sid: Long, deep: ProbeCoreRunner.DeepInspection) {
+            val f = deep.samples.filter { it.delayMs == 0 }
+            gateTimeoutOnly[sid] = f.isNotEmpty() && f.all { isTimeoutish(it.error) }
+        }
         val scored = supervisorScope {
             top3.map { s ->
                 async {
@@ -332,6 +380,7 @@ class Repository(
                         val deep = ProbeCoreRunner(ctx).deepInspect(target, durationSec = 3)
                         val fails = deep.samples.count { it.delayMs == 0 }
                         val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
+                        markGateTimeout(s.id, deep)
                         Triple(s, fails, maxD)
                     } catch (e: Exception) {
                         LogCollector.e("Repository", "fast gate ${s.id} failed: ${e.message}")
@@ -351,6 +400,7 @@ class Repository(
                     val deep = runner.deepInspect(targetOf(s), durationSec = 3)
                     val fails = deep.samples.count { it.delayMs == 0 }
                     val maxD = deep.samples.filter { it.delayMs > 0 }.maxOfOrNull { it.delayMs } ?: Int.MAX_VALUE
+                    markGateTimeout(s.id, deep)
                     Triple(s, fails, maxD)
                 } catch (e: Exception) {
                     LogCollector.e("Repository", "serial gate ${s.id} failed: ${e.message}")
@@ -358,11 +408,26 @@ class Repository(
                 }
             }
         }
-        val ranked = scoredAll.filter { it.second <= 1 }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
-        // Score gate outcomes so success rate learns every auto run.
+        val strict = scoredAll.filter { it.second <= 1 }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
+        // Best-effort fallback (weak-signal fix): a strict-empty gate must not mean "no
+        // server" while slow-but-usable ones exist — return fewest-fails ordering and let
+        // the 32KB proof (final bar in the caller) decide. Core-crashed entries excluded.
+        val ranked = if (strict.isNotEmpty()) {
+            strict
+        } else {
+            val effort = scoredAll.filter { it.second != Int.MAX_VALUE }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }
+            if (effort.isNotEmpty()) LogCollector.i("Repository", "gate: strict empty — best-effort fallback ${effort.map { it.name }}")
+            effort
+        }
+        // Score gate outcomes so success rate learns every auto run — except
+        // timeout-only failures ("unknown", neutral).
         val nowGate = System.currentTimeMillis()
         for ((s, fails, _) in scoredAll) {
-            try { serverDao.recordOutcome(s.id, fails <= 1, nowGate) } catch (_: Exception) {}
+            if (fails > 1 && gateTimeoutOnly[s.id] == true) {
+                LogCollector.i("Repository", "gate ${s.id} timeout-only — neutral")
+            } else {
+                try { serverDao.recordOutcome(s.id, fails <= 1, nowGate) } catch (_: Exception) {}
+            }
         }
         LogCollector.i("Repository", "gate ranking: ${ranked.map { it.name }}")
         ranked
@@ -392,11 +457,21 @@ class Repository(
             val s = serverDao.getById(serverId) ?: return@withContext false
             val deep = ProbeCoreRunner(ctx).deepInspect(targetOf(s), durationSec = 1)
             val won = deep.samples.count { it.delayMs == 0 } == 0
-            try { serverDao.recordOutcome(serverId, won, System.currentTimeMillis()) } catch (_: Exception) {}
+            // Timeout-only is "unknown": fail the path but don't punish the rate.
+            val failed = deep.samples.filter { it.delayMs == 0 }
+            if (failed.isNotEmpty() && failed.all { isTimeoutish(it.error) }) {
+                LogCollector.i("Repository", "verify $serverId timeout-only — neutral, rate untouched")
+            } else {
+                try { serverDao.recordOutcome(serverId, won, System.currentTimeMillis()) } catch (_: Exception) {}
+            }
             won
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "verify $serverId failed: ${e.message}")
-            try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+            if (!isTimeoutish(e.message)) {
+                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+            } else {
+                LogCollector.i("Repository", "verify $serverId timeout exception — neutral")
+            }
             false
         }
     }
@@ -412,14 +487,18 @@ class Repository(
             val (bytes, ms) = ProbeCoreRunner(ctx).fetchViaProxy(targetOf(s), url = url, maxBytes = maxBytes)
             val mbps = if (ms > 0 && bytes > 0) bytes.toDouble() / 1024.0 / 1024.0 / (ms.toDouble() / 1000.0) else 0.0
             LogCollector.i("Repository", "proof $serverId: $bytes bytes in ${ms}ms (${"%.2f".format(mbps)} MB/s)")
-            // Score liveness proofs only (32KB) — 512KB speed re-tests would double-count wins.
-            if (maxBytes <= 32 * 1024) {
-                try { serverDao.recordOutcome(serverId, bytes > 0, System.currentTimeMillis()) } catch (_: Exception) {}
+            // Score wins only (32KB) — a failed proof is ambiguous (slow link vs dead
+            // server); stage-1/gate/deep already punish real deaths. 512KB speed
+            // re-tests never scored (would double-count wins).
+            if (maxBytes <= 32 * 1024 && bytes > 0) {
+                try { serverDao.recordOutcome(serverId, true, System.currentTimeMillis()) } catch (_: Exception) {}
             }
             Triple(bytes, ms, mbps)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "proof $serverId failed: ${e.message}")
-            try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+            if (!isTimeoutish(e.message)) {
+                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+            }
             Triple(0L, 0L, 0.0)
         }
     }
@@ -427,6 +506,17 @@ class Repository(
     /** Persistent success rate 0..1; new servers (0 runs) get 0.5 neutral so they keep their chance. */
     fun successRate(s: Server): Double =
         if (s.probeRuns <= 0) 0.5 else s.probeWins.toDouble() / s.probeRuns.toDouble()
+
+    /** Timeout means "unknown", not dead. RST/refused/failed-connect means dead.
+     * NOTE: deepInspect rewrites pure timeouts as "timeout/RST" and refusals as
+     * "RST/timeout" — word order is the signal. */
+    private fun isTimeoutish(err: String?): Boolean {
+        if (err == null) return false
+        val e = err.lowercase()
+        if (e.contains("refused") || e.contains("failed to connect")) return false
+        if (e == "rst/timeout") return false
+        return e.contains("timeout") || e.contains("timed out") || e.contains("no result")
+    }
 
     /**
      * Stage 2 of the unified pipeline — quick 3-URL SOCKS check (one sample per
@@ -487,7 +577,15 @@ class Repository(
                     else -> "⚠️"
                 }
                 onResult(s.id, label, deep.verdict)
-                try { serverDao.recordOutcome(s.id, fails <= 1, System.currentTimeMillis()) } catch (_: Exception) {}
+                // Timeout-only failures are "unknown": skip scoring so slow weak-signal
+                // servers don't accumulate losses. Real deaths (refused/RST) score a loss.
+                val failedDeep = deep.samples.filter { it.delayMs == 0 }
+                val timeoutsOnly = failedDeep.isNotEmpty() && failedDeep.all { isTimeoutish(it.error) }
+                if (fails <= 1 || !timeoutsOnly) {
+                    try { serverDao.recordOutcome(s.id, fails <= 1, System.currentTimeMillis()) } catch (_: Exception) {}
+                } else {
+                    LogCollector.i("Repository", "quick deep ${s.id} timeout-only — neutral")
+                }
             } catch (e: Exception) {
                 LogCollector.e("Repository", "quick deep ${s.id} failed: ${e.message}")
             }

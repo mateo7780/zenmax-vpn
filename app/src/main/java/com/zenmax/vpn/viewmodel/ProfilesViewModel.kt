@@ -286,6 +286,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // Early-connect state: published mid-probe, stands unless it fades.
                 var earlyWinner: com.zenmax.vpn.data.Server? = null
                 var earlyAttempted = false
+                val stage1StartMs = System.currentTimeMillis()
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
@@ -303,25 +304,31 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // Early-connect (sequential-safe, zero race): this callback runs
                         // AFTER each chunk's probe() returned, while the stage-1 core
                         // is idle — verify + 32KB proof below never overlap the bulk
-                        // core. First 5 alive with best ping <=2000ms wins immediately;
-                        // the rest of stage-1 keeps streaming and the full-path gate
+                        // core. Two tiers: (A) fast networks — first 5 alive with best
+                        // ping <=2000ms wins immediately; (B) weak-signal — after 12s
+                        // with >=3 alive, the best available wins regardless of ping.
+                        // The rest of stage-1 keeps streaming and the full-path gate
                         // below only replaces this winner if it fades. Single attempt —
                         // on failure the normal full path decides (no retry loops).
                         if (autoSelectFastest && currentKept == null && rateWinner == null &&
                             !earlyAttempted && earlyWinner == null) {
                             val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
-                            if (aliveIds.size >= 5) {
-                                val best = repo.getServersByProfile(profileId)
+                            val best = if (aliveIds.size >= 3) {
+                                repo.getServersByProfile(profileId)
                                     .filter { it.id in aliveIds }
                                     .minByOrNull { it.latencyMs }
-                                if (best != null && best.latencyMs <= 2000) {
+                            } else null
+                            val nowMs = System.currentTimeMillis()
+                            val tierA = best != null && aliveIds.size >= 5 && best.latencyMs <= 2000
+                            val tierB = best != null && aliveIds.size >= 3 && nowMs - stage1StartMs > 12_000
+                            if (best != null && (tierA || tierB)) {
                                     earlyAttempted = true
                                     try {
                                         coroutineContext.ensureActive()
                                         if (repo.verifyServerQuick(best.id)) {
                                             val (pb, _, _) = repo.proofFetchBytes(best.id, 32 * 1024)
                                             if (pb > 0) {
-                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
+                                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
                                                 earlyWinner = best
                                                 _gatedWinner.value = best
                                                 if (isAuto) _autoTarget.value = best
@@ -334,7 +341,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early-connect failed: ${e.message}")
                                     }
-                                }
                             }
                         }
                     }

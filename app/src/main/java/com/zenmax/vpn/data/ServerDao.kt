@@ -122,6 +122,21 @@ interface ServerDao {
     )
     suspend fun recordOutcome(id: Long, won: Boolean, at: Long)
 
+    /** Timeout is "unknown", not dead: mark failed for routing but do NOT touch
+     * success-rate counters (breaks the weak-signal vicious cycle where slow but
+     * usable servers accumulate losses and sink below untested newcomers). */
+    @Query(
+        "UPDATE servers SET " +
+        "latencyMs = 0, latencyTestedAt = :testedAt, " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "WHERE id = :id"
+    )
+    suspend fun updateProbeTimeout(
+        id: Long,
+        testedAt: Long,
+        probeSource: String,
+    )
+
     @Query("UPDATE servers SET isTesting = 1 WHERE id IN (:ids)")
     suspend fun setTesting(ids: List<Long>)
 

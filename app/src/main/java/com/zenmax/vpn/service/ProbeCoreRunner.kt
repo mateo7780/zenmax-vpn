@@ -91,19 +91,27 @@ class ProbeCoreRunner(private val context: Context) {
      * Inside each chunk urlTests run with PARALLEL_URLTEST concurrency.
      * Returns results in the same order as input.
      */
-    suspend fun probe(servers: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+    suspend fun probe(
+        servers: List<ProbeTarget>,
+        timeoutMs: Long = URLTEST_TIMEOUT_MS,
+        adaptiveExit: Boolean = true,
+    ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptyList()
         mutex.withLock {
             val allResults = mutableListOf<ProbeOutcome>()
             for (chunk in servers.chunked(MAX_SERVERS_PER_RUN)) {
-                val chunkResults = probeChunk(chunk)
+                val chunkResults = probeChunk(chunk, timeoutMs, adaptiveExit)
                 allResults.addAll(chunkResults)
             }
             allResults
         }
     }
 
-    private suspend fun probeChunk(chunk: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+    private suspend fun probeChunk(
+        chunk: List<ProbeTarget>,
+        timeoutMs: Long,
+        adaptiveExit: Boolean,
+    ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         try {
             delayMap.clear()
             outboundsSnapshot.set(emptyList())
@@ -121,7 +129,7 @@ class ProbeCoreRunner(private val context: Context) {
                 LogCollector.e(TAG, "urlTest probe-group failed: ${e.message}")
             }
             val startMs = System.currentTimeMillis()
-            val deadline = startMs + URLTEST_TIMEOUT_MS + 2000L
+            val deadline = startMs + timeoutMs + 2000L
             var lastLog = 0L
             var lastAlive = -1
             var lastChangeMs = startMs
@@ -135,8 +143,10 @@ class ProbeCoreRunner(private val context: Context) {
                     lastLog = now
                 }
                 if (alive == chunk.size && alive > 0) break
-                // Adaptive exit: after 4s, if no new alive for 1.2s, dead ones won't come
-                if (now - startMs > 4000 && now - lastChangeMs > 1200) break
+                // Adaptive exit: after 4s, if no new alive for 1.2s, dead ones won't come.
+                // Skipped for the patient second pass (adaptiveExit=false) which waits
+                // the full deadline so slow weak-signal servers get their ping.
+                if (adaptiveExit && now - startMs > 4000 && now - lastChangeMs > 1200) break
                 delay(250)
             }
             // Build results from delayMap / snapshot
