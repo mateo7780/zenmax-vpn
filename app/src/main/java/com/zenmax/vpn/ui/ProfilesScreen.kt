@@ -2,6 +2,7 @@ package com.zenmax.vpn.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -221,8 +222,9 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, dee
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
         ),
-        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier.fillMaxWidth().clickable { if (!isSelected) onSelect() }
+        modifier = Modifier.fillMaxWidth()
+            .then(if (isSelected) Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) else Modifier)
+            .clickable { if (!isSelected) onSelect() }
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             // Karing-style stable number badge — clearly separate from server name
