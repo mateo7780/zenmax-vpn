@@ -61,29 +61,6 @@ fun ProfilesScreen(
     // Fast-gate winner -> auto-select (keeps Auto ON, hot-swaps if connected)
     val gatedWinner by profilesVm.gatedWinner.collectAsState()
     LaunchedEffect(gatedWinner) { gatedWinner?.let { serversVm.selectServer(it, isAuto = true); profilesVm.clearGatedWinner() } }
-    // Scroll-to-active: flat LazyColumn index of the selected server per profile
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val uiScope = rememberCoroutineScope()
-    val selectedIndexByProfile = remember(profiles, servers, expandedIds, sortByPingEnabled) {
-        val map = mutableMapOf<Long, Int>()
-        var idx = 0
-        for (profile in profiles) {
-            val ps = servers.filter { it.profileId == profile.id }
-            val ordered = if (sortByPingEnabled) {
-                ps.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
-            } else ps.sortedBy { it.id }
-            idx++ // profile header
-            if (expandedIds.contains(profile.id)) {
-                if (ps.isEmpty()) idx++ // empty placeholder
-                else {
-                    val pos = ordered.indexOfFirst { it.isSelected }
-                    if (pos >= 0) map[profile.id] = idx + pos
-                    idx += ordered.size
-                }
-            }
-        }
-        map
-    }
 
     // Deep verdict dialog (single manual test auto-opens it for alive servers)
     val deepInspection by serversVm.deepInspection.collectAsState()
@@ -130,6 +107,31 @@ fun ProfilesScreen(
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // Scroll-to-active: flat LazyColumn index of the selected server per profile.
+    // Declared after sortByPingEnabled (used in ordering below).
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val uiScope = rememberCoroutineScope()
+    val selectedIndexByProfile = remember(profiles, servers, expandedIds, sortByPingEnabled) {
+        val map = mutableMapOf<Long, Int>()
+        var idx = 0
+        for (profile in profiles) {
+            val ps = servers.filter { it.profileId == profile.id }
+            val ordered = if (sortByPingEnabled) {
+                ps.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+            } else ps.sortedBy { it.id }
+            idx++ // profile header
+            if (expandedIds.contains(profile.id)) {
+                if (ps.isEmpty()) idx++ // empty placeholder
+                else {
+                    val pos = ordered.indexOfFirst { it.isSelected }
+                    if (pos >= 0) map[profile.id] = idx + pos
+                    idx += ordered.size
+                }
+            }
+        }
+        map
     }
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
@@ -187,6 +189,11 @@ fun ProfilesScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("${profile.name} [${alive}/${total}]", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        val tested = profileServers.count { it.latencyMs >= 0 }
+                                        val ok = alive
+                                        val dead = profileServers.count { it.latencyMs == 0 }
+                                        val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
+                                        if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
