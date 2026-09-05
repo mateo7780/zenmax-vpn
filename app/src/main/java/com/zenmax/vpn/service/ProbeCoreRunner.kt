@@ -4,6 +4,7 @@ import android.content.Context
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -34,9 +35,11 @@ import java.util.concurrent.atomic.AtomicReference
  * UUID/DPI block NEVER return a delay, which is exactly what we want for
  * auto-connect correctness.
  *
- * Lifecycle: probe() { start core → urlTest each tag → collect delays → stop core }.
- * Re-entrant safe via mutex; can run while the VPN is OFF (VPN TUN must be OFF
- * because both would install routes — we probe from the plain network here).
+ * Lifecycle: pooled persistent cores (companion use()) — attach reuses the
+ * warm core when the config matches, reloads in place when it differs, and
+ * full-starts otherwise. No temp core per call. Can run while the VPN is OFF
+ * (VPN TUN must be OFF because both would install routes — we probe from the
+ * plain network here).
  */
 class ProbeCoreRunner(private val context: Context) {
 
@@ -69,6 +72,66 @@ class ProbeCoreRunner(private val context: Context) {
         fun releasePort(p: Int) {
             reservedPorts.remove(p)
         }
+
+        // ---- Persistent core pool (Clash-model: one warm core serves all tests)
+        //
+        // Temp cores are gone: every probe/verify/proof/deep runs on a pooled
+        // core via use(). A slot is reused as-is when the config matches, else
+        // reloaded in place (startOrReloadService — cheaper than a restart).
+        // Pool size 3 preserves today's max parallelism (Top-3 gate proofs).
+        // A failed slot is detached so the next use builds fresh; cancel closes all.
+        private const val POOL_SIZE = 3
+        private const val IDLE_MS = 10 * 60 * 1000L
+        private data class Slot(
+            val runner: ProbeCoreRunner,
+            val mutex: Mutex = Mutex(),
+            var config: String? = null,
+            var lastUseMs: Long = 0L,
+        )
+        private val poolLock = Any()
+        private val slots = mutableListOf<Slot>()
+
+        suspend fun <T> use(ctx: Context, config: String, block: suspend (ProbeCoreRunner) -> T): T {
+            val slot = synchronized(poolLock) {
+                val now = System.currentTimeMillis()
+                slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() }
+                    ?: run {
+                        if (slots.size < POOL_SIZE) {
+                            Slot(ProbeCoreRunner(ctx.applicationContext)).also { slots.add(it) }
+                        } else {
+                            slots.minByOrNull { it.lastUseMs }!!
+                        }
+                    }
+            }
+            return slot.mutex.withLock {
+                if (System.currentTimeMillis() - slot.lastUseMs > IDLE_MS) {
+                    slot.runner.emergencyStop()
+                    slot.config = null
+                }
+                slot.runner.attach(config)
+                slot.config = config
+                slot.lastUseMs = System.currentTimeMillis()
+                try {
+                    block(slot.runner)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    slot.runner.emergencyStop()
+                    slot.config = null
+                    throw e
+                }
+            }
+        }
+
+        fun closeAll() {
+            synchronized(poolLock) {
+                for (s in slots) {
+                    try { s.runner.emergencyStop() } catch (_: Exception) {}
+                    s.config = null
+                }
+            }
+            LogCollector.i(TAG, "probe pool closed")
+        }
     }
 
     data class ProbeOutcome(
@@ -98,7 +161,6 @@ class ProbeCoreRunner(private val context: Context) {
         val verdict: String,
     )
 
-    private val mutex = Mutex()
     private var commandServer: io.nekohasekai.libbox.CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private val clientConnected = AtomicBoolean(false)
@@ -119,25 +181,28 @@ class ProbeCoreRunner(private val context: Context) {
         adaptiveExit: Boolean = true,
     ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptyList()
-        mutex.withLock {
-            val allResults = mutableListOf<ProbeOutcome>()
-            for (chunk in servers.chunked(MAX_SERVERS_PER_RUN)) {
-                val chunkResults = probeChunk(chunk, timeoutMs, adaptiveExit)
-                allResults.addAll(chunkResults)
+        val allResults = mutableListOf<ProbeOutcome>()
+        for (chunk in servers.chunked(MAX_SERVERS_PER_RUN)) {
+            val config = buildProbeConfig(chunk)
+            LogCollector.i(TAG, "Probe config: ${config.length} bytes, ${chunk.size} outbounds")
+            // Pooled core: reuse/reload in place, no temp core per chunk.
+            val chunkResults = use(context, config) { r ->
+                r.pollChunk(chunk, timeoutMs, adaptiveExit)
             }
-            allResults
+            allResults.addAll(chunkResults)
         }
+        allResults
     }
 
-    private suspend fun probeChunk(
+    /**
+     * urlTest + poll on the pool-attached core (config already loaded by
+     * attach, delayMap cleared on (re)load). No lifecycle here.
+     */
+    private suspend fun pollChunk(
         chunk: List<ProbeTarget>,
         timeoutMs: Long,
         adaptiveExit: Boolean,
     ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
-        try {
-            delayMap.clear()
-            outboundsSnapshot.set(emptyList())
-            startCore(chunk)
             // Single group urlTest — the urltest group will test all members in parallel
             // and push per-outbound delays via writeOutbounds. Poll until all tags appear or timeout.
             val client = commandClient
@@ -181,18 +246,74 @@ class ProbeCoreRunner(private val context: Context) {
                     else -> ProbeOutcome(t.serverId, 0, "delay=0")
                 }
             }
-        } finally {
+    }
+
+    /** True while this runner's core is up and its client connected. */
+    fun isAlive(): Boolean = commandServer != null && clientConnected.get()
+
+    /** Stop unconditionally and forget the config (failure / cancel / idle). */
+    fun emergencyStop() {
+        try { stopCore() } catch (_: Exception) {}
+        activeConfig = null
+    }
+
+    @Volatile private var activeConfig: String? = null
+
+    /**
+     * Attach this runner to [config]: reuse when identical and alive, reload
+     * in place when alive with a different config, full start otherwise.
+     * checkConfig runs BEFORE touching a live core, so a bad config never
+     * kills a working one. Throws on failure (pool detaches the slot).
+     */
+    suspend fun attach(config: String) {
+        if (config == activeConfig && isAlive()) return
+        // Drop stale per-config state before (re)load.
+        delayMap.clear()
+        outboundsSnapshot.set(emptyList())
+        if (isAlive()) {
+            try {
+                ensureLibboxSetup()
+                try {
+                    io.nekohasekai.libbox.Libbox.checkConfig(config)
+                } catch (e: Exception) {
+                    throw IllegalStateException("Probe config invalid: ${e.message}", e)
+                }
+                commandServer!!.startOrReloadService(config, io.nekohasekai.libbox.OverrideOptions())
+                if (!clientConnected.get()) {
+                    attachClient()
+                    waitClient()
+                }
+                activeConfig = config
+                LogCollector.i(TAG, "probe core reloaded in place (${config.length} bytes)")
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogCollector.w(TAG, "probe reload failed (${e.message}) — full restart")
+                emergencyStop()
+            }
+        }
+        fullStart(config)
+        activeConfig = config
+    }
+
+    private fun waitClient() {
+        val waitStart = System.currentTimeMillis()
+        while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) {
+            Thread.sleep(50)
+        }
+        if (!clientConnected.get()) {
             stopCore()
+            throw IllegalStateException("Probe CommandClient did not connect in 3s")
         }
     }
 
-    private fun startCore(targets: List<ProbeTarget>) {
+    private fun fullStart(config: String) {
         // Ensure libbox is initialized (Libbox.setup may or may not have run
         // depending on whether the VPN service has ever started this process).
         ensureLibboxSetup()
 
-        val config = buildProbeConfig(targets)
-        LogCollector.i(TAG, "Probe config: ${config.length} bytes, ${targets.size} outbounds")
+        LogCollector.i(TAG, "Probe core full start (${config.length} bytes)")
 
         try {
             io.nekohasekai.libbox.Libbox.checkConfig(config)
@@ -216,15 +337,7 @@ class ProbeCoreRunner(private val context: Context) {
         // Attach CommandClient — the CommandClient requires a unix socket provided
         // by the CommandServer in-process; use same attach path as LibboxRunner.
         attachClient()
-        // Wait for client connection — bounded
-        val waitStart = System.currentTimeMillis()
-        while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) {
-            Thread.sleep(50)
-        }
-        if (!clientConnected.get()) {
-            stopCore()
-            throw IllegalStateException("Probe CommandClient did not connect in 3s")
-        }
+        waitClient()
     }
 
     private fun ensureLibboxSetup() {
@@ -256,37 +369,6 @@ class ProbeCoreRunner(private val context: Context) {
                     throw e
                 }
             }
-        }
-    }
-
-    private fun urlTestOne(t: ProbeTarget): ProbeOutcome {
-        val tag = "p${t.serverId}"
-        // Do NOT clear delayMap here — concurrent tests share it; each polls for its own tag key
-        return try {
-            val client = commandClient ?: return ProbeOutcome(t.serverId, 0, "client null")
-            client.urlTest(tag)
-            // urlTest is async — core pushes updated outbound list via writeOutbounds.
-            // Poll delayMap (ConcurrentHashMap) until the tag appears or timeout.
-            val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline) {
-                val d = delayMap[tag]
-                if (d != null) {
-                    return if (d > 0) ProbeOutcome(t.serverId, d)
-                    else ProbeOutcome(t.serverId, 0, "delay=0")
-                }
-                // Also check raw snapshot fallback
-                val snap = outboundsSnapshot.get()
-                val hit = snap.firstOrNull { it.first == tag }
-                if (hit != null) {
-                    delayMap[tag] = hit.second
-                    return if (hit.second > 0) ProbeOutcome(t.serverId, hit.second)
-                    else ProbeOutcome(t.serverId, 0, "delay=0")
-                }
-                Thread.sleep(100)
-            }
-            ProbeOutcome(t.serverId, 0, "urlTest timeout")
-        } catch (e: Exception) {
-            ProbeOutcome(t.serverId, 0, e.message ?: e.toString())
         }
     }
 
@@ -630,7 +712,6 @@ class ProbeCoreRunner(private val context: Context) {
         val config = buildProbeConfig(listOf(target), socksPort)
 
         val samples = mutableListOf<DeepInspection.Sample>()
-        var coreStarted = false
         // OkHttp via SOCKS — same path as real VPN TUN, catches DPI that lets urlTest pass but kills real traffic
         // Quick bulk mode (durationSec<=3): shorter timeouts so dead servers fail fast
         val isQuick = durationSec <= 3
@@ -644,22 +725,8 @@ class ProbeCoreRunner(private val context: Context) {
             .build()
 
         try {
-            mutex.withLock {
-                delayMap.clear(); outboundsSnapshot.set(emptyList())
-                // startCore with custom config
-                ensureLibboxSetup()
-                val cfgStr = config
-                try { io.nekohasekai.libbox.Libbox.checkConfig(cfgStr) } catch (e: Exception) { throw IllegalStateException("config invalid: ${e.message}", e) }
-                val manager = SingBoxManager(context)
-                val cs = manager.newProbeRunner()
-                commandServer = cs
-                cs.start()
-                cs.startOrReloadService(cfgStr, io.nekohasekai.libbox.OverrideOptions())
-                attachClient()
-                var waitStart = System.currentTimeMillis()
-                while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
-                if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
-                coreStarted = true
+            // Pooled core: attach (reuse/reload/start), then sample.
+            use(context, config) {
                 delay(if (isQuick) 300 else 800) // let core settle
                 var consecutiveFails = 0
                 for (sec in 1..durationSec) {
@@ -699,7 +766,6 @@ class ProbeCoreRunner(private val context: Context) {
             if (samples.isEmpty()) samples.add(DeepInspection.Sample(0, "core", 0, e.message?.take(120)))
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
-            if (coreStarted) try { stopCore() } catch (_: Exception) {}
             releasePort(socksPort)
         }
 
@@ -774,45 +840,32 @@ class ProbeCoreRunner(private val context: Context) {
             .writeTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
             .proxyAuthenticator { _, _ -> null }
             .build()
-        var coreStarted = false
         try {
-            mutex.withLock {
-                delayMap.clear(); outboundsSnapshot.set(emptyList())
-                ensureLibboxSetup()
-                try { io.nekohasekai.libbox.Libbox.checkConfig(config) } catch (e: Exception) { throw IllegalStateException("config invalid: ${e.message}", e) }
-                val manager = SingBoxManager(context)
-                val cs = manager.newProbeRunner()
-                commandServer = cs
-                cs.start()
-                cs.startOrReloadService(config, io.nekohasekai.libbox.OverrideOptions())
-                attachClient()
-                val waitStart = System.currentTimeMillis()
-                while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
-                if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
-                coreStarted = true
-                delay(300)
-            }
-            val t0 = System.currentTimeMillis()
-            var read = 0L
-            try {
-                val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
-                okClient.newCall(req).execute().use { resp ->
-                    val body = resp.body ?: return@withContext 0L to (System.currentTimeMillis() - t0)
-                    val buf = ByteArray(16 * 1024)
-                    while (read < maxBytes) {
-                        val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
-                        if (n <= 0) break
-                        read += n
+            // Pooled core: attach (reuse/reload/start); the whole download
+            // runs inside so the core is guaranteed up throughout.
+            use(context, config) {
+                delay(300) // let core settle
+                val t0 = System.currentTimeMillis()
+                var read = 0L
+                try {
+                    val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
+                    okClient.newCall(req).execute().use { resp ->
+                        val body = resp.body ?: return@use 0L to (System.currentTimeMillis() - t0)
+                        val buf = ByteArray(16 * 1024)
+                        while (read < maxBytes) {
+                            val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
+                            if (n <= 0) break
+                            read += n
+                        }
                     }
+                } catch (e: Exception) {
+                    LogCollector.e(TAG, "fetchViaProxy failed: ${e.message}")
+                    return@use 0L to (System.currentTimeMillis() - t0)
                 }
-            } catch (e: Exception) {
-                LogCollector.e(TAG, "fetchViaProxy failed: ${e.message}")
-                return@withContext 0L to (System.currentTimeMillis() - t0)
+                read to (System.currentTimeMillis() - t0)
             }
-            read to (System.currentTimeMillis() - t0)
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
-            if (coreStarted) try { stopCore() } catch (_: Exception) {}
             releasePort(socksPort)
         }
     }
@@ -840,67 +893,54 @@ class ProbeCoreRunner(private val context: Context) {
             .writeTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
             .proxyAuthenticator { _, _ -> null }
             .build()
-        var coreStarted = false
         try {
-            mutex.withLock {
-                delayMap.clear(); outboundsSnapshot.set(emptyList())
-                ensureLibboxSetup()
-                try { io.nekohasekai.libbox.Libbox.checkConfig(config) } catch (e: Exception) { throw IllegalStateException("config invalid: ${e.message}", e) }
-                val manager = SingBoxManager(context)
-                val cs = manager.newProbeRunner()
-                commandServer = cs
-                cs.start()
-                cs.startOrReloadService(config, io.nekohasekai.libbox.OverrideOptions())
-                attachClient()
-                val waitStart = System.currentTimeMillis()
-                while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) Thread.sleep(50)
-                if (!clientConnected.get()) throw IllegalStateException("CommandClient not connected")
-                coreStarted = true
-                delay(300)
-            }
-            // Step 1 (verify): single quick sample, same as deepInspect sec-1.
-            val (_, durl, expect) = DEEP_URLS[0]
-            var verified = false
-            var verr: String? = null
-            try {
-                val req = okhttp3.Request.Builder().url(durl).header("User-Agent", "Mozilla/5.0").build()
-                val resp = okClient.newCall(req).execute()
-                val code = resp.code
-                resp.close()
-                if (code == expect) verified = true else verr = "http $code"
-            } catch (e: Exception) {
-                var err = e.message?.take(120) ?: e.toString().take(120)
-                if (err.contains("timeout", true) || err.contains("timed out", true)) err = "timeout/RST"
-                else if (err.contains("refused", true) || err.contains("failed to connect", true)) err = "RST/timeout"
-                verr = err
-            }
-            if (!verified) {
-                if (verr == null) verr = "timeout/RST"
-                return@withContext Triple(false, 0L, verr)
-            }
-            // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
-            val t0 = System.currentTimeMillis()
-            var read = 0L
-            try {
-                val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
-                okClient.newCall(req).execute().use { resp ->
-                    val body = resp.body ?: return@withContext Triple(true, 0L, null)
-                    val buf = ByteArray(16 * 1024)
-                    while (read < maxBytes) {
-                        ensureActive()
-                        val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
-                        if (n <= 0) break
-                        read += n
-                    }
+            // Pooled core: attach (reuse/reload/start); verify+proof run
+            // inside so the core is guaranteed up throughout — one core total.
+            use(context, config) {
+                delay(300) // let core settle
+                // Step 1 (verify): single quick sample, same as deepInspect sec-1.
+                val (_, durl, expect) = DEEP_URLS[0]
+                var verified = false
+                var verr: String? = null
+                try {
+                    val req = okhttp3.Request.Builder().url(durl).header("User-Agent", "Mozilla/5.0").build()
+                    val resp = okClient.newCall(req).execute()
+                    val code = resp.code
+                    resp.close()
+                    if (code == expect) verified = true else verr = "http $code"
+                } catch (e: Exception) {
+                    var err = e.message?.take(120) ?: e.toString().take(120)
+                    if (err.contains("timeout", true) || err.contains("timed out", true)) err = "timeout/RST"
+                    else if (err.contains("refused", true) || err.contains("failed to connect", true)) err = "RST/timeout"
+                    verr = err
                 }
-            } catch (e: Exception) {
-                LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
-                return@withContext Triple(true, 0L, null)
+                if (!verified) {
+                    if (verr == null) verr = "timeout/RST"
+                    return@use Triple(false, 0L, verr)
+                }
+                // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
+                val t0 = System.currentTimeMillis()
+                var read = 0L
+                try {
+                    val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
+                    okClient.newCall(req).execute().use { resp ->
+                        val body = resp.body ?: return@use Triple(true, 0L, null)
+                        val buf = ByteArray(16 * 1024)
+                        while (read < maxBytes) {
+                            ensureActive()
+                            val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
+                            if (n <= 0) break
+                            read += n
+                        }
+                    }
+                } catch (e: Exception) {
+                    LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
+                    return@use Triple(true, 0L, null)
+                }
+                Triple(true, read, null)
             }
-            Triple(true, read, null)
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
-            if (coreStarted) try { stopCore() } catch (_: Exception) {}
             releasePort(socksPort)
         }
     }

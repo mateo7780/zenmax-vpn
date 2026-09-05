@@ -546,6 +546,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         activeJobs.clear()
         ProbeScope.cancelAll()
         ProbeScope.groupProbing = false
+        // Persistent pool: user cancel stops the warm cores too.
+        try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
         autoRetryUsed = false
