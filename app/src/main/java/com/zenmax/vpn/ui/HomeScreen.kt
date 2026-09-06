@@ -137,10 +137,6 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
-    // Ladder verify in flight (~2s) — button shows Connecting, taps ignored.
-    var verifying by remember { mutableStateOf(false) }
-    // verify-first failed under auto — re-entry for the SAME server probes.
-    var forceProbeId by remember { mutableStateOf<Long?>(null) }
     // Auto asked for permission first — on grant, probe (never blind-connect).
     var pendingAutoProbe by remember { mutableStateOf(false) }
 
@@ -260,7 +256,6 @@ fun HomeScreen(
 
     fun disconnect() {
         pendingAutoProbe = false
-        forceProbeId = null
         // A live tunnel (Connected/Switching) must always be stoppable —
         // the old canAct busy-block stranded users mid-switch.
         if (vpnVm.state.value !is VpnViewModel.VpnState.Switching && !vpnVm.canAct()) {
@@ -296,14 +291,12 @@ fun HomeScreen(
         }
         // When VPN permission is missing we go straight to the dialog —
         // ladder verify must not intercept (it caused the no-dialog loop).
-        var goPermission = false
         // Auto first-run: no HEALTHY server — probe first, auto-connect to
         // the verified winner (autoTarget effect). Never blind-connect to an
-        // untested or all-dead list. Any alive server -> normal path below
-        // (which verifies-first before connecting).
+        // untested or all-dead list. Anything alive -> normal path below
+        // connects immediately (post-connect check runs in background).
         // Manual mode never enters here (autoEnabled gate).
-        if (autoEnabled && (servers.none { it.latencyMs > 0 } || (forceProbeId != null && effectiveServer?.id == forceProbeId))) {
-            forceProbeId = null
+        if (autoEnabled && servers.none { it.latencyMs > 0 }) {
             if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
             val ap = activeProfile
             if (ap == null) {
@@ -380,7 +373,6 @@ fun HomeScreen(
             if (VpnService.prepare(ctx) != null) {
                 LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, permission first then probe")
                 pendingAutoProbe = true
-                goPermission = true
             } else {
                 LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
                 profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
@@ -389,35 +381,6 @@ fun HomeScreen(
             }
         }
         LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")
-        // Ladder: verify-first always (~2s) — never blind-connect, manual or
-        // auto. Skipped for immediate reconnects (<30s) and while a probe owns
-        // the truth (guard: no parallel cores outside it).
-        if (!goPermission && !vpnVm.recentlyDisconnected() && probingIds.isEmpty()) {
-            if (waitingLoad || verifying) return // wait already in flight — ignore repeat taps
-            verifying = true
-            val targetId = target.id
-            uiScope.launch {
-                try {
-                    val ok = serversVm.quickVerify(targetId)
-                    verifying = false
-                    if (ok) {
-                        val fresh = serversVm.servers.value.firstOrNull { it.id == targetId } ?: target
-                        startVpnService(fresh)
-                    } else {
-                        LogCollector.w("HomeScreen", "ladder: ${target.name} failed verify")
-                        if (autoEnabled) {
-                            forceProbeId = targetId
-                            checkAndConnect()
-                        } else {
-                            Toast.makeText(ctx, "سرور جواب نداد — یکی دیگه انتخاب کن", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                } catch (_: Exception) {
-                    verifying = false
-                }
-            }
-            return
-        }
         val prepareIntent: android.content.Intent? = try {
             VpnService.prepare(ctx)
         } catch (e: Exception) {
@@ -519,16 +482,16 @@ fun HomeScreen(
                     onClick = {
                         if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = (!isBusy || switchingLive) && !waitingLoad && !verifying && !autoTesting,
+                    enabled = (!isBusy || switchingLive) && !waitingLoad && !autoTesting,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if ((isBusy && !switchingLive) || waitingLoad || verifying || autoTesting) {
+                    if ((isBusy && !switchingLive) || waitingLoad || autoTesting) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting || verifying) "Connecting..." else if (waitingLoad || autoTesting) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else if (waitingLoad || autoTesting) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (liveTunnel) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)

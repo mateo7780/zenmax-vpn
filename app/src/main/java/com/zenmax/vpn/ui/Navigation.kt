@@ -156,6 +156,23 @@ fun NavigationRoot(app: ZenMaxApplication) {
         LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name}")
         serversVm.connectToServer(t)
     }
+    // Manual post-connect check: optimistic connect, then verify once.
+    // Auto is covered by scenario 3 + gate winner; manual has no auto-switch,
+    // so a dead server is dropped honestly instead of fake-Connected.
+    LaunchedEffect(isConnected) {
+        if (!isConnected) return@LaunchedEffect
+        if (isAutoEnabled || com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        val cur = servers.firstOrNull { it.isSelected } ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(1500) // let TUN settle
+        if (com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+        if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return@LaunchedEffect
+        val ok = try { serversVm.quickVerify(cur.id) } catch (_: Exception) { false }
+        if (!ok) {
+            LogCollector.w("ManualCheck", "${cur.name} dead after connect — dropping")
+            try { ctx.startService(com.zenmax.vpn.service.ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
+            vpnVm.setFailed("سرور جواب نداد")
+        }
+    }
     // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
     // — guaranteed to work because the pool/intent/serialization logic is identical.
     var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }

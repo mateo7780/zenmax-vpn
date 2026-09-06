@@ -46,10 +46,6 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
-    // Connect ladder: immediate reconnects (<30s) skip verify-first.
-    @Volatile private var lastDisconnectMs = 0L
-    fun recentlyDisconnected(): Boolean =
-        System.currentTimeMillis() - lastDisconnectMs < 30_000
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
@@ -64,7 +60,6 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 "failed" -> VpnState.Failed(msg)
                 else -> return
             }
-            if (_state.value is VpnState.Disconnected) lastDisconnectMs = System.currentTimeMillis()
             LogCollector.i("VpnViewModel", "broadcast $status ($msg) $prev -> ${_state.value}")
             if (_state.value is VpnState.Connected) _otherVpnActive.value = false
         }
