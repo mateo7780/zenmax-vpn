@@ -236,19 +236,6 @@ fun HomeScreen(
         LogCollector.i("HomeScreen", "POST_NOTIFICATIONS permission: ${if (granted) "granted" else "denied"}")
     }
 
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
-        if (result.resultCode == Activity.RESULT_OK) {
-            LogCollector.i("HomeScreen", "VPN permission GRANTED — running connect flow")
-            checkAndConnect()
-        } else {
-            LogCollector.w("HomeScreen", "VPN permission DENIED by user")
-            Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     fun disconnect() {
         // Item 9: a running background fill is NOT killed — it finishes its
         // round then sleeps (fresh pool for the next tap). The timestamp
@@ -371,6 +358,20 @@ fun HomeScreen(
             } finally {
                 waitingLoad = false
             }
+        }
+    }
+
+    // Declared after checkAndConnect (local funs can't forward-reference).
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
+        if (result.resultCode == Activity.RESULT_OK) {
+            LogCollector.i("HomeScreen", "VPN permission GRANTED — running connect flow")
+            checkAndConnect()
+        } else {
+            LogCollector.w("HomeScreen", "VPN permission DENIED by user")
+            Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
         }
     }
 
