@@ -327,7 +327,7 @@ class SingBoxManager(private val context: Context) {
                     // failover is dial-driven: DialContext failure deletes the
                     // member's history -> next Select() skips it instantly
                     // (verified in sing-box protocol/group/urltest.go).
-                    put("interval", "5m")
+                    put("interval", "2m")
                     put("idle_timeout", "30m")
                     put("tolerance", 50)
                     // Seamless: existing connections stay on the old node until they die

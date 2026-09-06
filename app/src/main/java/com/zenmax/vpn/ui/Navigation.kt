@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
@@ -59,9 +58,6 @@ fun NavigationRoot(app: ZenMaxApplication) {
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
-    val verifiedIds by profilesVm.verifiedIds.collectAsState()
-    val gatedWinner by profilesVm.gatedWinner.collectAsState()
-    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
     var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
     // Keep isAutoEnabled reactive — STRONG ref via DisposableEffect (fixes WeakReference GC bug)
     androidx.compose.runtime.DisposableEffect(ctx) {
@@ -119,22 +115,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
     }
 
-    // Single auto-switch point: verified gate winner wins immediately.
-    // Ping-fastest (AutoSwap below) only fires for ✅ deep-verified targets,
-    // so the two paths never fight over the tunnel.
-    // The winner ALWAYS sticks in DB — selectServer hot-swaps when the tunnel
-    // is live and only re-marks selection when disconnected (used to drop it).
-    LaunchedEffect(gatedWinner) {
-        val w = gatedWinner ?: return@LaunchedEffect
-        profilesVm.clearGatedWinner()
-        if (!isAutoEnabled) return@LaunchedEffect
-        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        LogCollector.i("AutoSwap", "Gate winner verified: ${w.name} — selecting")
-        serversVm.selectServer(w, isAuto = true)
-    }
     // Auto-connect: verified auto-probe target while the tunnel is DOWN.
     // First-run fix — previously nothing ever started the VPN after an
     // auto-probe found its winner while disconnected (user had to tap).
+    // NOTE: while CONNECTED the core-side urltest pool owns switching —
+    // app-level selectServer here would trigger a clean-reconnect teardown
+    // (the exact drop the pool exists to avoid). So live arrivals only clear.
     val autoTarget by profilesVm.autoTarget.collectAsState()
     LaunchedEffect(autoTarget, vpnState, isAutoEnabled) {
         val t = autoTarget ?: return@LaunchedEffect
@@ -142,9 +128,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (vpnState is VpnViewModel.VpnState.Connected || vpnState is VpnViewModel.VpnState.Switching) {
             profilesVm.clearAutoTarget()
-            if (t.isSelected) return@LaunchedEffect
-            LogCollector.i("AutoSwap", "Auto-target verified while live: ${t.name} — selecting")
-            serversVm.selectServer(t, isAuto = true)
+            LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
             return@LaunchedEffect
         }
         // Tunnel in flight — keep the target, settle on next state change.
@@ -173,55 +157,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
             vpnVm.setFailed("سرور جواب نداد")
         }
     }
-    // Always-active Auto hot-swap: uses the SAME serversVm.selectServer() path as manual tap
-    // — guaranteed to work because the pool/intent/serialization logic is identical.
-    var lastAutoSwitchedId by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(fastestReachable?.id, isConnected, isAutoEnabled) {
-        val target = fastestReachable ?: return@LaunchedEffect
-        if (!isConnected) return@LaunchedEffect
-        // Don't auto-switch while a manual/auto switch is in flight (Switching state)
-        if (vpnState is VpnViewModel.VpnState.Switching) {
-            LogCollector.i("AutoSwap", "Auto suppressed — switching in progress")
-            return@LaunchedEffect
-        }
-        // Global switch cooldown: any switch (manual or auto) blocks next auto for 3s
-        if (System.currentTimeMillis() - serversVm.lastSwitchMs < 3000) {
-            LogCollector.i("AutoSwap", "Auto suppressed — switch cooldown ${System.currentTimeMillis() - serversVm.lastSwitchMs}ms")
-            return@LaunchedEffect
-        }
-        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        if (target.latencyMs <= 0) return@LaunchedEffect
-        if (target.isSelected) return@LaunchedEffect
-        // Verified-only: never chase an unverified ping (gate winner has its own path above).
-        // Proof-verified (verify + 32KB on one core) replaces the old deep-✅ labels.
-        if (target.id !in verifiedIds) {
-            LogCollector.i("AutoSwap", "Auto suppressed — ${target.name} not proof-verified yet")
-            return@LaunchedEffect
-        }
-        if (target.id == lastAutoSwitchedId) return@LaunchedEffect
-        // debounce: let probe chunk settle
-        kotlinx.coroutines.delay(700)
-        // re-check after debounce
-        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        if (!isConnected) return@LaunchedEffect
-        val curFastest = servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } ?: return@LaunchedEffect
-        if (curFastest.id != target.id) return@LaunchedEffect
-        // Tolerance: only switch if new is meaningfully faster (avoid flapping for 5-10ms)
-        val currentSelected = servers.firstOrNull { it.isSelected }
-        if (currentSelected != null && currentSelected.latencyMs > 0 && target.latencyMs > 0) {
-            val improvement = currentSelected.latencyMs - target.latencyMs
-            if (improvement < 30) {
-                LogCollector.i("AutoSwap", "Auto suppressed — improvement only ${improvement}ms (<30)")
-                return@LaunchedEffect
-            }
-        }
-        // Manual now turns Auto OFF, so no 15s cooldown needed
-        LogCollector.i("AutoSwap", "Auto: ${target.name} ${target.latencyMs}ms — calling selectServer (same path as manual)")
-        lastAutoSwitchedId = target.id
-        serversVm.selectServer(target, isAuto = true)
-    }
-    // reset tracking when VPN disconnects
-    LaunchedEffect(isConnected) { if (!isConnected) lastAutoSwitchedId = null }
+    // Always-active Auto hot-swap: REMOVED — the core-side urltest group
+    // (SingBoxManager.generateConfig) owns ALL live switching now. An
+    // app-level selectServer triggers a clean-reconnect teardown, exactly
+    // the drop the in-core pool exists to avoid.
+    // Manual post-connect check retained below.
 
     Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {

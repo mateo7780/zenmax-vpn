@@ -435,17 +435,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 } // end full-probe skip when current kept (fast path)
                 if (autoSelectFastest) {
-                    // Smart-Connect: DO NOT touch DB selection here — let NavigationRoot's
-                    // AutoSwap (reactive fastestReachable -> serversVm.selectServer) handle
-                    // the REAL tunnel switch. Previous code did clearSelection+selectById
-                    // which marked target.isSelected=true, causing AutoSwap to skip and
-                    // the tunnel to stay on the old server forever (root cause).
-                    val fastest = repo.getServersByProfile(profileId)
-                        .filter { it.latencyMs > 0 }
-                        .minByOrNull { it.latencyMs }
-                    if (fastest != null) {
-                        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "probe done -> fastest ${fastest.name} ${fastest.latencyMs}ms, deferring switch to AutoSwap")
-                    }
+                    // Smart-Connect: DB selection is NOT touched here. While
+                    // connected the core-side urltest pool owns switching;
+                    // while disconnected the autoTarget effect starts the VPN
+                    // (its config carries the pool, so launch lands on the
+                    // best member without an app-level switch).
                 }
             } catch (e: CancellationException) {
                 // Probe was cancelled — don't treat as error

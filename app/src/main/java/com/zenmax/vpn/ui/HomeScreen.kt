@@ -491,20 +491,24 @@ fun HomeScreen(
                     onClick = {
                         if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = (!isBusy || switchingLive) && !waitingLoad && !autoTesting,
+                    enabled = (!isBusy || switchingLive) || waitingLoad || autoTesting,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if ((isBusy && !switchingLive) || waitingLoad || autoTesting) {
+                    if (isBusy && !switchingLive) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else if (waitingLoad || autoTesting) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (liveTunnel) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
                     }
+                }
+                if (waitingLoad || autoTesting) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("در حال پیدا کردن سریع‌ترین سرور…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                 }
                 if (switchingLive) {
                     Spacer(Modifier.height(6.dp))
