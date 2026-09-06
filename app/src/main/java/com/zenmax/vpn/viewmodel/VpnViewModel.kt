@@ -91,8 +91,18 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 val appCtx = getApplication<Application>()
                 val svcRunning = ZenVpnService.isRunning(appCtx)
                 val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                val vpnUp = cm.getNetworkCapabilities(cm.activeNetwork)
-                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                // allNetworks, not activeNetwork: the default route isn't
+                // always the VPN network, so activeNetwork alone misses it.
+                val vpnUp = try {
+                    cm.allNetworks.any { n ->
+                        cm.getNetworkCapabilities(n)
+                            ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                    }
+                } catch (_: Exception) {
+                    cm.getNetworkCapabilities(cm.activeNetwork)
+                        ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                }
+                LogCollector.i("VpnViewModel", "reconcile: svcRunning=$svcRunning vpnUp=$vpnUp")
                 when {
                     svcRunning && vpnUp -> {
                         _state.value = VpnState.Connected
