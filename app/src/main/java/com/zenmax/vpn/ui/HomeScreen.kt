@@ -119,6 +119,9 @@ fun HomeScreen(
     // Auto with nothing alive yet: the card must not present an arbitrary
     // untested server as "the" choice — fastestAny is just list order then.
     val untested = servers.isNotEmpty() && servers.none { it.latencyMs > 0 }
+    // A fresh auto probe shows Testing immediately (derived, no new state).
+    // Manual mode stays live: tapping connect there must never wait for a test.
+    val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.latencyMs > 0 }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
     // No-risk memo: garbled-name detection (regex + Base64) runs once per
@@ -516,16 +519,16 @@ fun HomeScreen(
                     onClick = {
                         if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = (!isBusy || switchingLive) && !waitingLoad && !verifying,
+                    enabled = (!isBusy || switchingLive) && !waitingLoad && !verifying && !autoTesting,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if ((isBusy && !switchingLive) || waitingLoad || verifying) {
+                    if ((isBusy && !switchingLive) || waitingLoad || verifying || autoTesting) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting || verifying) "Connecting..." else if (waitingLoad) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text(if (vpnState is VpnViewModel.VpnState.Connecting || verifying) "Connecting..." else if (waitingLoad || autoTesting) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (liveTunnel) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
