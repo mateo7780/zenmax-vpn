@@ -241,7 +241,14 @@ class Repository(
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
-        val CHUNK = 60
+        // Adaptive chunk: huge subs (1800) at 60/chunk = 10 rounds ~1min to
+        // first winner. Bigger chunks cover more per round (urlTest tests
+        // members in parallel inside the core); small subs keep 60.
+        val CHUNK = when {
+            realServersToProbe.size > 1200 -> 150
+            realServersToProbe.size > 600 -> 100
+            else -> 60
+        }
         val runner = ProbeCoreRunner(ctx)
         // Timeout-marked (not dead) servers get a patient second pass below.
         val undecidedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()

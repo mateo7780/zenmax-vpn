@@ -137,7 +137,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
         serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
         if (android.net.VpnService.prepare(ctx) != null) return@LaunchedEffect // no VPN permission yet — user taps once
         if (!vpnVm.canAct()) return@LaunchedEffect
-        LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name}")
+        // OOM guard: the winner may arrive mid-probe (early/rate lane) while
+        // 3 probe cores run. VPN engine + 3 cores = 4 engines -> LMK kill
+        // ("app exits" on first connect, manual retry works). Winner is
+        // verified + persisted, so stop the bulk before starting the tunnel.
+        LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name} — stopping bulk probe first")
+        try { profilesVm.cancelProbe() } catch (_: Exception) {}
         serversVm.connectToServer(t)
     }
     // Manual post-connect check: optimistic connect, then verify once.
