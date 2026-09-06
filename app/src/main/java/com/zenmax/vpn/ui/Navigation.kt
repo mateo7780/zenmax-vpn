@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
@@ -104,14 +105,16 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
         // Scenario 1: Auto OFF->ON while VPN already Connected
         if (!wasAuto && isAutoEnabled && isConnected) {
-            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing ${active.name} [${active.id}]")
-            profilesVm.probeProfileServers(active.id, autoSelectFastest = true, isAuto = true)
+            val pid = profilesVm.nextAutoProfileId() ?: active.id
+            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing [$pid]")
+            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
             return@LaunchedEffect
         }
         // Scenario 3: VPN OFF->ON while Auto ON
         if (!wasConnected && isConnected && isAutoEnabled) {
-            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON -> probing ${active.name} [${active.id}]")
-            profilesVm.probeProfileServers(active.id, autoSelectFastest = true, isAuto = true)
+            val pid = profilesVm.nextAutoProfileId() ?: active.id
+            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON -> probing [$pid]")
+            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
         }
     }
 
@@ -128,7 +131,17 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         if (vpnState is VpnViewModel.VpnState.Connected || vpnState is VpnViewModel.VpnState.Switching) {
             profilesVm.clearAutoTarget()
-            LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
+            // Cross-sub rescue: selected is dead/stale and a verified winner
+            // (possibly from another sub) arrived -> select + reload in place
+            // (TUN kept, ~1s). Healthy selected -> core pool owns it, do nothing.
+            val nowA = System.currentTimeMillis()
+            val sel = servers.firstOrNull { it.isSelected }
+            if (sel != null && sel.isAliveFresh(nowA)) {
+                LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
+                return@LaunchedEffect
+            }
+            LogCollector.i("AutoSwap", "Auto-target arrived, selected dead/stale — rescue via reload to ${t.name}")
+            serversVm.selectServer(t, isAuto = true)
             return@LaunchedEffect
         }
         // Tunnel in flight — keep the target, settle on next state change.
@@ -162,11 +175,48 @@ fun NavigationRoot(app: ZenMaxApplication) {
             vpnVm.setFailed("سرور جواب نداد")
         }
     }
-    // Always-active Auto hot-swap: REMOVED — the core-side urltest group
-    // (SingBoxManager.generateConfig) owns ALL live switching now. An
-    // app-level selectServer triggers a clean-reconnect teardown, exactly
-    // the drop the in-core pool exists to avoid.
-    // Manual post-connect check retained below.
+    // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
+    // fallback (fork without totals). Confirm cheaply on the selected server
+    // only — dead (card now 0) chains a multi-sub probe; timeout-ambiguous
+    // (card untouched) stands down. Never fights a running probe.
+    suspend fun confirmCurrentAndChain(src: String) {
+        if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
+        if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
+        if (profilesVm.probingProfileIds.value.isNotEmpty()) {
+            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running")
+            return
+        }
+        val cur = servers.firstOrNull { it.isSelected } ?: return
+        val ok = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
+        if (ok) {
+            LogCollector.i("Watchdog", "confirm ($src): ${cur.name} still alive — standing down")
+            return
+        }
+        val fresh = serversVm.servers.value.firstOrNull { it.id == cur.id }
+        if (fresh != null && fresh.latencyMs > 0) {
+            LogCollector.i("Watchdog", "confirm ($src): ambiguous (timeout?) — no chain")
+            return
+        }
+        LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead — chaining probe across subs")
+        val next = profilesVm.nextAutoProfileId() ?: return
+        profilesVm.probeProfileServers(next, autoSelectFastest = true, isAuto = true)
+    }
+    val watchdogSuspect by vpnVm.watchdogSuspect.collectAsState()
+    LaunchedEffect(watchdogSuspect) {
+        if (watchdogSuspect == null) return@LaunchedEffect
+        vpnVm.clearWatchdogSuspect()
+        confirmCurrentAndChain("stall")
+    }
+    // Periodic fallback: 1 cheap verify per 5 min while connected+auto.
+    LaunchedEffect(isConnected, isAutoEnabled) {
+        if (!isConnected || !isAutoEnabled) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(300_000)
+            if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) break
+            if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) break
+            confirmCurrentAndChain("periodic")
+        }
+    }
 
     Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {

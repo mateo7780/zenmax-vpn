@@ -26,3 +26,12 @@ fun Server.isInfoName(): Boolean {
 }
 
 fun Server.isConnectable(): Boolean = !isFakeInfo()
+
+/**
+ * Alive means BOTH reachable AND recently proven. A latencyMs>0 from an hour
+ * ago is a rumor, not a fact — auto decisions (fastest pick, pool building,
+ * rate lane) must use this, never the bare `latencyMs > 0`. Display counters
+ * may keep the bare check.
+ */
+fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 600_000): Boolean =
+    latencyMs > 0 && nowMs - latencyTestedAt < maxAgeMs

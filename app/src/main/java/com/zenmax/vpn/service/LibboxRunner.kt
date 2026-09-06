@@ -66,6 +66,18 @@ class LibboxRunner(
     private val _outbounds = kotlinx.coroutines.flow.MutableStateFlow<List<OutboundInfo>>(emptyList())
     val outbounds: kotlinx.coroutines.flow.StateFlow<List<OutboundInfo>> = _outbounds
 
+    /** Live tunnel traffic snapshot (copied primitives — never hold the gobind proxy). */
+    data class TunnelStatus(
+        val atMs: Long,
+        val upTotal: Long,
+        val downTotal: Long,
+        val connIn: Int,
+        val connOut: Int,
+        val trafficAvailable: Boolean,
+    )
+    private val _status = kotlinx.coroutines.flow.MutableStateFlow<TunnelStatus?>(null)
+    val status: kotlinx.coroutines.flow.StateFlow<TunnelStatus?> = _status
+
     /** Currently selected tag inside the `proxy` selector group (hot-swap state, from writeGroups). */
     private val _selectedTag = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val selectedTag: kotlinx.coroutines.flow.StateFlow<String?> = _selectedTag
@@ -111,7 +123,19 @@ class LibboxRunner(
                         } catch (_: Exception) { break }
                     }
                 }
-                override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {}
+                override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {
+                    // Copy primitives out — the proxy object is native-owned.
+                    try {
+                        _status.value = TunnelStatus(
+                            atMs = System.currentTimeMillis(),
+                            upTotal = status.uplinkTotal,
+                            downTotal = status.downlinkTotal,
+                            connIn = status.connectionsIn,
+                            connOut = status.connectionsOut,
+                            trafficAvailable = status.trafficAvailable,
+                        )
+                    } catch (_: Exception) {}
+                }
                 override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator) {}
                 override fun clearLogs() {}
                 override fun setDefaultLogLevel(level: Int) {}
@@ -120,9 +144,11 @@ class LibboxRunner(
                 override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {}
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
-            // Subscribe to Group (selector state → writeGroups) and Outbounds (delays → writeOutbounds)
+            // Subscribe to Group (selector state → writeGroups), Outbounds
+            // (delays → writeOutbounds) and Status (traffic totals → watchdog).
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroup)
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandStatus)
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client
@@ -228,6 +254,29 @@ class LibboxRunner(
         }
         cleanup()
         LogCollector.i(TAG, "libbox sing-box STOPPED ✓")
+    }
+
+    /**
+     * Reload the LIVE engine with a new config WITHOUT stopping (no TUN
+     * teardown, no VPN icon drop). Used for cross-pool switches (sub to
+     * sub): same TUN fd, new outbounds; old connections die, new ones flow.
+     * checkConfig runs FIRST so a bad config never kills a working engine.
+     */
+    fun reload(configJson: String): Result<Unit> = try {
+        val cs = commandServer ?: return Result.failure(IllegalStateException("No command server"))
+        if (!running.get()) return Result.failure(IllegalStateException("Engine not running"))
+        try {
+            Libbox.checkConfig(configJson)
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "reload refused — bad config: ${e.message}")
+            return Result.failure(e)
+        }
+        cs.startOrReloadService(configJson, OverrideOptions())
+        LogCollector.i(TAG, "Engine reloaded in place (${configJson.length} bytes)")
+        Result.success(Unit)
+    } catch (e: Exception) {
+        LogCollector.e(TAG, "reload FAILED: ${e.message}")
+        Result.failure(e)
     }
 
     fun isRunning(): Boolean = running.get()

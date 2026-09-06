@@ -681,6 +681,23 @@ class SingBoxManager(private val context: Context) {
         return res
     }
 
+    /**
+     * Reload the LIVE engine with a new config (no TUN teardown).
+     * Cross-pool (sub-to-sub) switches use this; falls back to full
+     * stop+start at the call site when it fails.
+     */
+    fun reload(configJson: String): Result<Unit> {
+        val r: LibboxRunner?
+        synchronized(runnerLock) { r = runner }
+        return r?.reload(configJson)
+            ?: Result.failure(IllegalStateException("Engine not running"))
+    }
+
+    /** Live traffic snapshots from the engine (watchdog). Null when stopped. */
+    fun tunnelStatusFlow(): kotlinx.coroutines.flow.StateFlow<LibboxRunner.TunnelStatus?>? {
+        synchronized(runnerLock) { return runner?.status }
+    }
+
     suspend fun stop() = withContext(Dispatchers.IO) {
         val r: LibboxRunner?
         synchronized(runnerLock) { r = runner; runner = null }

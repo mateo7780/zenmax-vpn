@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
@@ -115,13 +116,13 @@ fun HomeScreen(
     }
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     // Effective server: when auto is ON pick fastest reachable, else selected
-    val fastestReachable = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
+    val fastestReachable = remember(servers) { servers.filter { !it.isFakeInfo() && it.isAliveFresh() }.minByOrNull { it.latencyMs } }
     // Auto with nothing alive yet: the card must not present an arbitrary
     // untested server as "the" choice — fastestAny is just list order then.
-    val untested = servers.isNotEmpty() && servers.none { it.latencyMs > 0 }
+    val untested = servers.isNotEmpty() && servers.none { it.isAliveFresh() }
     // A fresh auto probe shows Testing immediately (derived, no new state).
     // Manual mode stays live: tapping connect there must never wait for a test.
-    val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.latencyMs > 0 }
+    val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
     // No-risk memo: garbled-name detection (regex + Base64) runs once per
@@ -207,7 +208,7 @@ fun HomeScreen(
         // state churn). Manual mode keeps the clean single outbound.
         val pool = if (autoEnabled) {
             servers.asSequence()
-                .filter { it.id != server.id && !it.isFakeInfo() && it.latencyMs > 0 }
+                .filter { it.id != server.id && !it.isFakeInfo() && it.isAliveFresh() }
                 .sortedWith(compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
                     .thenBy { it.latencyMs })
                 .take(POOL_CAP - 1)
@@ -246,7 +247,7 @@ fun HomeScreen(
                 // set this flag, so manual behavior is untouched.
                 pendingAutoProbe = false
                 val ap = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
-                if (ap != null && servers.none { it.latencyMs > 0 }) {
+                if (ap != null && servers.none { it.isAliveFresh() }) {
                     LogCollector.i("HomeScreen", "post-permission auto probe on ${ap.name}")
                     profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
                     Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
@@ -305,7 +306,7 @@ fun HomeScreen(
         // untested or all-dead list. Anything alive -> normal path below
         // connects immediately (post-connect check runs in background).
         // Manual mode never enters here (autoEnabled gate).
-        if (autoEnabled && servers.none { it.latencyMs > 0 }) {
+        if (autoEnabled && servers.none { it.isAliveFresh() }) {
             if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
             val ap = activeProfile
             if (ap == null) {
@@ -328,7 +329,7 @@ fun HomeScreen(
                             // Re-check alive on fresh data: a concurrent probe may
                             // have delivered winners while we waited — then just
                             // connect instead of firing a redundant probe.
-                            val aliveNow = serversVm.servers.value.any { it.latencyMs > 0 }
+                            val aliveNow = serversVm.servers.value.any { it.isAliveFresh() }
                             if (aliveNow) {
                                 LogCollector.i("HomeScreen", "checkAndConnect: winners arrived during load-wait — connecting")
                                 checkAndConnect()

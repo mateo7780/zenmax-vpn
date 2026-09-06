@@ -10,6 +10,7 @@ import androidx.room.withTransaction
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
@@ -70,13 +71,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                 serverDao.clearSelection()
                 serverDao.selectById(server.id)
             }
-            // Clean reconnect if tunnel is live — single outbound, no pool
+            // Clean reconnect if tunnel is live — carries the proven pool so the
+            // engine reloads in place (TUN kept) instead of tearing down.
             val vm = vpnVm ?: return@launch
             if (vm.state.value !is VpnViewModel.VpnState.Connected && vm.state.value !is VpnViewModel.VpnState.Switching) return@launch
             lastSwitchMs = System.currentTimeMillis()
             try {
                 val target = toVpnServer(server)
-                val intent = ZenVpnService.switchServerIntent(ctx, target, emptyList())
+                val pool = buildPool(server.id)
+                val intent = ZenVpnService.switchServerIntent(ctx, target, pool)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ContextCompat.startForegroundService(ctx, intent)
                 } else {
@@ -107,15 +110,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             // Auto path carries the same proven pool as the Home button:
             // live config gets a urltest group -> core-side hot select.
             val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
-            val pool = if (auto) {
-                val all = servers.value
-                all.asSequence()
-                    .filter { it.id != server.id && !it.isFakeInfo() && it.latencyMs > 0 }
-                    .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs })
-                    .take(POOL_CAP - 1)
-                    .map { toVpnServer(it) }
-                    .toList()
-            } else emptyList()
+            val pool = if (auto) buildPool(server.id) else emptyList()
             val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), pool)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(ctx, intent)
@@ -138,11 +133,40 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Confirm-dead check (watchdog): full verify+proof that HONESTLY marks
+     * the card — clean fail sets latency 0, success refreshes the stamp,
+     * timeout touches nothing. Caller re-reads the card to tell dead from
+     * ambiguous. Never throws.
+     */
+    suspend fun verifyAndScore(serverId: Long): Boolean = try {
+        Repository(db, ctx).verifyAndProof(serverId).first
+    } catch (_: Exception) {
+        false
+    }
+
     /** Persistent success rate for pool ranking (0.5 neutral for untested). Never throws. */
     fun successRate(s: Server): Double = try {
         Repository(db, ctx).successRate(s)
     } catch (_: Exception) {
         0.5
+    }
+
+    /**
+     * Proven pool for the live config (core-side urltest group): Top servers
+     * by persistent rate, alive-FRESH only (a 2-hour-old ping is a rumor).
+     * Shared by connect + switch so both paths carry the same pool.
+     */
+    fun buildPool(excludeId: Long, cap: Int = POOL_CAP): List<SingBoxManager.VpnServer> = try {
+        val now = System.currentTimeMillis()
+        servers.value.asSequence()
+            .filter { it.id != excludeId && !it.isFakeInfo() && it.isAliveFresh(now) }
+            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs })
+            .take((cap - 1).coerceAtLeast(0))
+            .map { toVpnServer(it) }
+            .toList()
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** Single-server UI testing set (spinner on that card). */

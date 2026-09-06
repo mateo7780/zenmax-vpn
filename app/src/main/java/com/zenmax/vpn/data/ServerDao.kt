@@ -151,4 +151,20 @@ interface ServerDao {
 
     @Query("UPDATE servers SET latencyMs = -1, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)
+
+    /** Card-honesty touch: set display latency WITHOUT touching success-rate
+     * counters (verify/proof already scored via recordOutcome — calling
+     * updateProbeResult here would double-count). Manual single tests and
+     * fast-path verdicts use this so the card shows failed immediately. */
+    @Query(
+        "UPDATE servers SET " +
+        "latencyMs = :latency, latencyTestedAt = :testedAt, " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "WHERE id = :id"
+    )
+    suspend fun touchLatency(id: Long, latency: Int, testedAt: Long, probeSource: String)
+
+    /** Alive count for auto multi-sub chaining (zero alive = try next sub). */
+    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0")
+    suspend fun countAlive(profileId: Long): Int
 }

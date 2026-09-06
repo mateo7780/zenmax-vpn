@@ -213,6 +213,7 @@ class ZenVpnService : VpnService() {
                 }
                 broadcastStatus("connected", targetServer.name)
                 LogCollector.i(TAG, "VPN CONNECTED: ${targetServer.name}")
+                startWatchdog()
             } catch (e: Exception) {
                 Log.e(TAG, "VPN start failed", e)
                 LogCollector.e(TAG, "VPN start FAILED: ${e.message}", e)
@@ -236,6 +237,7 @@ class ZenVpnService : VpnService() {
             vpnJob?.cancel()
             vpnJob = null
             currentPool = emptyList()
+            stopWatchdog()
         }
         // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
         teardownScope.launch {
@@ -257,6 +259,7 @@ class ZenVpnService : VpnService() {
         Log.i(TAG, "stopVpnSync")
         vpnJob?.cancel()
         vpnJob = null
+        stopWatchdog()
         try {
             singBoxManager?.runnerStopBlocking()
         } catch (e: Exception) {
@@ -302,8 +305,9 @@ class ZenVpnService : VpnService() {
 
     /**
      * Hot-swap the live tunnel to [server] without dropping the TUN.
-     * Falls back to a full stop+start when the engine can't switch
-     * (no pool in config, engine stopped, server not in pool).
+     * Reloads the engine IN PLACE with the given pool (cross-sub switches
+     * keep the same TUN fd — ~1s, no VPN icon drop). Falls back to a full
+     * stop+start when reload fails or the engine isn't running.
      */
     private fun switchServer(server: SingBoxManager.VpnServer?, pool: List<SingBoxManager.VpnServer>) {
         if (server == null) {
@@ -314,14 +318,32 @@ class ZenVpnService : VpnService() {
         // vpnJob is a one-shot launch (completes after start), so isActive is NOT a reliable
         // "VPN running" check — use actual engine state. Always stop first to avoid "Already running".
         val wasRunning = singBoxManager?.isRunning() == true
-        LogCollector.i(TAG, "SWITCH (clean reconnect) to ${server.name} (${server.address}) wasRunning=$wasRunning")
+        LogCollector.i(TAG, "SWITCH to ${server.name} (${server.address}) wasRunning=$wasRunning pool=${pool.size}")
         broadcastStatus("switching", server.name)
         updateNotification("Switching to ${server.name}...")
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
-            // For switch we MUST NOT call stopVpn() — it does stopSelf() and kills the service
-            // before the new start. Do engine-only stop.
+            // Path 1: reload in place (TUN kept, ~1s). Needs a running engine.
             if (wasRunning || singBoxManager?.isRunning() == true) {
+                try {
+                    val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
+                    val effPool = pool.ifEmpty { listOf(server) }
+                    val config = singBoxManager!!.generateConfig(server, flags.enableFragment, effPool, flags.enableDpiBypass)
+                    val res = singBoxManager!!.reload(config)
+                    if (res.isSuccess) {
+                        if (pool.isNotEmpty()) currentPool = pool
+                        LogCollector.i(TAG, "SWITCH reloaded in place, TUN kept (pool=${effPool.size})")
+                        launch(Dispatchers.Main) { updateNotification("Connected — ${server.name}") }
+                        broadcastStatus("connected", server.name)
+                        return@launch
+                    }
+                    LogCollector.w(TAG, "SWITCH reload failed (${res.exceptionOrNull()?.message}) — clean reconnect")
+                } catch (e: Exception) {
+                    LogCollector.w(TAG, "SWITCH reload threw (${e.message}) — clean reconnect")
+                }
+                // Path 2 (fallback): clean reconnect. For switch we MUST NOT
+                // call stopVpn() — it does stopSelf() and kills the service
+                // before the new start. Do engine-only stop.
                 LogCollector.i(TAG, "SWITCH — stopping engine only (keep service alive)")
                 // Cancel the old vpnJob without tearing down the service
                 synchronized(vpnLock) {
@@ -344,11 +366,61 @@ class ZenVpnService : VpnService() {
             } else {
                 LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
             }
-            currentPool = emptyList()
+            currentPool = pool
             // Reset debounce so rapid switch isn't ignored (lastStartMs <800ms)
             synchronized(vpnLock) { lastStartMs = 0 }
             startVpn(server)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Watchdog: frozen engine totals => suspect dead tunnel.
+    // ------------------------------------------------------------------
+
+    private var watchdogJob: Job? = null
+
+    /** Started after every successful connect; stopped with the tunnel. */
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch(Dispatchers.IO) {
+            var lastUp = -1L
+            var lastDown = -1L
+            var lastMoveMs = 0L
+            var suspectSentMs = 0L
+            var loggedAvail: Boolean? = null
+            while (kotlinx.coroutines.isActive) {
+                kotlinx.coroutines.delay(15_000)
+                val mgr = singBoxManager ?: break
+                if (mgr.isRunning() != true) break
+                val st = try { mgr.tunnelStatusFlow()?.value } catch (_: Exception) { null }
+                if (st == null) continue
+                if (loggedAvail == null) {
+                    loggedAvail = st.trafficAvailable
+                    LogCollector.i(TAG, "Watchdog live — trafficAvailable=${st.trafficAvailable}")
+                }
+                // Fork doesn't feed totals: app-side periodic verify owns it.
+                if (!st.trafficAvailable) break
+                val now = System.currentTimeMillis()
+                if (st.upTotal != lastUp || st.downTotal != lastDown) {
+                    lastUp = st.upTotal
+                    lastDown = st.downTotal
+                    lastMoveMs = now
+                    continue
+                }
+                // Frozen. Never had traffic = idle user, not a dead tunnel.
+                if (lastMoveMs == 0L) continue
+                if (now - lastMoveMs > 45_000 && now - suspectSentMs > 600_000) {
+                    suspectSentMs = now
+                    LogCollector.w(TAG, "Watchdog: totals frozen ${now - lastMoveMs}ms — suspect dead tunnel")
+                    broadcastStatus("watchdog_suspect", "")
+                }
+            }
+        }
+    }
+
+    private fun stopWatchdog() {
+        try { watchdogJob?.cancel() } catch (_: Exception) {}
+        watchdogJob = null
     }
 
     private fun broadcastStatus(status: String, message: String) {

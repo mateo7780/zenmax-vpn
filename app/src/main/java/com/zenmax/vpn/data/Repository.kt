@@ -210,8 +210,13 @@ class Repository(
         // A winner that died is caught by fast-path verify (self-healing) —
         // it just costs one check, while skipping hundreds of re-tests.
         val nowMs = System.currentTimeMillis()
+        // The selected server is NEVER replayed as fresh — it is always
+        // re-tested (one server, cheap). Otherwise a dead connected server
+        // keeps its old ping forever and auto trusts the rumor.
+        val selId = try { serverDao.getSelected()?.id } catch (_: Exception) { null }
         val (fresh, stale) = realServers.partition { s ->
-            if (s.latencyMs < 0) false
+            if (s.id == selId) false
+            else if (s.latencyMs < 0) false
             else if (s.latencyMs > 0 && s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 300_000) true
             else nowMs - s.latencyTestedAt < 15_000
         }
@@ -229,11 +234,16 @@ class Repository(
         val (toProbe, tcpDead) = stale.partition { it.id in openIds }
         if (tcpDead.isNotEmpty()) {
             LogCollector.i("Repository", "probe: TCP pre-screen dropped ${tcpDead.size}/${stale.size} dead")
-            db.withTransaction {
-                for (d in tcpDead) serverDao.updateProbeResult(d.id, 0, nowMs, "tcp-screen")
-            }
-            for (d in tcpDead) {
-                onProgress(ProbeResult(d.id, 0, true, "tcp refused"))
+            // Batched writes + yields: hundreds of dead in ONE transaction =
+            // ONE Flow emission = counter jumps 0->800. Batches stream it.
+            for (batch in tcpDead.chunked(50)) {
+                db.withTransaction {
+                    for (d in batch) serverDao.updateProbeResult(d.id, 0, nowMs, "tcp-screen")
+                }
+                for (d in batch) {
+                    onProgress(ProbeResult(d.id, 0, true, "tcp refused"))
+                }
+                kotlinx.coroutines.yield()
             }
         }
         if (toProbe.isEmpty()) return true
@@ -522,10 +532,18 @@ class Repository(
                     LogCollector.i("Repository", "verifyAndProof $serverId timeout-only — neutral, rate untouched")
                 } else {
                     try { serverDao.recordOutcome(serverId, false, nowV) } catch (_: Exception) {}
+                    // Card honesty: clean fail shows failed immediately (recordOutcome
+                    // never touches latencyMs, so without this the card keeps the old ping).
+                    try { serverDao.touchLatency(serverId, 0, nowV, "verify") } catch (_: Exception) {}
                 }
                 return@withContext false to 0L
             }
             try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
+            // Refresh the stamp when we have a displayed ping (keeps the value,
+            // marks it proven-now so alive-fresh checks trust it).
+            if (s.latencyMs > 0) {
+                try { serverDao.touchLatency(serverId, s.latencyMs, nowV, "verify") } catch (_: Exception) {}
+            }
             LogCollector.i("Repository", "verifyAndProof $serverId: verified + $bytes proof bytes on one core")
             if (maxBytes <= 32 * 1024 && bytes > 0) {
                 try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}

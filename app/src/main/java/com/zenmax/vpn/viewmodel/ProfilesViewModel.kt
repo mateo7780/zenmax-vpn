@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Repository
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
@@ -137,15 +138,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    /** Proof-verified server ids of recent runs — AutoSwap's switch gate. */
-    private val _verifiedIds = MutableStateFlow<Set<Long>>(emptySet())
-    val verifiedIds: StateFlow<Set<Long>> = _verifiedIds
-    private fun markVerified(id: Long) { _verifiedIds.value = _verifiedIds.value + id }
-
-    /** Fast-gate winner (verified) — Navigation auto-selects it. */
-    private val _gatedWinner = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
-    val gatedWinner: StateFlow<com.zenmax.vpn.data.Server?> = _gatedWinner
-    fun clearGatedWinner() { _gatedWinner.value = null }
     /** Auto-probe verified target — Navigation auto-starts VPN when disconnected. Set only for auto probes. */
     private val _autoTarget = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
     val autoTarget: StateFlow<com.zenmax.vpn.data.Server?> = _autoTarget
@@ -153,6 +145,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     /** Last probe start (any kind) — AutoProbe scenarios skip when fresh (<30s). */
     @Volatile var lastProbeStartMs: Long = 0L
         private set
+
+    /** Last probe start per profile — auto round-robins least-recent first. */
+    private val lastProbeAtMap = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** Least-recently-probed enabled profile (null when none enabled). */
+    fun nextAutoProfileId(): Long? {
+        val enabled = try { profiles.value.filter { it.isEnabled } } catch (_: Exception) { emptyList() }
+        if (enabled.isEmpty()) return null
+        return enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }?.id
+    }
 
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
@@ -171,6 +173,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
         isAuto: Boolean = autoSelectFastest,
+        chainedIds: Set<Long> = emptySet(),
     ) {
         // Single-test globally — atomic with priority: auto can cancel manual
         ProbeScope.scope.launch {
@@ -221,14 +224,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _probeError.value = null
             // A retry run consumes the budget; only a fresh run reopens it.
             if (retryInFlight) retryInFlight = false else autoRetryUsed = false
-            _verifiedIds.value = emptySet()
-            _gatedWinner.value = null
             _autoTarget.value = null
             lastProbeStartMs = System.currentTimeMillis()
+            lastProbeAtMap[profileId] = System.currentTimeMillis()
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
+            var completedOk = false
             try {
                 // Auto fast path: current server FIRST, before stage-1.
                 // If the previously selected server still passes quick verify +
@@ -255,7 +258,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (isAuto && currentKept != null) _autoTarget.value = currentKept
-                if (currentKept != null) markVerified(currentKept.id)
                 // Success-rate fast lane: current failed — try Top-5 by persistent
                 // success rate (verify + 32KB proof each) BEFORE the heavy full
                 // probe. First passing candidate wins immediately (~5-10s).
@@ -266,8 +268,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 if (autoSelectFastest && currentKept == null) {
                     try {
                         val selId = repo.getSelectedServer()?.id
+                        val nowLane = System.currentTimeMillis()
                         val cands = repo.getServersByProfile(profileId)
-                            .filter { !it.isFakeInfo() && it.latencyMs > 0 && it.id != selId }
+                            .filter { !it.isFakeInfo() && it.isAliveFresh(nowLane) && it.id != selId }
                             .sortedWith(compareByDescending<com.zenmax.vpn.data.Server> { repo.successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
                             .take(5)
                         for (cand in cands) {
@@ -281,8 +284,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             if (bytes > 0) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "rate lane winner: ${cand.name} — skip full probe")
                                 rateWinner = cand
-                                markVerified(cand.id)
-                                _gatedWinner.value = cand
                                 if (isAuto) _autoTarget.value = cand
                                 break
                             } else {
@@ -345,8 +346,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                         if (ok && pb > 0) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
                                             earlyWinner = best
-                                            markVerified(best.id)
-                                            _gatedWinner.value = best
                                             if (isAuto) _autoTarget.value = best
                                         } else if (!ok) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed verify — full path decides")
@@ -417,12 +416,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         if (winner != null && !earlyStands) {
-                            markVerified(winner.id)
-                            if (winner.id != selected?.id) _gatedWinner.value = winner
-                            else com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
+                            if (winner.id == selected?.id) com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: winner is current — no select needed")
                             // Auto-probe target publishes even when it equals current —
                             // Navigation auto-starts the VPN from it when disconnected.
-                            if (isAuto && winner != null) _autoTarget.value = winner
+                            if (isAuto) _autoTarget.value = winner
                         } else if (earlyStands) {
                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner stands — no republish, no second switch")
                         }
@@ -441,6 +438,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     // (its config carries the pool, so launch lands on the
                     // best member without an app-level switch).
                 }
+                completedOk = true
             } catch (e: CancellationException) {
                 // Probe was cancelled — don't treat as error
             } catch (e: Exception) {
@@ -468,8 +466,29 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto probe failed ($errored) — one retry")
                     try {
                         kotlinx.coroutines.delay(1000)
-                        probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto)
+                        probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto, chainedIds)
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                }
+                // Multi-sub chain: clean auto run, no winner published, zero
+                // alive in this profile, more enabled subs left -> try next.
+                // (A server-side-killed sub yields nothing; auto moves on.)
+                if (completedOk && isAuto && errored == null && _autoTarget.value == null) {
+                    try {
+                        val alive = serverDao.countAlive(profileId)
+                        if (alive == 0) {
+                            val next = profiles.value.firstOrNull {
+                                it.isEnabled && it.id != profileId && it.id !in chainedIds
+                            }
+                            if (next != null) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: ${profileId} has 0 alive — trying ${next.name} [${next.id}]")
+                                probeProfileServers(next.id, timeoutMs, autoSelectFastest, isAuto, chainedIds + profileId)
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: no more enabled subs after $profileId")
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto chain failed: ${e.message}")
+                    }
                 }
             }
             }

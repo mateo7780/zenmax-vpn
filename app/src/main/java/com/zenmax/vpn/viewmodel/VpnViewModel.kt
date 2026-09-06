@@ -41,6 +41,12 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private val _otherVpnActive = MutableStateFlow(false)
     val otherVpnActive: StateFlow<Boolean> = _otherVpnActive.asStateFlow()
 
+    /** Set when the service watchdog suspects a dead tunnel (frozen totals).
+     * Consumed by Navigation (confirm via quickVerify, then chain). Timestamp. */
+    private val _watchdogSuspect = MutableStateFlow<Long?>(null)
+    val watchdogSuspect: StateFlow<Long?> = _watchdogSuspect.asStateFlow()
+    fun clearWatchdogSuspect() { _watchdogSuspect.value = null }
+
     val isConnected: Boolean get() = _state.value is VpnState.Connected
     val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting || _state.value is VpnState.Switching
 
@@ -52,6 +58,12 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             val status = intent.getStringExtra(ZenVpnService.EXTRA_STATUS) ?: return
             val msg = intent.getStringExtra(ZenVpnService.EXTRA_MESSAGE) ?: ""
             val prev = _state.value
+            // Watchdog signal — not a state, just a suspect flag for Navigation.
+            if (status == "watchdog_suspect") {
+                _watchdogSuspect.value = System.currentTimeMillis()
+                LogCollector.w("VpnViewModel", "watchdog suspects dead tunnel")
+                return
+            }
             _state.value = when (status) {
                 "connected" -> VpnState.Connected
                 "connecting" -> VpnState.Connecting
