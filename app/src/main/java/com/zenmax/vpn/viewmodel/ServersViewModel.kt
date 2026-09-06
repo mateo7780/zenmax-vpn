@@ -58,8 +58,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     fun selectServer(server: Server, isAuto: Boolean = false) {
         lastManualSelectMs = System.currentTimeMillis()
         if (!isAuto) {
-            // Only manual taps disable Auto — auto's own switches keep Auto ON
+            // Only manual taps disable Auto — auto's own switches keep Auto ON.
+            // Announced (not silent): user must know why Auto went off.
+            val wasAuto = try { com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx) } catch (_: Exception) { false }
             try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
+            if (wasAuto) _switchMessage.value = "اتو خاموش شد — انتخاب دستی"
             LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
         } else {
             LogCollector.i("ServersViewModel", "Auto select -> keep Auto ON")
@@ -105,6 +108,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun connectToServer(server: Server) {
         val vm = vpnVm ?: return
+        // Permission is checked HERE (not by callers): every present and
+        // future start path is covered, never silently skipped.
+        if (android.net.VpnService.prepare(ctx) != null) {
+            LogCollector.i("ServersViewModel", "connect refused — no VPN permission yet")
+            return
+        }
         vm.setConnecting()
         try {
             // Auto path carries the same proven pool as the Home button:

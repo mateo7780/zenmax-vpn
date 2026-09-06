@@ -221,10 +221,12 @@ class SingBoxManager(private val context: Context) {
         config.put("dns", JSONObject().apply {
             put("servers", JSONArray().apply {
                 // Encrypted DNS THROUGH the tunnel — never visible to the ISP.
+                // Hostname (not bare IP): DoT/DoH to an IP literal fails cert
+                // validation (no IP SANs). Bootstrap via default_domain_resolver.
                 put(JSONObject().apply {
                     put("type", "https")
                     put("tag", "remote")
-                    put("server", "1.1.1.1")
+                    put("server", "cloudflare-dns.com")
                     put("detour", "proxy")
                 })
                 // Only used for bootstrapping the proxy server's own domain
@@ -327,7 +329,9 @@ class SingBoxManager(private val context: Context) {
                     // failover is dial-driven: DialContext failure deletes the
                     // member's history -> next Select() skips it instantly
                     // (verified in sing-box protocol/group/urltest.go).
-                    put("interval", "2m")
+                    // 15m: interval only catches zombies; ranking is owned by
+                    // the app (rate-ordered pool) + watchdog. 2m was pure tax.
+                    put("interval", "15m")
                     put("idle_timeout", "30m")
                     put("tolerance", 50)
                     // Seamless: existing connections stay on the old node until they die

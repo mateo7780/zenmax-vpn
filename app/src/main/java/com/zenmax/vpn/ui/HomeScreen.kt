@@ -138,8 +138,6 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
-    // Auto asked for permission first — on grant, probe (never blind-connect).
-    var pendingAutoProbe by remember { mutableStateOf(false) }
 
     fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
         val proto = when (s.normalizedProtocol.lowercase()) {
@@ -198,6 +196,9 @@ fun HomeScreen(
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
         }
+        // OOM invariant: never start the engine while probe cores run.
+        // Post-connect ensureCoverage restarts the fill if still needed.
+        try { profilesVm.cancelProbe() } catch (_: Exception) {}
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
         connectedServerId = server.id
         vpnVm.setConnecting()
@@ -240,32 +241,19 @@ fun HomeScreen(
     ) { result ->
         LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
         if (result.resultCode == Activity.RESULT_OK) {
-            LogCollector.i("HomeScreen", "VPN permission GRANTED — starting service")
-            if (pendingAutoProbe) {
-                // Auto path: permission was asked BEFORE the test — probe now,
-                // never blind-connect to an untested server. Manual taps never
-                // set this flag, so manual behavior is untouched.
-                pendingAutoProbe = false
-                val ap = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
-                if (ap != null && servers.none { it.isAliveFresh() }) {
-                    LogCollector.i("HomeScreen", "post-permission auto probe on ${ap.name}")
-                    profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
-                    Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
-                } else {
-                    effectiveServer?.let { startVpnService(it) }
-                }
-            } else {
-                effectiveServer?.let { startVpnService(it) }
-            }
+            LogCollector.i("HomeScreen", "VPN permission GRANTED — running connect flow")
+            checkAndConnect()
         } else {
-            pendingAutoProbe = false
             LogCollector.w("HomeScreen", "VPN permission DENIED by user")
             Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun disconnect() {
-        pendingAutoProbe = false
+        // Item 9: a running background fill is NOT killed — it finishes its
+        // round then sleeps (fresh pool for the next tap). The timestamp
+        // below stops auto-start from resurrecting right after a user kill.
+        vpnVm.lastUserDisconnectMs = System.currentTimeMillis()
         // A live tunnel (Connected/Switching) must always be stoppable —
         // the old canAct busy-block stranded users mid-switch.
         if (vpnVm.state.value !is VpnViewModel.VpnState.Switching && !vpnVm.canAct()) {
@@ -283,114 +271,9 @@ fun HomeScreen(
         }
     }
 
-    fun checkAndConnect() {
-        val target = effectiveServer
-        if (target == null) {
-            LogCollector.w("HomeScreen", "No server selected — navigating to servers")
-            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
-            onNavigateToServers()
-            return
-        }
-        // Notification permission first — never gated behind verify/probe.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        // When VPN permission is missing we go straight to the dialog —
-        // ladder verify must not intercept (it caused the no-dialog loop).
-        // Auto first-run: no HEALTHY server — probe first, auto-connect to
-        // the verified winner (autoTarget effect). Never blind-connect to an
-        // untested or all-dead list. Anything alive -> normal path below
-        // connects immediately (post-connect check runs in background).
-        // Manual mode never enters here (autoEnabled gate).
-        if (autoEnabled && servers.none { it.isAliveFresh() }) {
-            if (waitingLoad) return // cold-start wait already in flight — ignore repeat taps
-            val ap = activeProfile
-            if (ap == null) {
-                // Cold start: flows not loaded yet — wait briefly for the active
-                // profile instead of bouncing the user to Servers. Genuinely
-                // empty (no profile at all) still navigates after the wait.
-                waitingLoad = true
-                Toast.makeText(ctx, "در حال بارگذاری…", Toast.LENGTH_SHORT).show()
-                uiScope.launch {
-                    try {
-                        var waited = 0
-                        var found: com.zenmax.vpn.data.Profile? = null
-                        while (waited < 3000) {
-                            delay(200); waited += 200
-                            val ps = profilesVm.profiles.value
-                            found = ps.firstOrNull { it.isEnabled } ?: ps.firstOrNull()
-                            if (found != null) break
-                        }
-                        if (found != null) {
-                            // Re-check alive on fresh data: a concurrent probe may
-                            // have delivered winners while we waited — then just
-                            // connect instead of firing a redundant probe.
-                            val aliveNow = serversVm.servers.value.any { it.isAliveFresh() }
-                            if (aliveNow) {
-                                LogCollector.i("HomeScreen", "checkAndConnect: winners arrived during load-wait — connecting")
-                                checkAndConnect()
-                            } else {
-                                LogCollector.i("HomeScreen", "checkAndConnect: profile loaded late, probing ${found.name}")
-                                profilesVm.probeProfileServers(found.id, autoSelectFastest = true, isAuto = true)
-                                Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
-                            onNavigateToServers()
-                        }
-                    } finally {
-                        waitingLoad = false
-                    }
-                }
-                return
-            }
-            if (probingIds.isNotEmpty()) {
-                if (waitingLoad) return // join-wait already in flight — ignore repeat taps
-                // Join the running probe instead of firing a blocked duplicate:
-                // an auto probe's target connects us on finish; otherwise we
-                // re-enter below once the run settles.
-                waitingLoad = true
-                Toast.makeText(ctx, "در حال تست سرورها…", Toast.LENGTH_SHORT).show()
-                LogCollector.i("HomeScreen", "checkAndConnect: joining running probe $probingIds")
-                uiScope.launch {
-                    try {
-                        var waited = 0
-                        while (profilesVm.probingProfileIds.value.isNotEmpty() && waited < 150_000) {
-                            delay(500); waited += 500
-                        }
-                        waitingLoad = false
-                        if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-                            Toast.makeText(ctx, "تست طول کشید — دوباره تلاش کنید", Toast.LENGTH_LONG).show()
-                            return@launch
-                        }
-                        // The finished probe may have connected us already (autoTarget).
-                        val vs = vpnVm.state.value
-                        if (vs is VpnViewModel.VpnState.Connected || vs is VpnViewModel.VpnState.Connecting || vs is VpnViewModel.VpnState.Switching) return@launch
-                        checkAndConnect()
-                    } catch (_: Exception) {
-                        waitingLoad = false
-                    }
-                }
-                return
-            }
-            // No VPN permission yet → ask first, probe AFTER grant (launcher
-            // routes back here via pendingAutoProbe). Falls through to the
-            // normal path below which opens the permission dialog.
-            if (VpnService.prepare(ctx) != null) {
-                LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, permission first then probe")
-                pendingAutoProbe = true
-            } else {
-                LogCollector.i("HomeScreen", "checkAndConnect: auto first-run, probing ${ap.name} before connect")
-                profilesVm.probeProfileServers(ap.id, autoSelectFastest = true, isAuto = true)
-                Toast.makeText(ctx, "در حال پیدا کردن سریع‌ترین سرور…", Toast.LENGTH_SHORT).show()
-                return
-            }
-        }
-        LogCollector.i("HomeScreen", "checkAndConnect: target=${target.name} auto=$autoEnabled")
+    /** Permission gate shared by every connect path: dialog or straight start. */
+    fun openVpnOrPermission(target: com.zenmax.vpn.data.Server) {
+        LogCollector.i("HomeScreen", "openVpnOrPermission: target=${target.name} auto=$autoEnabled")
         val prepareIntent: android.content.Intent? = try {
             VpnService.prepare(ctx)
         } catch (e: Exception) {
@@ -405,6 +288,89 @@ fun HomeScreen(
             }
         } else {
             startVpnService(target)
+        }
+    }
+
+    fun checkAndConnect() {
+        // Item 12: no internet at all (airplane/offline) -> refuse immediately.
+        // No tests, no blind connect, no fake-Connected.
+        val cm = try { ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager } catch (_: Exception) { null }
+        val online = try {
+            cm?.getNetworkCapabilities(cm.activeNetwork)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        } catch (_: Exception) { true } // unknown -> don't block, tries will decide
+        if (!online) {
+            LogCollector.w("HomeScreen", "checkAndConnect refused — no validated internet")
+            Toast.makeText(ctx, "اینترنت وصل نیست", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Notification permission first — never gated behind verify/probe.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        // Item 5: optimistic connect. Manual -> selected, straight through.
+        // Auto -> up to 3 launch tries (rate, ping, list order) via fast
+        // verify (~2s each); then connect to the 4th (single) if all fail.
+        // Pool fills in background afterwards (item 6 engine). No probe-first
+        // branch, no join-waits, no Testing states — tap always acts now.
+        if (!autoEnabled) {
+            val target = effectiveServer
+            if (target == null) {
+                Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
+                onNavigateToServers()
+                return
+            }
+            openVpnOrPermission(target)
+            return
+        }
+        // Auto: pick ordered launch candidates (proven-first, never blind-list).
+        val nowC = System.currentTimeMillis()
+        val cands = servers.asSequence()
+            .filter { !it.isFakeInfo() }
+            .sortedWith(
+                compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
+                    .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+                    .thenBy { it.id }
+            )
+            .take(4)
+            .toList()
+        if (cands.isEmpty()) {
+            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
+            onNavigateToServers()
+            return
+        }
+        // Fresh winner? Skip tries, connect at once.
+        val fresh = cands.firstOrNull { it.isAliveFresh(nowC) }
+        if (fresh != null) {
+            LogCollector.i("HomeScreen", "checkAndConnect: fresh ${fresh.name} — immediate connect")
+            openVpnOrPermission(fresh)
+            return
+        }
+        // Launch tries: fast verify each (~2s), first pass wins. Repeat taps
+        // ignored while tries run (button shows Connecting via state).
+        if (waitingLoad) return
+        waitingLoad = true
+        vpnVm.setConnecting()
+        uiScope.launch {
+            try {
+                var launched: com.zenmax.vpn.data.Server? = null
+                for (c in cands.take(3)) {
+                    val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
+                    if (ok) { launched = c; break }
+                    LogCollector.i("HomeScreen", "launch try failed: ${c.name} — next")
+                }
+                // All 3 dead/ambiguous -> 4th single (item 5 rule: the sub is
+                // probably fine, only the tops died — don't queue a probe).
+                val target = launched ?: cands.getOrNull(3) ?: cands.first()
+                LogCollector.i("HomeScreen", "checkAndConnect: launching ${target.name} (verified=${launched != null})")
+                openVpnOrPermission(target)
+            } finally {
+                waitingLoad = false
+            }
         }
     }
 

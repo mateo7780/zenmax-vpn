@@ -156,6 +156,58 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         return enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }?.id
     }
 
+    companion object {
+        /** Fresh-alive quota per enabled sub for the background fill. */
+        const val PER_SUB_FRESH_MIN = 3
+        /** Freshness window (matches Server.isAliveFresh default). */
+        const val FRESH_WINDOW_MS = 600_000L
+    }
+
+    /**
+     * Unified background engine (items 6+11): ONE rule — probe the stalest
+     * under-quota enabled sub, else sleep. Callers (post-connect, scenarios,
+     * watchdog-chain already running) just call this; the single-test guard
+     * serializes overlaps. Never auto-starts anything itself.
+     */
+    fun ensureCoverage(reason: String) {
+        val enabled = try { profiles.value.filter { it.isEnabled } } catch (_: Exception) { emptyList() }
+        if (enabled.isEmpty()) return
+        if (probingProfileIds.value.isNotEmpty()) {
+            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): probe running — skip")
+            return
+        }
+        ProbeScope.scope.launch {
+            try {
+                val since = System.currentTimeMillis() - FRESH_WINDOW_MS
+                var target: com.zenmax.vpn.data.Profile? = null
+                var targetFresh = Int.MAX_VALUE
+                for (p in enabled) {
+                    val n = try { serverDao.countFreshAlive(p.id, since) } catch (_: Exception) { Int.MAX_VALUE }
+                    if (n < PER_SUB_FRESH_MIN && n < targetFresh) {
+                        // Prefer truly stale (least-recently-probed) on ties.
+                        targetFresh = n
+                        target = p
+                    }
+                }
+                // Tie-break among equally-low subs by probe age.
+                if (target != null) {
+                    val lows = enabled.filter {
+                        try { serverDao.countFreshAlive(it.id, since) } catch (_: Exception) { Int.MAX_VALUE } == targetFresh
+                    }
+                    target = lows.minByOrNull { lastProbeAtMap[it.id] ?: 0L } ?: target
+                }
+                if (target != null) {
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): filling ${target.name} (fresh=$targetFresh)")
+                    probeProfileServers(target.id, autoSelectFastest = true, isAuto = true)
+                } else {
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): all quotas met — sleep")
+                }
+            } catch (e: Exception) {
+                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "ensureCoverage failed: ${e.message}")
+            }
+        }
+    }
+
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -469,22 +521,25 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto, chainedIds)
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
-                // Multi-sub chain: clean auto run, no winner published, zero
-                // alive in this profile, more enabled subs left -> try next.
+                // Multi-sub chain: clean auto run, no winner published -> keep
+                // filling while any enabled sub is below its fresh quota.
                 // (A server-side-killed sub yields nothing; auto moves on.)
                 if (completedOk && isAuto && errored == null && _autoTarget.value == null) {
                     try {
-                        val alive = serverDao.countAlive(profileId)
-                        if (alive == 0) {
-                            val next = profiles.value.firstOrNull {
-                                it.isEnabled && it.id != profileId && it.id !in chainedIds
+                        val since = System.currentTimeMillis() - FRESH_WINDOW_MS
+                        val next = profiles.value
+                            .filter { it.isEnabled && it.id != profileId && it.id !in chainedIds }
+                            .mapNotNull { p ->
+                                val n = try { serverDao.countFreshAlive(p.id, since) } catch (_: Exception) { Int.MAX_VALUE }
+                                if (n < PER_SUB_FRESH_MIN) p to n else null
                             }
-                            if (next != null) {
-                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: ${profileId} has 0 alive — trying ${next.name} [${next.id}]")
-                                probeProfileServers(next.id, timeoutMs, autoSelectFastest, isAuto, chainedIds + profileId)
-                            } else {
-                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: no more enabled subs after $profileId")
-                            }
+                            .minWithOrNull(compareBy({ it.second }, { lastProbeAtMap[it.first.id] ?: 0L }))
+                            ?.first
+                        if (next != null) {
+                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: filling ${next.name} [${next.id}]")
+                            probeProfileServers(next.id, timeoutMs, autoSelectFastest, isAuto, chainedIds + profileId)
+                        } else {
+                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: quotas met after $profileId — done")
                         }
                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto chain failed: ${e.message}")

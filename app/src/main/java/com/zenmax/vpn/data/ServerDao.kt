@@ -167,4 +167,8 @@ interface ServerDao {
     /** Alive count for auto multi-sub chaining (zero alive = try next sub). */
     @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0")
     suspend fun countAlive(profileId: Long): Int
+
+    /** Fresh-alive count (recently proven) — background-fill quota per sub. */
+    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0 AND s.latencyTestedAt >= :sinceMs")
+    suspend fun countFreshAlive(profileId: Long, sinceMs: Long): Int
 }

@@ -52,6 +52,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
+    /** User taps disconnect here — auto-start stays quiet shortly after. */
+    @Volatile var lastUserDisconnectMs = 0L
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {

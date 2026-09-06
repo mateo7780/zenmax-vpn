@@ -105,16 +105,14 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
         // Scenario 1: Auto OFF->ON while VPN already Connected
         if (!wasAuto && isAutoEnabled && isConnected) {
-            val pid = profilesVm.nextAutoProfileId() ?: active.id
-            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected -> probing [$pid]")
-            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
+            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected")
+            profilesVm.ensureCoverage("scenario-1")
             return@LaunchedEffect
         }
-        // Scenario 3: VPN OFF->ON while Auto ON
+        // Scenario 3: VPN OFF->ON while Auto ON (also the post-connect fill)
         if (!wasConnected && isConnected && isAutoEnabled) {
-            val pid = profilesVm.nextAutoProfileId() ?: active.id
-            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON -> probing [$pid]")
-            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
+            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON")
+            profilesVm.ensureCoverage("scenario-3")
         }
     }
 
@@ -133,10 +131,19 @@ fun NavigationRoot(app: ZenMaxApplication) {
             profilesVm.clearAutoTarget()
             // Cross-sub rescue: selected is dead/stale and a verified winner
             // (possibly from another sub) arrived -> select + reload in place
-            // (TUN kept, ~1s). Healthy selected -> core pool owns it, do nothing.
+            // (TUN kept, ~1s). Healthy selected -> core pool owns it, unless
+            // the winner is better-REAL (margin + cooldown) -> reload anyway.
             val nowA = System.currentTimeMillis()
             val sel = servers.firstOrNull { it.isSelected }
             if (sel != null && sel.isAliveFresh(nowA)) {
+                val w = servers.firstOrNull { it.id == t.id }
+                if (w != null && w.isAliveFresh(nowA) && (sel.latencyMs - w.latencyMs) >= 40 &&
+                    nowA - serversVm.lastSwitchMs > 60_000
+                ) {
+                    LogCollector.i("AutoSwap", "better-real ${w.name} (${w.latencyMs}ms) vs ${sel.name} (${sel.latencyMs}ms) — reload")
+                    serversVm.selectServer(t, isAuto = true)
+                    return@LaunchedEffect
+                }
                 LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
                 return@LaunchedEffect
             }
@@ -146,6 +153,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
         // Tunnel in flight — keep the target, settle on next state change.
         if (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting) return@LaunchedEffect
+        // Item 9: user just killed the tunnel — don't resurrect for a minute.
+        if (System.currentTimeMillis() - vpnVm.lastUserDisconnectMs < 60_000) {
+            LogCollector.i("AutoSwap", "auto-start suppressed — recent user disconnect")
+            return@LaunchedEffect
+        }
         profilesVm.clearAutoTarget()
         serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
         if (android.net.VpnService.prepare(ctx) != null) return@LaunchedEffect // no VPN permission yet — user taps once
@@ -158,37 +170,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
         serversVm.connectToServer(t)
     }
-    // Manual post-connect check: optimistic connect, then verify.
-    // Auto never drops (no code path disconnects a live auto tunnel).
-    // Tolerant: weak signal causes transient fails/timeouts — ONE bad sample
-    // must NOT drop a working manual tunnel. Drop only after 3 consecutive
-    // CLEAN fails (card now 0); timeout-ambiguous (card untouched) keeps it.
-    LaunchedEffect(isConnected) {
-        if (!isConnected) return@LaunchedEffect
-        if (isAutoEnabled || com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        val cur = servers.firstOrNull { it.isSelected } ?: return@LaunchedEffect
-        var cleanFails = 0
-        repeat(3) { attempt ->
-            if (attempt > 0) kotlinx.coroutines.delay(5000)
-            if (com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-            if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return@LaunchedEffect
-            val ok = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
-            if (ok) {
-                LogCollector.i("ManualCheck", "${cur.name} alive on attempt ${attempt + 1} — keeping tunnel")
-                return@LaunchedEffect
-            }
-            val card = serversVm.servers.value.firstOrNull { it.id == cur.id }
-            if (card != null && card.latencyMs > 0) {
-                LogCollector.i("ManualCheck", "${cur.name} ambiguous (timeout?) — keeping tunnel")
-                return@LaunchedEffect
-            }
-            cleanFails++
-            LogCollector.w("ManualCheck", "${cur.name} clean fail $cleanFails/3")
-        }
-        LogCollector.w("ManualCheck", "${cur.name} dead 3x — dropping")
-        try { ctx.startService(com.zenmax.vpn.service.ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
-        vpnVm.setFailed("سرور جواب نداد")
-    }
+    // Manual post-connect check: REMOVED per user rule — a manual tunnel
+    // lives until the user kills it. No verify, no auto-drop, no Toast.
+    // (Single-card tests still score/display; they never touch the tunnel.)
     // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
     // fallback (fork without totals). Confirm cheaply on the selected server
     // only — dead (card now 0) chains a multi-sub probe; timeout-ambiguous
