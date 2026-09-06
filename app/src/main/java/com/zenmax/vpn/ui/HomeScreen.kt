@@ -138,6 +138,23 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
+    // Permission-grant signal: launcher can't call checkAndConnect directly
+    // (local forward refs), so it bumps this and the effect below runs it.
+    var permissionGrantNonce by remember { mutableStateOf(0) }
+
+    // Declared before openVpnOrPermission (local vals can't forward-ref).
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
+        if (result.resultCode == Activity.RESULT_OK) {
+            LogCollector.i("HomeScreen", "VPN permission GRANTED — running connect flow")
+            permissionGrantNonce++
+        } else {
+            LogCollector.w("HomeScreen", "VPN permission DENIED by user")
+            Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
         val proto = when (s.normalizedProtocol.lowercase()) {
@@ -361,18 +378,8 @@ fun HomeScreen(
         }
     }
 
-    // Declared after checkAndConnect (local funs can't forward-reference).
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        LogCollector.i("HomeScreen", "VPN permission result: resultCode=${result.resultCode}")
-        if (result.resultCode == Activity.RESULT_OK) {
-            LogCollector.i("HomeScreen", "VPN permission GRANTED — running connect flow")
-            checkAndConnect()
-        } else {
-            LogCollector.w("HomeScreen", "VPN permission DENIED by user")
-            Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
-        }
+    LaunchedEffect(permissionGrantNonce) {
+        if (permissionGrantNonce > 0) checkAndConnect()
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
