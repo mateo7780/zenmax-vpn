@@ -289,16 +289,18 @@ class SingBoxManager(private val context: Context) {
             })
         })
 
-        // Outbounds: proxy (+ optional server pool behind a `selector`) + direct + block.
+        // Outbounds: proxy (+ optional Karing-style urltest pool) + direct + block.
         config.put("outbounds", JSONArray().apply {
             val pool = allServers.ifEmpty { listOf(server) }
             if (pool.size > 1) {
-                // Selector pool — stable tags so hot-swap tag lookup
-                // is order-independent (pool is re-sorted by ping at switch time).
+                // Karing/mihomo model: the LIVE config carries a urltest group.
+                // The core health-checks members on `interval` and sends traffic
+                // to the fastest ALIVE node — switching happens INSIDE the core,
+                // no teardown, no app-side state. Launched server is first so
+                // first traffic flows even before the first round completes.
                 val memberTags = mutableListOf<String>()
                 val seenTags = HashSet<String>()
                 val launchedTag = stableTag(server)
-                // Ensure launched server is first — sing-box falls back to first outbound if default lookup fails
                 val orderedPool = pool.sortedWith(compareBy { if (stableTag(it) == launchedTag) 0 else 1 })
                 for (s in orderedPool) {
                     val tag = stableTag(s)
@@ -317,13 +319,21 @@ class SingBoxManager(private val context: Context) {
                     memberTags.add(0, launchedTag)
                 }
                 put(JSONObject().apply {
-                    put("type", "selector")
+                    put("type", "urltest")
                     put("tag", "proxy") // route/DNS already point at tag "proxy" — unchanged semantics
                     put("outbounds", JSONArray(memberTags))
-                    put("default", launchedTag)
-                    put("interrupt_exist_connections", true)
+                    put("url", "https://www.gstatic.com/generate_204")
+                    // Interval only IMPROVES selection (find faster). Dead-node
+                    // failover is dial-driven: DialContext failure deletes the
+                    // member's history -> next Select() skips it instantly
+                    // (verified in sing-box protocol/group/urltest.go).
+                    put("interval", "5m")
+                    put("idle_timeout", "30m")
+                    put("tolerance", 50)
+                    // Seamless: existing connections stay on the old node until they die
+                    put("interrupt_exist_connections", false)
                 })
-                LogCollector.i(TAG, "Selector pool: ${memberTags.size} unique, default=$launchedTag")
+                LogCollector.i(TAG, "URLTest pool: ${memberTags.size} unique, first=$launchedTag (core-side hot select)")
             } else {
                 put(buildOutbound(server, enableFragment, enableDpiBypass))
             }

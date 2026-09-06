@@ -104,13 +104,25 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         val vm = vpnVm ?: return
         vm.setConnecting()
         try {
-            val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), emptyList())
+            // Auto path carries the same proven pool as the Home button:
+            // live config gets a urltest group -> core-side hot select.
+            val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
+            val pool = if (auto) {
+                val all = servers.value
+                all.asSequence()
+                    .filter { it.id != server.id && !it.isFakeInfo() && it.latencyMs > 0 }
+                    .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs })
+                    .take(POOL_CAP - 1)
+                    .map { toVpnServer(it) }
+                    .toList()
+            } else emptyList()
+            val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), pool)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(ctx, intent)
             } else {
                 ctx.startService(intent)
             }
-            LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port})")
+            LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) pool=${pool.size}")
         } catch (e: Exception) {
             LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
             vm.setFailed(e.message ?: "connect failed")
@@ -124,6 +136,13 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** Persistent success rate for pool ranking (0.5 neutral for untested). Never throws. */
+    fun successRate(s: Server): Double = try {
+        Repository(db, ctx).successRate(s)
+    } catch (_: Exception) {
+        0.5
     }
 
     /** Single-server UI testing set (spinner on that card). */
@@ -214,7 +233,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
-        private const val POOL_CAP = 300
+        private const val POOL_CAP = 50
         /** After a manual tap, Auto must not override for this long. */
         const val MANUAL_COOLDOWN_MS = 15_000L
     }

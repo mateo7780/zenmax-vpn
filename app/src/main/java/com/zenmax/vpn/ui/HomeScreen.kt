@@ -78,8 +78,8 @@ private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
     if (cleaned.length >= 2) return cleaned
     return s.address
 }
-/** Max servers in the hot-swap selector pool (config size guard). */
-private const val POOL_CAP = 300
+/** Max servers in the core-side urltest pool (config size + health-check cost guard). */
+private const val POOL_CAP = 50
 
 @Composable
 fun HomeScreen(
@@ -201,10 +201,19 @@ fun HomeScreen(
         connectedServerId = server.id
         vpnVm.setConnecting()
         val vpnServer = toVpnServer(server)
-        // Selector pool: all alive/latency-known servers of enabled profiles first,
-        // then the rest — enables Karing-style hot-swap without tunnel restart.
-        // Capped to keep config size sane.
-        val pool = emptyList<SingBoxManager.VpnServer>() // no selector pool — clean single outbound per user request
+        // Karing/mihomo model: in AUTO mode the connect intent carries a pool of
+        // proven servers; the LIVE config then holds a urltest group and the
+        // CORE picks/hot-switches inside the tunnel (no teardown, no button
+        // state churn). Manual mode keeps the clean single outbound.
+        val pool = if (autoEnabled) {
+            servers.asSequence()
+                .filter { it.id != server.id && !it.isFakeInfo() && it.latencyMs > 0 }
+                .sortedWith(compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
+                    .thenBy { it.latencyMs })
+                .take(POOL_CAP - 1)
+                .map { toVpnServer(it) }
+                .toList()
+        } else emptyList()
         val intent = ZenVpnService.connectIntent(ctx, vpnServer, pool)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
