@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -72,12 +73,14 @@ fun ProfilesScreen(
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    // Scroll-to-active: flat LazyColumn index of the selected server per profile.
-    // Declared after sortByPingEnabled (used in ordering below).
+    // Scroll-to-active: ONE global 🎯 button (TopAppBar), always visible when
+    // profiles exist and a server is selected — regardless of expansion.
+    // Tapping it expands the selected server's profile if collapsed, then
+    // scrolls to it. Flat LazyColumn index helper shared by UI + click path.
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val uiScope = rememberCoroutineScope()
-    val selectedIndexByProfile = remember(profiles, servers, expandedIds, sortByPingEnabled) {
-        val map = mutableMapOf<Long, Int>()
+    fun flatIndexOfSelected(expanded: Set<Long>): Int? {
+        val sel = servers.firstOrNull { it.isSelected } ?: return null
         var idx = 0
         for (profile in profiles) {
             val ps = servers.filter { it.profileId == profile.id }
@@ -85,16 +88,19 @@ fun ProfilesScreen(
                 ps.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
             } else ps.sortedBy { it.id }
             idx++ // profile header
-            if (expandedIds.contains(profile.id)) {
-                if (ps.isEmpty()) idx++ // empty placeholder
-                else {
-                    val pos = ordered.indexOfFirst { it.isSelected }
-                    if (pos >= 0) map[profile.id] = idx + pos
+            if (expanded.contains(profile.id)) {
+                if (ps.isEmpty()) {
+                    idx++ // empty placeholder
+                } else {
+                    if (profile.id == sel.profileId) {
+                        val pos = ordered.indexOfFirst { it.id == sel.id }
+                        return if (pos >= 0) idx + pos else null
+                    }
                     idx += ordered.size
                 }
             }
         }
-        map
+        return null
     }
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
@@ -103,9 +109,16 @@ fun ProfilesScreen(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
-                    val globalSelectedIdx = selectedIndexByProfile.values.minOrNull()
-                    if (globalSelectedIdx != null) {
-                        IconButton(onClick = { uiScope.launch { listState.animateScrollToItem(globalSelectedIdx) } }) { Text("🎯") }
+                    if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
+                        IconButton(onClick = {
+                            val sel = servers.firstOrNull { it.isSelected } ?: return@IconButton
+                            val expanded = if (expandedIds.contains(sel.profileId)) expandedIds else expandedIds + sel.profileId
+                            expandedIds = expanded
+                            uiScope.launch {
+                                kotlinx.coroutines.delay(200) // let expansion recompose
+                                flatIndexOfSelected(expanded)?.let { listState.animateScrollToItem(it) }
+                            }
+                        }) { Text("🎯") }
                     }
                     if (isProbing) {
                         FilledTonalButton(onClick = { profilesVm.cancelProbe() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("× لغو") }
@@ -292,10 +305,24 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onS
 fun AddProfileDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Add Profile") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Subscription URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("Subscription URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                // Explicit paste: long-press menu is unreliable on some ROMs
+                // (shows copy/cut but no paste). This always works in foreground.
+                trailingIcon = {
+                    IconButton(onClick = {
+                        clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
+                    }) { Icon(Icons.Filled.ContentPaste, contentDescription = "Paste") }
+                }
+            )
         }
     }, confirmButton = { TextButton(onClick = { onConfirm(name.ifEmpty { "Profile" }, url) }, enabled = url.isNotBlank()) { Text("Add") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
@@ -304,10 +331,22 @@ fun AddProfileDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit)
 fun EditProfileDialog(profile: Profile, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
     var name by remember { mutableStateOf(profile.name) }
     var url by remember { mutableStateOf(profile.url) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Edit Profile") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
+                    }) { Icon(Icons.Filled.ContentPaste, contentDescription = "Paste") }
+                }
+            )
         }
     }, confirmButton = { TextButton(onClick = { onConfirm(name, url) }) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
