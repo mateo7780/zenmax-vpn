@@ -262,7 +262,7 @@ class LibboxRunner(
      * sub): same TUN fd, new outbounds; old connections die, new ones flow.
      * checkConfig runs FIRST so a bad config never kills a working engine.
      */
-    fun reload(configJson: String): Result<Unit> = try {
+    fun reload(configJson: String): Result<Unit> {
         val cs = commandServer ?: return Result.failure(IllegalStateException("No command server"))
         if (!running.get()) return Result.failure(IllegalStateException("Engine not running"))
         try {
@@ -271,12 +271,14 @@ class LibboxRunner(
             LogCollector.e(TAG, "reload refused — bad config: ${e.message}")
             return Result.failure(e)
         }
-        cs.startOrReloadService(configJson, OverrideOptions())
-        LogCollector.i(TAG, "Engine reloaded in place (${configJson.length} bytes)")
-        Result.success(Unit)
-    } catch (e: Exception) {
-        LogCollector.e(TAG, "reload FAILED: ${e.message}")
-        Result.failure(e)
+        return try {
+            cs.startOrReloadService(configJson, OverrideOptions())
+            LogCollector.i(TAG, "Engine reloaded in place (${configJson.length} bytes)")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "reload FAILED: ${e.message}")
+            Result.failure(e)
+        }
     }
 
     fun isRunning(): Boolean = running.get()

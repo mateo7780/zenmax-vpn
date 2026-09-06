@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -388,7 +390,7 @@ class ZenVpnService : VpnService() {
             var lastMoveMs = 0L
             var suspectSentMs = 0L
             var loggedAvail: Boolean? = null
-            while (kotlinx.coroutines.isActive) {
+            while (isActive) {
                 kotlinx.coroutines.delay(15_000)
                 val mgr = singBoxManager ?: break
                 if (mgr.isRunning() != true) break
