@@ -7,11 +7,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.ZenVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Single source of truth for VPN connection state.
@@ -34,6 +36,10 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow<VpnState>(VpnState.Disconnected)
     val state: StateFlow<VpnState> = _state.asStateFlow()
+
+    // Another app's VPN is up (ours isn't) — Home shows a hint.
+    private val _otherVpnActive = MutableStateFlow(false)
+    val otherVpnActive: StateFlow<Boolean> = _otherVpnActive.asStateFlow()
 
     val isConnected: Boolean get() = _state.value is VpnState.Connected
     val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting || _state.value is VpnState.Switching
@@ -60,6 +66,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (_state.value is VpnState.Disconnected) lastDisconnectMs = System.currentTimeMillis()
             LogCollector.i("VpnViewModel", "broadcast $status ($msg) $prev -> ${_state.value}")
+            if (_state.value is VpnState.Connected) _otherVpnActive.value = false
         }
     }
 
@@ -75,6 +82,32 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.i("VpnViewModel", "registered for ${ZenVpnService.BROADCAST_STATUS}")
         } catch (e: Exception) {
             LogCollector.e("VpnViewModel", "registerReceiver failed: ${e.message}")
+        }
+        // Launch reconciliation: our state is in-memory and dies with the
+        // activity — but the tunnel service may have outlived it. Adopt the
+        // system truth instead of lying Disconnected while traffic flows.
+        viewModelScope.launch {
+            try {
+                val appCtx = getApplication<Application>()
+                val svcRunning = ZenVpnService.isRunning(appCtx)
+                val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val vpnUp = cm.getNetworkCapabilities(cm.activeNetwork)
+                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                when {
+                    svcRunning && vpnUp -> {
+                        _state.value = VpnState.Connected
+                        _otherVpnActive.value = false
+                        LogCollector.i("VpnViewModel", "reconcile: our tunnel alive — adopting Connected")
+                    }
+                    !svcRunning && vpnUp -> {
+                        _otherVpnActive.value = true
+                        LogCollector.i("VpnViewModel", "reconcile: foreign VPN active — hinting")
+                    }
+                    else -> _otherVpnActive.value = false
+                }
+            } catch (e: Exception) {
+                LogCollector.w("VpnViewModel", "reconcile failed: ${e.message}")
+            }
         }
     }
 

@@ -76,6 +76,15 @@ class ZenVpnService : VpnService() {
         fun disconnectIntent(context: android.content.Context): Intent =
             Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
 
+        /** True while our tunnel service process is alive (any state). */
+        fun isRunning(context: android.content.Context): Boolean = try {
+            val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            @Suppress("DEPRECATION")
+            am.getRunningServices(Int.MAX_VALUE).any { it.service.className == ZenVpnService::class.java.name }
+        } catch (_: Exception) {
+            false
+        }
+
         /** Hot-swap intent: switch the LIVE tunnel to [server] without disconnecting. */
         fun switchServerIntent(
             context: android.content.Context,

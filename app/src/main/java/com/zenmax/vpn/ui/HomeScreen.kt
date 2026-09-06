@@ -94,6 +94,11 @@ fun HomeScreen(
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val isBusy = vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting
+    // Switching while the tunnel is up is NOT a busy state for the user:
+    // traffic flows, so the button stays a live Disconnect.
+    val liveTunnel = isConnected || vpnState is VpnViewModel.VpnState.Switching
+    val switchingLive = !isConnected && vpnState is VpnViewModel.VpnState.Switching
+    val otherVpn by vpnVm.otherVpnActive.collectAsState()
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
@@ -253,7 +258,9 @@ fun HomeScreen(
     fun disconnect() {
         pendingAutoProbe = false
         forceProbeId = null
-        if (!vpnVm.canAct()) {
+        // A live tunnel (Connected/Switching) must always be stoppable —
+        // the old canAct busy-block stranded users mid-switch.
+        if (vpnVm.state.value !is VpnViewModel.VpnState.Switching && !vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
         }
@@ -430,6 +437,7 @@ fun HomeScreen(
         Text("ZenMax VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         val statusText = when (vpnState) {
             is VpnViewModel.VpnState.Connected -> "Connected"
+            is VpnViewModel.VpnState.Switching -> "Connected"
             is VpnViewModel.VpnState.Connecting -> "Connecting..."
             is VpnViewModel.VpnState.Disconnecting -> "Disconnecting..."
             is VpnViewModel.VpnState.Failed -> "Failed"
@@ -437,6 +445,7 @@ fun HomeScreen(
         }
         val statusColor = when (vpnState) {
             is VpnViewModel.VpnState.Connected -> MaterialTheme.colorScheme.primary
+            is VpnViewModel.VpnState.Switching -> MaterialTheme.colorScheme.primary
             is VpnViewModel.VpnState.Connecting, is VpnViewModel.VpnState.Disconnecting -> MaterialTheme.colorScheme.secondary
             is VpnViewModel.VpnState.Failed -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -505,22 +514,30 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        if (isConnected) disconnect() else checkAndConnect()
+                        if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = !isBusy && !waitingLoad && !verifying,
+                    enabled = (!isBusy || switchingLive) && !waitingLoad && !verifying,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isConnected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy || waitingLoad || verifying) {
+                    if ((isBusy && !switchingLive) || waitingLoad || verifying) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Text(if (vpnState is VpnViewModel.VpnState.Connecting || verifying) "Connecting..." else if (waitingLoad) "Testing..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
-                        Text(if (isConnected) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
+                        Text(if (liveTunnel) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
                     }
+                }
+                if (switchingLive) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("بهینه‌سازی…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                }
+                if (otherVpn && !liveTunnel) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("یه VPN دیگه فعاله — با اتصال، اون قطع میشه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
         }
