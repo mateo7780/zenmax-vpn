@@ -13,7 +13,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -318,9 +317,9 @@ fun AddProfileDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit)
                 // Explicit paste: long-press menu is unreliable on some ROMs
                 // (shows copy/cut but no paste). This always works in foreground.
                 trailingIcon = {
-                    IconButton(onClick = {
+                    TextButton(onClick = {
                         clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
-                    }) { Icon(Icons.Filled.ContentPaste, contentDescription = "Paste") }
+                    }) { Text("Paste", style = MaterialTheme.typography.labelMedium) }
                 }
             )
         }
@@ -342,9 +341,9 @@ fun EditProfileDialog(profile: Profile, onDismiss: () -> Unit, onConfirm: (Strin
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
-                    IconButton(onClick = {
+                    TextButton(onClick = {
                         clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
-                    }) { Icon(Icons.Filled.ContentPaste, contentDescription = "Paste") }
+                    }) { Text("Paste", style = MaterialTheme.typography.labelMedium) }
                 }
             )
         }
