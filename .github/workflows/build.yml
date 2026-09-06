@@ -56,9 +56,10 @@ jobs:
         with:
           name: zenmax-vpn-release-apk
           path: app/build/outputs/apk/release/*.apk
-          # Low retention: ~40 runs/day x 30MB blows the 500MB quota.
+          # Low retention: high build volume x 30MB blows the 500MB quota.
           # Latest green APK is what gets installed; history lives in git.
-          retention-days: 2
+          # A daily prune job keeps only the newest few (see cron).
+          retention-days: 1
           if-no-files-found: warn
 
       - name: Upload build reports on failure
