@@ -158,22 +158,36 @@ fun NavigationRoot(app: ZenMaxApplication) {
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
         serversVm.connectToServer(t)
     }
-    // Manual post-connect check: optimistic connect, then verify once.
-    // Auto is covered by scenario 3 + gate winner; manual has no auto-switch,
-    // so a dead server is dropped honestly instead of fake-Connected.
+    // Manual post-connect check: optimistic connect, then verify.
+    // Auto never drops (no code path disconnects a live auto tunnel).
+    // Tolerant: weak signal causes transient fails/timeouts — ONE bad sample
+    // must NOT drop a working manual tunnel. Drop only after 3 consecutive
+    // CLEAN fails (card now 0); timeout-ambiguous (card untouched) keeps it.
     LaunchedEffect(isConnected) {
         if (!isConnected) return@LaunchedEffect
         if (isAutoEnabled || com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
         val cur = servers.firstOrNull { it.isSelected } ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(1500) // let TUN settle
-        if (com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return@LaunchedEffect
-        val ok = try { serversVm.quickVerify(cur.id) } catch (_: Exception) { false }
-        if (!ok) {
-            LogCollector.w("ManualCheck", "${cur.name} dead after connect — dropping")
-            try { ctx.startService(com.zenmax.vpn.service.ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
-            vpnVm.setFailed("سرور جواب نداد")
+        var cleanFails = 0
+        repeat(3) { attempt ->
+            if (attempt > 0) kotlinx.coroutines.delay(5000)
+            if (com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
+            if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return@LaunchedEffect
+            val ok = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
+            if (ok) {
+                LogCollector.i("ManualCheck", "${cur.name} alive on attempt ${attempt + 1} — keeping tunnel")
+                return@LaunchedEffect
+            }
+            val card = serversVm.servers.value.firstOrNull { it.id == cur.id }
+            if (card != null && card.latencyMs > 0) {
+                LogCollector.i("ManualCheck", "${cur.name} ambiguous (timeout?) — keeping tunnel")
+                return@LaunchedEffect
+            }
+            cleanFails++
+            LogCollector.w("ManualCheck", "${cur.name} clean fail $cleanFails/3")
         }
+        LogCollector.w("ManualCheck", "${cur.name} dead 3x — dropping")
+        try { ctx.startService(com.zenmax.vpn.service.ZenVpnService.disconnectIntent(ctx)) } catch (_: Exception) {}
+        vpnVm.setFailed("سرور جواب نداد")
     }
     // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
     // fallback (fork without totals). Confirm cheaply on the selected server
