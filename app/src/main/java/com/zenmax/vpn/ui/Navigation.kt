@@ -99,7 +99,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
         // Fresh results (<30s since last probe start) — skip, avoids a second
         // full probe right after an auto-probe auto-connected us.
-        if (System.currentTimeMillis() - profilesVm.lastProbeStartMs < 30_000) {
+        if (System.currentTimeMillis() - profilesVm.lastProbeStartMs < 10_000) {
             LogCollector.i("AutoProbe", "Fresh probe (<30s) — skip auto-probe for ${active.name}")
             return@LaunchedEffect
         }
@@ -181,7 +181,14 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running")
+            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running, will retry after probe")
+            // low-risk retry: schedule one more confirm after probe likely finishes (15s)
+            try {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                    kotlinx.coroutines.delay(15_000)
+                    if (profilesVm.probingProfileIds.value.isEmpty()) confirmCurrentAndChain("$src-retry")
+                }
+            } catch (_: Exception) {}
             return
         }
         val cur = servers.firstOrNull { it.isSelected } ?: return

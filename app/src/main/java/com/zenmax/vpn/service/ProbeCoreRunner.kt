@@ -96,9 +96,14 @@ class ProbeCoreRunner(private val context: Context) {
         private val fullStartMutex = Mutex()
 
         suspend fun <T> use(ctx: Context, config: String, block: suspend (ProbeCoreRunner) -> T): T {
+            // OOM guard (#3): when VPN tunnel is up, cap to 1 probe core — 3+VPN = 4 engines = LMK kill on 3GB RAM
+            val vpnUp = try { ZenVpnService.isRunning(ctx) } catch (_: Exception) { false }
             val slot = synchronized(poolLock) {
                 val now = System.currentTimeMillis()
-                val found = slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() }
+                val found = if (vpnUp && slots.isNotEmpty()) {
+                    // Reuse the single live slot deterministically — no new cores while VPN holds RAM
+                    slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() } ?: slots.minByOrNull { it.lastUseMs }!!
+                } else slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() }
                     ?: run {
                         if (slots.size < POOL_SIZE) {
                             Slot(ProbeCoreRunner(ctx.applicationContext)).also { slots.add(it) }
@@ -140,6 +145,16 @@ class ProbeCoreRunner(private val context: Context) {
                 }
             }
             LogCollector.i(TAG, "probe pool closed")
+            try { cleanupOldProbeCaches() } catch (_: Exception) {}
+        }
+        private fun cleanupOldProbeCaches() {
+            try {
+                val dir = java.io.File("/data/data/com.zenmax.vpn/cache")
+                // fallback: use app context cache via last slot if possible; else scan via file list
+                val files = dir.listFiles()?.filter { it.name.startsWith("probe-cache-") } ?: return
+                val cutoff = System.currentTimeMillis() - 60*60*1000L
+                for (f in files) if (f.lastModified() < cutoff) try { f.delete() } catch (_: Exception) {}
+            } catch (_: Exception) {}
         }
     }
 
@@ -243,7 +258,14 @@ class ProbeCoreRunner(private val context: Context) {
     fun emergencyStop() {
         try { stopCore() } catch (_: Exception) {}
         activeConfig = null
+        try {
+            // best-effort delete own probe-cache file if it exists (leak fix #17)
+            val c = activeProbeCachePath
+            if (c != null) try { java.io.File(c).delete() } catch (_: Exception) {}
+            activeProbeCachePath = null
+        } catch (_: Exception) {}
     }
+    @Volatile private var activeProbeCachePath: String? = null
 
     @Volatile private var activeConfig: String? = null
 
@@ -467,6 +489,7 @@ class ProbeCoreRunner(private val context: Context) {
             // sing-box 1.14 still touches the global workingPath and can hit the
             // VPN-held file lock. Use a per-probe isolated path + disabled.
             val probeCachePath = java.io.File(context.cacheDir, "probe-cache-${System.currentTimeMillis()}.db").absolutePath
+            try { activeProbeCachePath = probeCachePath } catch (_: Exception) {}
             put("experimental", JSONObject().apply {
                 put("cache_file", JSONObject().apply {
                     put("enabled", false)

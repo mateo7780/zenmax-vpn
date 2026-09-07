@@ -262,7 +262,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // Clear previous probing set except new one, and clear testing flags
                 try { serverDao.clearAllTesting() } catch (_: Exception) {}
                 // Give core 150ms to stop
-                kotlinx.coroutines.delay(150)
+                kotlinx.coroutines.delay(300)
             }
             if (!shouldRun) {
                 if (!shouldCancelManual) {
@@ -388,7 +388,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                     .minByOrNull { it.latencyMs }
                             } else null
                             val nowMs = System.currentTimeMillis()
-                            val tierA = best != null && aliveIds.size >= 5 && best.latencyMs <= 2000
+                            val tierA = best != null && aliveIds.size >= 3 && best.latencyMs <= 2000
                             val tierB = best != null && aliveIds.size >= 3 && nowMs - stage1StartMs > 12_000
                             if (best != null && (tierA || tierB) && aliveIds.size >= earlyAttemptedAt + 3) {
                                     earlyAttemptedAt = aliveIds.size

@@ -44,9 +44,9 @@ class SubscriptionParser(
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
 
-        // Try base64 decode detection: decode entire body; if result contains known schemes, use it.
+        // Try base64 decode detection: only use decoded if it looks like a real subscription (contains :// and has multiple lines or is longer)
         val decoded = tryBase64Decode(text)
-        val candidate = if (decoded != null && containsShareLink(decoded)) decoded else text
+        val candidate = if (decoded != null && containsShareLink(decoded) && decoded.length > 50 && decoded.contains("://")) decoded else text
 
         // Split into lines, parse each
         val lines = candidate.lines()

@@ -218,7 +218,7 @@ class Repository(
         val (fresh, stale) = realServers.partition { s ->
             if (s.id == selId) false
             else if (s.latencyMs < 0) false
-            else if (s.latencyMs > 0 && s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 300_000) true
+            else if (s.latencyMs > 0 && s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 60_000) true
             else nowMs - s.latencyTestedAt < 15_000
         }
         for (f in fresh) {
@@ -278,15 +278,16 @@ class Repository(
         val openIds = tcpPrescreen(remaining)
         val (toProbe, tcpDead) = remaining.partition { it.id in openIds }
         if (tcpDead.isNotEmpty()) {
-            LogCollector.i("Repository", "probe: TCP pre-screen dropped ${tcpDead.size}/${remaining.size} dead")
-            // Batched writes + yields: hundreds of dead in ONE transaction =
-            // ONE Flow emission = counter jumps 0->800. Batches stream it.
+            LogCollector.i("Repository", "probe: TCP pre-screen undecided ${tcpDead.size}/${remaining.size} (neutral, pass-2 will decide)")
             for (batch in tcpDead.chunked(50)) {
                 db.withTransaction {
-                    for (d in batch) serverDao.updateProbeResult(d.id, 0, nowMs, "tcp-screen")
+                    for (d in batch) {
+                        serverDao.updateProbeTimeout(d.id, nowMs, "tcp-screen")
+                        undecidedIds.add(d.id)
+                    }
                 }
                 for (d in batch) {
-                    onProgress(ProbeResult(d.id, 0, true, "tcp refused"))
+                    onProgress(ProbeResult(d.id, 0, true, "no result (timeout)"))
                 }
                 kotlinx.coroutines.yield()
             }
@@ -608,9 +609,9 @@ class Repository(
         }
     }
 
-    /** Persistent success rate 0..1; new servers (0 runs) get 0.5 neutral so they keep their chance. */
+    /** Persistent success rate 0..1; new servers (0 runs) get 0.45 neutral — slightly below failed-once, above dead. */
     fun successRate(s: Server): Double =
-        if (s.probeRuns <= 0) 0.5 else s.probeWins.toDouble() / s.probeRuns.toDouble()
+        if (s.probeRuns <= 0) 0.45 else s.probeWins.toDouble() / s.probeRuns.toDouble()
 
     /** Timeout means "unknown", not dead. RST/refused/failed-connect means dead.
      * NOTE: deepInspect rewrites pure timeouts as "timeout/RST" and refusals as
@@ -620,7 +621,8 @@ class Repository(
         val e = err.lowercase()
         if (e.contains("refused") || e.contains("failed to connect")) return false
         if (e == "rst/timeout") return false
-        return e.contains("timeout") || e.contains("timed out") || e.contains("no result")
+        // "deadline", "context deadline" are Go timeout signals — treat as unknown, not dead
+        return e.contains("timeout") || e.contains("timed out") || e.contains("no result") || e.contains("deadline") || e.contains("context canceled")
     }
 
     // ── Helpers ─────────────────────────────────────────────────

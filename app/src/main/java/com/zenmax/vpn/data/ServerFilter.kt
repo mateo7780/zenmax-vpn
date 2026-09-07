@@ -9,11 +9,13 @@ package com.zenmax.vpn.data
 private val FAKE_HOST_SET = setOf("127.0.0.1", "0.0.0.0", "::1", "::", "localhost")
 
 fun Server.isFakeInfo(): Boolean {
-    // Only dummy hosts are hard fake — name alone never blocks a connect
     val h = host.trim().lowercase()
     if (h in FAKE_HOST_SET) return true
-    // Also catch hosts that are obviously not routable
-    if (h == "127.0.0.1" || h.startsWith("127.")) return true
+    if (h.startsWith("127.") || h.startsWith("::ffff:127.") || h == "localhost" || h.endsWith(".localhost") || h == "localhost.localdomain") return true
+    if (h.startsWith("10.") && host.count { it == '.' } == 3) {
+        // 10/8 is private but routable — NOT fake; keep as connectable
+    }
+    // 0.0.0.0/:: already in set; keep strict
     return false
 }
 
