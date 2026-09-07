@@ -275,26 +275,6 @@ fun HomeScreen(
         }
     }
 
-    /** Permission gate shared by every connect path: dialog or straight start. */
-    fun openVpnOrPermission(target: com.zenmax.vpn.data.Server) {
-        LogCollector.i("HomeScreen", "openVpnOrPermission: target=${target.name} auto=$autoEnabled")
-        val prepareIntent: android.content.Intent? = try {
-            VpnService.prepare(ctx)
-        } catch (e: Exception) {
-            LogCollector.e("HomeScreen", "VpnService.prepare() threw: ${e.message}", e)
-            null
-        }
-        if (prepareIntent != null) {
-            Toast.makeText(ctx, "VPN permission dialog opening...", Toast.LENGTH_SHORT).show()
-            try { vpnPermissionLauncher.launch(prepareIntent) } catch (e: Exception) {
-                LogCollector.e("HomeScreen", "Failed to launch VPN permission: ${e.message}", e)
-                Toast.makeText(ctx, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        } else {
-            startVpnService(target)
-        }
-    }
-
     fun checkAndConnect() {
         // Item 12: no internet at all (airplane/offline) -> refuse immediately.
         // No tests, no blind connect, no fake-Connected.
@@ -316,6 +296,23 @@ fun HomeScreen(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        // Fix D (permission FIRST): synchronous prepare check + instant dialog
+        // while the user is on screen. Tries run only after grant — requesting
+        // the dialog 7s later from a background coroutine hits a dead launcher.
+        val prepareIntent: android.content.Intent? = try {
+            VpnService.prepare(ctx)
+        } catch (e: Exception) {
+            LogCollector.e("HomeScreen", "VpnService.prepare() threw: ${e.message}", e)
+            null
+        }
+        if (prepareIntent != null) {
+            Toast.makeText(ctx, "VPN permission dialog opening...", Toast.LENGTH_SHORT).show()
+            try { vpnPermissionLauncher.launch(prepareIntent) } catch (e: Exception) {
+                LogCollector.e("HomeScreen", "Failed to launch VPN permission: ${e.message}", e)
+                Toast.makeText(ctx, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         // Item 5: optimistic connect. Manual -> selected, straight through.
         // Auto -> up to 3 launch tries (rate, ping, list order) via fast
         // verify (~2s each); then connect to the 4th (single) if all fail.
@@ -328,7 +325,7 @@ fun HomeScreen(
                 onNavigateToServers()
                 return
             }
-            openVpnOrPermission(target)
+            startVpnService(target)
             return
         }
         // Auto: pick ordered launch candidates (proven-first, never blind-list).
@@ -351,18 +348,24 @@ fun HomeScreen(
         val fresh = cands.firstOrNull { it.isAliveFresh(nowC) }
         if (fresh != null) {
             LogCollector.i("HomeScreen", "checkAndConnect: fresh ${fresh.name} — immediate connect")
-            openVpnOrPermission(fresh)
+            startVpnService(fresh)
             return
         }
-        // Launch tries: fast verify each (~2s), first pass wins. Repeat taps
-        // ignored while tries run (button shows Connecting via state).
+        // Launch tries: fast verify each, first pass wins. Repeat taps
+        // ignored while tries run (waitingLoad). Fix A: NO setConnecting()
+        // here — startVpnService owns the state, otherwise canAct() blocks
+        // our own start and the button spins forever.
         if (waitingLoad) return
         waitingLoad = true
-        vpnVm.setConnecting()
         uiScope.launch {
             try {
                 var launched: com.zenmax.vpn.data.Server? = null
                 for (c in cands.take(3)) {
+                    // Fix: auto turned off mid-tries -> abort, don't connect.
+                    if (!AppSettings.isAutoConnectEnabled(ctx)) {
+                        LogCollector.i("HomeScreen", "launch tries aborted — auto turned off")
+                        return@launch
+                    }
                     val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
                     if (ok) { launched = c; break }
                     LogCollector.i("HomeScreen", "launch try failed: ${c.name} — next")
@@ -371,7 +374,7 @@ fun HomeScreen(
                 // probably fine, only the tops died — don't queue a probe).
                 val target = launched ?: cands.getOrNull(3) ?: cands.first()
                 LogCollector.i("HomeScreen", "checkAndConnect: launching ${target.name} (verified=${launched != null})")
-                openVpnOrPermission(target)
+                startVpnService(target)
             } finally {
                 waitingLoad = false
             }

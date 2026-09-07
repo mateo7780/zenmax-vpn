@@ -199,7 +199,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
                 if (!ok) {
-                    _switchMessage.value = "سرور جواب نداد — failed"
+                    // Card tells dead from unknown (verifyAndProof marks 0 on
+                    // clean fail, touches nothing on timeout): don't call a
+                    // timeout "failed" — the user sees through it.
+                    val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
+                    _switchMessage.value = if (card != null && card.latencyMs <= 0) {
+                        "سرور جواب نداد — failed"
+                    } else {
+                        "timeout شد — معلوم نیست، دوباره تست بگیر"
+                    }
                 } else if (bytes <= 0) {
                     _switchMessage.value = "وصل شد ولی ترافیک رد نشد"
                 }
