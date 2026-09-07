@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
@@ -129,14 +128,14 @@ fun LogsScreen() {
                     }
                     // Save to file (system Save As — guaranteed on any ROM,
                     // unlike the share sheet which skips MIUI Files).
-                    IconButton(onClick = {
-                        val file = buildLogFile() ?: return@IconButton
+                    TextButton(onClick = {
+                        val file = buildLogFile() ?: return@TextButton
                         pendingSaveBody = file.second
                         try { saveLauncher.launch(file.first) } catch (e: Exception) {
                             Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }) {
-                        Icon(Icons.Default.Save, "Save logs")
+                        Text("Save", style = MaterialTheme.typography.labelLarge)
                     }
                     // Share sheet: header (date/version/device) + .txt file.
                     IconButton(onClick = {
