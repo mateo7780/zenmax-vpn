@@ -390,8 +390,12 @@ class ZenVpnService : VpnService() {
             var lastMoveMs = 0L
             var suspectSentMs = 0L
             var loggedAvail: Boolean? = null
+            var prevFailedFast = -1L
+            var prevClosed = -1L
+            var prevConnBytes = -1L
+            var loggedConn = false
             while (isActive) {
-                kotlinx.coroutines.delay(15_000)
+                delay(15_000)
                 val mgr = singBoxManager ?: break
                 if (mgr.isRunning() != true) break
                 val st = try { mgr.tunnelStatusFlow()?.value } catch (_: Exception) { null }
@@ -400,6 +404,34 @@ class ZenVpnService : VpnService() {
                     loggedAvail = st.trafficAvailable
                     LogCollector.i(TAG, "Watchdog live — trafficAvailable=${st.trafficAvailable}")
                 }
+                // Death wave (Connections API): several fast-dying closes in
+                // one tick = the tunnel is failing NOW, no 45s wait. Same
+                // cooldown as the freeze path. Needs prior traffic (else idle).
+                try {
+                    val cs = mgr.connStatsFlow()?.value
+                    if (cs != null) {
+                        if (!loggedConn) {
+                            loggedConn = true
+                            LogCollector.i(TAG, "Watchdog live — connection events flowing")
+                        }
+                        if (prevFailedFast >= 0 && lastMoveMs != 0L) {
+                            val dFailed = cs.failedFast - prevFailedFast
+                            val dClosed = cs.closed - prevClosed
+                            val dBytes = cs.bytes - prevConnBytes
+                            val nowW = System.currentTimeMillis()
+                            if ((dFailed >= 5 || (dClosed >= 10 && dBytes <= 0)) &&
+                                nowW - suspectSentMs > 600_000
+                            ) {
+                                suspectSentMs = nowW
+                                LogCollector.w(TAG, "Watchdog: death wave (fast=$dFailed closed=$dClosed bytes=$dBytes) — suspect dead tunnel")
+                                broadcastStatus("watchdog_suspect", "")
+                            }
+                        }
+                        prevFailedFast = cs.failedFast
+                        prevClosed = cs.closed
+                        prevConnBytes = cs.bytes
+                    }
+                } catch (_: Exception) {}
                 // Fork doesn't feed totals: app-side periodic verify owns it.
                 if (!st.trafficAvailable) break
                 val now = System.currentTimeMillis()

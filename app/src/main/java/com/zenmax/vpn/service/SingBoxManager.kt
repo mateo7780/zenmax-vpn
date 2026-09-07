@@ -697,6 +697,11 @@ class SingBoxManager(private val context: Context) {
             ?: Result.failure(IllegalStateException("Engine not running"))
     }
 
+    /** Live per-connection counters from the engine (death wave). Null when stopped. */
+    fun connStatsFlow(): kotlinx.coroutines.flow.StateFlow<LibboxRunner.ConnStats?>? {
+        synchronized(runnerLock) { return runner?.connStats }
+    }
+
     /** Live traffic snapshots from the engine (watchdog). Null when stopped. */
     fun tunnelStatusFlow(): kotlinx.coroutines.flow.StateFlow<LibboxRunner.TunnelStatus?>? {
         synchronized(runnerLock) { return runner?.status }

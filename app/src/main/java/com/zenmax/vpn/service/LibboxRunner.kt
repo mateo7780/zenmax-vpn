@@ -89,6 +89,23 @@ class LibboxRunner(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
 
+    /** Cumulative per-connection counters (copied primitives). failedFast =
+     * closed connections that carried <2KB total (handshake deaths, resets —
+     * the death-wave signal). Healthy closes carry real bytes. */
+    data class ConnStats(
+        val atMs: Long,
+        val opened: Long,
+        val closed: Long,
+        val failedFast: Long,
+        val bytes: Long,
+    )
+    private val _connStats = kotlinx.coroutines.flow.MutableStateFlow<ConnStats?>(null)
+    val connStats: kotlinx.coroutines.flow.StateFlow<ConnStats?> = _connStats
+    private var connOpened = 0L
+    private var connClosed = 0L
+    private var connFailedFast = 0L
+    private var connBytes = 0L
+
     /** Last outbound delays — writeOutbounds spam guard (log diffs only). */
     private val lastOutboundDelays = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
@@ -151,14 +168,55 @@ class LibboxRunner(
                 override fun setDefaultLogLevel(level: Int) {}
                 override fun initializeClashMode(m: io.nekohasekai.libbox.StringIterator, mode: String) {}
                 override fun updateClashMode(mode: String) {}
-                override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {}
+                override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {
+                    // Copy primitives out — proxies are native-owned. Closed
+                    // with ~0 bytes = died fast (error/reset), not a real close.
+                    try {
+                        val it = events.iterator()
+                        var opened = 0L
+                        var closed = 0L
+                        var failed = 0L
+                        var bytes = 0L
+                        while (it.hasNext()) {
+                            val ev = try { it.next() } catch (_: Exception) { break }
+                            val upD = try { ev.uplinkDelta } catch (_: Exception) { 0L }
+                            val downD = try { ev.downlinkDelta } catch (_: Exception) { 0L }
+                            val closedAt = try { ev.closedAt } catch (_: Exception) { 0L }
+                            bytes += upD + downD
+                            if (closedAt > 0) {
+                                closed++
+                                try {
+                                    val c = ev.connection
+                                    val total = (try { c.uplinkTotal } catch (_: Exception) { 0L }) +
+                                        (try { c.downlinkTotal } catch (_: Exception) { 0L })
+                                    if (total < 2048) failed++
+                                } catch (_: Exception) {
+                                    failed++
+                                }
+                            } else {
+                                opened++
+                            }
+                        }
+                        if (opened + closed > 0) {
+                            connOpened += opened
+                            connClosed += closed
+                            connFailedFast += failed
+                            connBytes += bytes
+                            _connStats.value = ConnStats(
+                                System.currentTimeMillis(), connOpened, connClosed, connFailedFast, connBytes
+                            )
+                        }
+                    } catch (_: Exception) {}
+                }
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
             // Subscribe to Group (selector state → writeGroups), Outbounds
-            // (delays → writeOutbounds) and Status (traffic totals → watchdog).
+            // (delays → writeOutbounds), Status (traffic totals → watchdog)
+            // and Connections (per-connection death wave → watchdog).
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroup)
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
             opts.addCommand(io.nekohasekai.libbox.Libbox.CommandStatus)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandConnections)
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client

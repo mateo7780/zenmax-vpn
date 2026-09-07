@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object LogCollector {
 
-    private const val MAX_ENTRIES = 2000
+    private const val MAX_ENTRIES = 5000
     private const val LOG_FILE = "zenmax.log"
 
     data class Entry(
@@ -66,11 +66,42 @@ object LogCollector {
     }
 
     private val fileLock = Any()
+
+    /** D-level noise that must never consume the buffer (chunk summaries and
+     * errors stay; these repeat per connection/member and drown real signal). */
+    private fun isLogSpam(level: String, msg: String): Boolean {
+        if (level != "D") return false
+        return SPAM_SUBSTRINGS.any { msg.contains(it) }
+    }
+
+    private val SPAM_SUBSTRINGS = listOf(
+        "connection download closed",
+        "connection upload finished",
+        "close http-client",
+        "XtlsPadding",
+        "Xtls Unpadding",
+        "XtlsFilterTls",
+        "XtlsRead",
+        "pre-match",
+        "found user id",
+        "found package name",
+        "found fakeip domain",
+        "inbound connection from",
+        "inbound connection to",
+        "unavailable:",
+        "dns: exchanged",
+        "dns: lookup domain",
+        "dns: lookup succeed",
+        "strategy rejected",
+        "dns: match",
+    )
+
     private fun add(level: String, tag: String, msg: String) {
         val entry = Entry(time = sdf.format(Date()), tag = tag, level = level, message = msg)
+        try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
+        if (level == "D" && (msg.startsWith("findConnectionOwner:") || isLogSpam(level, msg))) return
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)
-        try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
         synchronized(fileLock) {
             try {
                 val f = filesDir?.let { File(it, LOG_FILE) } ?: return
