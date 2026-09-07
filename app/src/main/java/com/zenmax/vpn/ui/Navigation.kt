@@ -181,14 +181,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running, will retry after probe")
-            // low-risk retry: schedule one more confirm after probe likely finishes (15s)
-            try {
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                    kotlinx.coroutines.delay(15_000)
-                    if (profilesVm.probingProfileIds.value.isEmpty()) confirmCurrentAndChain("$src-retry")
-                }
-            } catch (_: Exception) {}
+            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running")
             return
         }
         val cur = servers.firstOrNull { it.isSelected } ?: return
