@@ -278,6 +278,26 @@ fun HomeScreen(
         }
     }
 
+    /** No-server routing: Profiles (add/enable) or Servers (pick), with cause toast. */
+    fun routeNoServer() {
+        val anyProfile = profiles.isNotEmpty()
+        val anyEnabled = profiles.any { it.isEnabled }
+        when {
+            !anyProfile -> {
+                Toast.makeText(ctx, "پروفایل اضافه کنید", Toast.LENGTH_LONG).show()
+                onNavigateToProfiles()
+            }
+            !anyEnabled -> {
+                Toast.makeText(ctx, "پروفایلی فعال نیست — یکی رو فعال کنید", Toast.LENGTH_LONG).show()
+                onNavigateToProfiles()
+            }
+            else -> {
+                Toast.makeText(ctx, "سرور انتخاب کنید", Toast.LENGTH_SHORT).show()
+                onNavigateToServers()
+            }
+        }
+    }
+
     fun checkAndConnect() {
         // Item 12: no internet at all (airplane/offline) -> refuse immediately.
         // No tests, no blind connect, no fake-Connected.
@@ -324,8 +344,7 @@ fun HomeScreen(
         if (!autoEnabled) {
             val target = effectiveServer
             if (target == null) {
-                Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
-                onNavigateToServers()
+                routeNoServer()
                 return
             }
             startVpnService(target)
@@ -343,8 +362,8 @@ fun HomeScreen(
             .take(4)
             .toList()
         if (cands.isEmpty()) {
-            Toast.makeText(ctx, "Select a server first", Toast.LENGTH_SHORT).show()
-            onNavigateToServers()
+            // No enabled servers at all: route by cause (add / enable / pick).
+            routeNoServer()
             return
         }
         // Fresh winner? Skip tries, connect at once.

@@ -75,8 +75,8 @@ fun LogsScreen() {
                     IconButton(onClick = { refreshTrigger++ }) {
                         Icon(Icons.Default.Refresh, "Refresh")
                     }
-                    // Copy all
-                    IconButton(onClick = {
+                    // Copy all (text button — Share icon belongs to share sheet now)
+                    TextButton(onClick = {
                         val allText = LogCollector.getAllFormatted()
                         if (allText.isBlank()) {
                             Toast.makeText(context, "No logs to copy", Toast.LENGTH_SHORT).show()
@@ -87,7 +87,47 @@ fun LogsScreen() {
                             Toast.makeText(context, "Logs copied (${entries.size} entries)", Toast.LENGTH_SHORT).show()
                         }
                     }) {
-                        Icon(Icons.Default.Share, "Copy all logs")
+                        Text("Copy", style = MaterialTheme.typography.labelLarge)
+                    }
+                    // Share sheet: header (date/version/device) + .txt file.
+                    IconButton(onClick = {
+                        try {
+                            val now = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
+                                .format(java.util.Date())
+                            val header = buildString {
+                                appendLine("ZenMax VPN logs — $now")
+                                appendLine("App v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                appendLine("Device ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+                                appendLine("Entries: ${entries.size}")
+                                appendLine("─".repeat(40))
+                            }
+                            val body = header + LogCollector.getAllFormatted()
+                            if (body.isBlank()) {
+                                Toast.makeText(context, "No logs to share", Toast.LENGTH_SHORT).show()
+                                return@IconButton
+                            }
+                            val dir = java.io.File(context.cacheDir, "logs").apply { mkdirs() }
+                            // Keep only the latest few files.
+                            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(3)
+                                ?.forEach { try { it.delete() } catch (_: Exception) {} }
+                            val file = java.io.File(dir, "zenmax-logs-$now.txt")
+                            file.writeText(body)
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context, "${context.packageName}.fileprovider", file
+                            )
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "ZenMax logs v${BuildConfig.VERSION_NAME}")
+                                putExtra(android.content.Intent.EXTRA_TEXT, body.take(100 * 1024))
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(send, "Share logs"))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Share failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, "Share logs")
                     }
                     // Clear
                     IconButton(onClick = {

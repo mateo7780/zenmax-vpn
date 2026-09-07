@@ -374,14 +374,21 @@ class ProbeCoreRunner(private val context: Context) {
                 }
                 override fun writeOutbounds(iterator: io.nekohasekai.libbox.OutboundGroupItemIterator) {
                     val list = mutableListOf<Pair<String, Int>>()
+                    val changed = mutableListOf<Pair<String, Int>>()
                     while (iterator.hasNext()) {
                         try {
                             val item = iterator.next()
                             list.add(item.tag to item.urlTestDelay)
-                            // Keep ConcurrentHashMap hot — O(1) lookup per urlTest
-                            delayMap[item.tag] = item.urlTestDelay
-                            LogCollector.d(TAG, "writeOutbounds: ${item.tag} -> ${item.urlTestDelay}ms")
+                            // Keep ConcurrentHashMap hot — O(1) lookup per urlTest.
+                            // Spam guard: log only new/changed delays.
+                            if (delayMap.put(item.tag, item.urlTestDelay) != item.urlTestDelay) {
+                                changed.add(item.tag to item.urlTestDelay)
+                            }
                         } catch (_: Exception) { break }
+                    }
+                    if (changed.isNotEmpty()) {
+                        val summary = changed.take(8).joinToString { "${it.first}->${it.second}ms" }
+                        LogCollector.d(TAG, "writeOutbounds: ${changed.size} changed ($summary${if (changed.size > 8) ", …" else ""})")
                     }
                     outboundsSnapshot.set(list)
                 }

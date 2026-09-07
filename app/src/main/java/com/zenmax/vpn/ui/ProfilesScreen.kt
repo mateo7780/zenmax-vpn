@@ -319,7 +319,7 @@ fun AddProfileDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit)
                 trailingIcon = {
                     TextButton(onClick = {
                         clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
-                    }) { Text("Paste", style = MaterialTheme.typography.labelMedium) }
+                    }) { Text("📋", style = MaterialTheme.typography.titleLarge) }
                 }
             )
         }
@@ -343,7 +343,7 @@ fun EditProfileDialog(profile: Profile, onDismiss: () -> Unit, onConfirm: (Strin
                 trailingIcon = {
                     TextButton(onClick = {
                         clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { url = it }
-                    }) { Text("Paste", style = MaterialTheme.typography.labelMedium) }
+                    }) { Text("📋", style = MaterialTheme.typography.titleLarge) }
                 }
             )
         }

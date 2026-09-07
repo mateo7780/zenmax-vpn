@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object LogCollector {
 
-    private const val MAX_ENTRIES = 500
+    private const val MAX_ENTRIES = 2000
     private const val LOG_FILE = "zenmax.log"
 
     data class Entry(
@@ -76,7 +76,7 @@ object LogCollector {
                 val f = filesDir?.let { File(it, LOG_FILE) } ?: return
                 val line = entry.format() + "\n"
                 if (f.exists() && f.length() > 500 * 1024) {
-                    val lines = f.readLines().takeLast(300)
+                    val lines = f.readLines().takeLast(2000)
                     f.writeText(lines.joinToString("\n") + "\n")
                 }
                 f.appendText(line)

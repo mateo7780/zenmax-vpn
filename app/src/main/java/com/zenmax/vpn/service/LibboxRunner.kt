@@ -89,6 +89,9 @@ class LibboxRunner(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
 
+    /** Last outbound delays — writeOutbounds spam guard (log diffs only). */
+    private val lastOutboundDelays = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     /** Lazily-attach a CommandClient (connected in start(), disconnected in stop()). */
     private fun attachCommandClient(onConnected: () -> Unit) {
         if (commandClient != null) return
@@ -112,6 +115,13 @@ class LibboxRunner(
                         } catch (_: Exception) { break }
                     }
                     _outbounds.value = list
+                    // Spam guard: polls repeat the full member list — log only
+                    // what actually changed (new tag or new delay).
+                    val changed = list.filter { lastOutboundDelays.put(it.tag, it.delayMs) != it.delayMs }
+                    if (changed.isNotEmpty()) {
+                        val summary = changed.take(8).joinToString { "${it.tag}->${it.delayMs}ms" }
+                        LogCollector.d(TAG, "writeOutbounds: ${changed.size} changed ($summary${if (changed.size > 8) ", …" else ""})")
+                    }
                     list.forEach { probeListeners.forEach { l -> l.onProbeProgress(it.tag, it.delayMs) } }
                 }
                 override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {
