@@ -195,6 +195,7 @@ class Repository(
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
         timeoutMs: Long = 3_000,
+        fastHead: Int = 0,
         onProgress: suspend (ProbeResult) -> Unit,
     ): Boolean {
         val ctx = context ?: return false
@@ -227,13 +228,57 @@ class Repository(
             LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results, probing ${stale.size} stale")
         }
         if (stale.isEmpty()) return true
+        // Timeout-marked (not dead) servers get a patient second pass below.
+        val undecidedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        // Fast-head rescue: top-rated stale servers go FIRST as one small
+        // chunk with no TCP prescreen — early-connect fires from these in
+        // seconds instead of after a full prescreen sweep. The rest continues
+        // the normal path below (prescreen + chunks + pass-2).
+        var headIds = emptySet<Long>()
+        if (fastHead > 0) {
+            val head = stale.sortedWith(
+                compareByDescending<Server> { successRate(it) }
+                    .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+                    .thenBy { it.id }
+            ).take(fastHead.coerceAtLeast(1))
+            if (head.isNotEmpty()) {
+                headIds = head.map { it.id }.toSet()
+                val headRunner = ProbeCoreRunner(ctx)
+                try {
+                    serverDao.setTesting(head.map { it.id })
+                    val outcomes = headRunner.probe(head.map { targetOf(it) }, timeoutMs = timeoutMs)
+                    val nowH = System.currentTimeMillis()
+                    db.withTransaction {
+                        for (o in outcomes) {
+                            if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                                serverDao.updateProbeTimeout(o.serverId, nowH, "probe-core-head")
+                                undecidedIds.add(o.serverId)
+                            } else {
+                                serverDao.updateProbeResult(o.serverId, o.delayMs, nowH, "probe-core-head")
+                                undecidedIds.remove(o.serverId)
+                            }
+                        }
+                    }
+                    for (o in outcomes) onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
+                    val hAlive = outcomes.count { it.delayMs > 0 }
+                    val hTimeout = outcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
+                    LogCollector.i("Repository", "probe-core head ${head.size}: $hAlive alive (timeout=$hTimeout dead=${head.size - hAlive - hTimeout})")
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    LogCollector.e("Repository", "probe head failed isolated: ${e.message}")
+                } finally {
+                    try { serverDao.clearTesting(head.map { it.id }) } catch (_: Exception) {}
+                }
+            }
+        }
+        val remaining = if (headIds.isEmpty()) stale else stale.filter { it.id !in headIds }
+        if (remaining.isEmpty() && undecidedIds.isEmpty()) return true
         // TCP pre-screen: raw connect filters certainly-dead before any core.
         // A 3s TCP failure means the sing-box dial would fail too — sound to
         // mark dead (loss auto-scored, counter completes, no core spent).
-        val openIds = tcpPrescreen(stale)
-        val (toProbe, tcpDead) = stale.partition { it.id in openIds }
+        val openIds = tcpPrescreen(remaining)
+        val (toProbe, tcpDead) = remaining.partition { it.id in openIds }
         if (tcpDead.isNotEmpty()) {
-            LogCollector.i("Repository", "probe: TCP pre-screen dropped ${tcpDead.size}/${stale.size} dead")
+            LogCollector.i("Repository", "probe: TCP pre-screen dropped ${tcpDead.size}/${remaining.size} dead")
             // Batched writes + yields: hundreds of dead in ONE transaction =
             // ONE Flow emission = counter jumps 0->800. Batches stream it.
             for (batch in tcpDead.chunked(50)) {
@@ -246,7 +291,7 @@ class Repository(
                 kotlinx.coroutines.yield()
             }
         }
-        if (toProbe.isEmpty()) return true
+        if (toProbe.isEmpty() && undecidedIds.isEmpty()) return true
         val realServersToProbe = toProbe
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
@@ -260,8 +305,7 @@ class Repository(
             else -> 60
         }
         val runner = ProbeCoreRunner(ctx)
-        // Timeout-marked (not dead) servers get a patient second pass below.
-        val undecidedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        // (undecidedIds declared above — head timeouts already feed pass-2.)
         // Callbacks stay sequential (early-connect state isn't thread-safe);
         // chunks run 3-way parallel on the pooled cores.
         val progressMutex = Mutex()
@@ -330,7 +374,9 @@ class Repository(
                                 }
                                 // clear spinner for this chunk
                                 serverDao.clearTesting(chunk.map { it.id })
-                                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: ${outcomes.count { it.delayMs > 0 }} alive")
+                                val cAlive = outcomes.count { it.delayMs > 0 }
+                                val cTimeout = outcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
+                                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: $cAlive alive (timeout=$cTimeout dead=${chunk.size - cAlive - cTimeout})")
                             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                 // One bad chunk never kills the run (bad-apple isolation).
                                 LogCollector.e("Repository", "probe chunk failed isolated: ${e.message}")
@@ -368,7 +414,9 @@ class Repository(
                     for (o in retryOutcomes) {
                         onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
                     }
-                    LogCollector.i("Repository", "probe pass-2 done: ${retryOutcomes.count { it.delayMs > 0 }}/${retryOutcomes.size} revived")
+                    val revived = retryOutcomes.count { it.delayMs > 0 }
+                    val stillTimeout = retryOutcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
+                    LogCollector.i("Repository", "probe pass-2 done: $revived/${retryOutcomes.size} revived (timeout=$stillTimeout dead=${retryOutcomes.size - revived - stillTimeout})")
                 } finally {
                     serverDao.clearTesting(undecidedIds.toList())
                 }

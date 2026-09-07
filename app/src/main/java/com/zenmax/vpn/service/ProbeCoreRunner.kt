@@ -90,11 +90,15 @@ class ProbeCoreRunner(private val context: Context) {
         )
         private val poolLock = Any()
         private val slots = mutableListOf<Slot>()
+        // Cold starts bind the command socket — two concurrent fullStarts
+        // collide (bind: address already in use). Serialize ONLY the cold
+        // path; reloads and settled cores stay parallel.
+        private val fullStartMutex = Mutex()
 
         suspend fun <T> use(ctx: Context, config: String, block: suspend (ProbeCoreRunner) -> T): T {
             val slot = synchronized(poolLock) {
                 val now = System.currentTimeMillis()
-                slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() }
+                val found = slots.firstOrNull { it.config == config && now - it.lastUseMs < IDLE_MS && it.runner.isAlive() }
                     ?: run {
                         if (slots.size < POOL_SIZE) {
                             Slot(ProbeCoreRunner(ctx.applicationContext)).also { slots.add(it) }
@@ -102,6 +106,11 @@ class ProbeCoreRunner(private val context: Context) {
                             slots.minByOrNull { it.lastUseMs }!!
                         }
                     }
+                // Claim NOW, not at completion — otherwise concurrent pickers
+                // all pile onto the same LRU slot and serialize behind one
+                // mutex (11s for 3 tries instead of ~4s parallel).
+                found.lastUseMs = now
+                found
             }
             return slot.mutex.withLock {
                 if (System.currentTimeMillis() - slot.lastUseMs > IDLE_MS) {
@@ -272,7 +281,10 @@ class ProbeCoreRunner(private val context: Context) {
                 emergencyStop()
             }
         }
-        fullStart(config)
+        // Cold start under the global mutex (bind collision); reload path above stays parallel.
+        fullStartMutex.withLock {
+            fullStart(config)
+        }
         activeConfig = config
     }
 

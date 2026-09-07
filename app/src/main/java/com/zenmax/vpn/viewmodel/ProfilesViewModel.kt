@@ -226,6 +226,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         autoSelectFastest: Boolean = false,
         isAuto: Boolean = autoSelectFastest,
         chainedIds: Set<Long> = emptySet(),
+        fastHead: Int = 0,
     ) {
         // Single-test globally — atomic with priority: auto can cancel manual
         ProbeScope.scope.launch {
@@ -363,6 +364,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     repo.testLatenciesForProfileReal(
                         profileId = profileId,
                         timeoutMs = timeoutMs,
+                        fastHead = fastHead,
                     ) { res ->
                         synchronized(results) { results.add(res) }
                         // Publish incrementally but thread-safe — copy under lock

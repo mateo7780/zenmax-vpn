@@ -403,11 +403,27 @@ fun HomeScreen(
                     return@launch
                 }
                 val launched = trio.zip(results).firstOrNull { it.second != null }?.first
-                // All 3 dead/ambiguous -> 4th single (item 5 rule: the sub is
-                // probably fine, only the tops died — don't queue a probe).
-                val target = launched ?: cands.getOrNull(3) ?: cands.first()
-                LogCollector.i("HomeScreen", "checkAndConnect: launching ${target.name} (verified=${launched != null})")
-                startVpnService(target)
+                if (launched != null) {
+                    LogCollector.i("HomeScreen", "checkAndConnect: launching ${launched.name} (verified=true)")
+                    startVpnService(launched)
+                    return@launch
+                }
+                // All 3 failed -> NEVER blind-connect to an untested 4th: on a
+                // slow network it is almost always dead too (49s dead tunnel
+                // showing Connected). Fast rescue instead: bounded head-first
+                // probe; the autoTarget effect starts the VPN the moment a
+                // verified winner publishes. No Connecting state here — the
+                // button derives Testing from the running probe.
+                val pid = activeProfile?.id
+                if (pid == null) {
+                    val target = cands.getOrNull(3) ?: cands.first()
+                    LogCollector.i("HomeScreen", "checkAndConnect: launching ${target.name} (verified=false, no profile)")
+                    startVpnService(target)
+                    return@launch
+                }
+                LogCollector.i("HomeScreen", "checkAndConnect: all tries failed — fast rescue probe on profile $pid")
+                Toast.makeText(ctx, "هر ۳ تست جواب نداد — جستجوی سریع سرور سالم…", Toast.LENGTH_LONG).show()
+                try { profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true, fastHead = 30) } catch (_: Exception) {}
             } finally {
                 waitingLoad = false
             }

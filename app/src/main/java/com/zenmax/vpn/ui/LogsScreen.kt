@@ -4,12 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
@@ -38,6 +41,41 @@ fun LogsScreen() {
     var refreshTrigger by remember { mutableStateOf(0) }
     val entries = remember(refreshTrigger) { LogCollector.getAll() }
     val listState = rememberLazyListState()
+    // Save-As state: body staged on tap, written when the system picker returns.
+    // Launcher lives unconditionally in composition (never launch after leave).
+    var pendingSaveBody by remember { mutableStateOf<String?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        try {
+            if (uri == null) return@rememberLauncherForActivityResult
+            val body = pendingSaveBody ?: return@rememberLauncherForActivityResult
+            context.contentResolver.openOutputStream(uri)?.use { it.write(body.toByteArray()) }
+                ?: throw IllegalStateException("no stream")
+            Toast.makeText(context, "Logs saved", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+        } finally {
+            pendingSaveBody = null
+        }
+    }
+    fun buildLogFile(): Pair<String, String>? {
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
+            .format(java.util.Date())
+        val header = buildString {
+            appendLine("ZenMax VPN logs — $now")
+            appendLine("App v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("Device ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("Entries: ${entries.size}")
+            appendLine("─".repeat(40))
+        }
+        val body = header + LogCollector.getAllFormatted()
+        if (body.isBlank()) {
+            Toast.makeText(context, "No logs to save", Toast.LENGTH_SHORT).show()
+            return null
+        }
+        return "zenmax-logs-$now.txt" to body
+    }
 
     // Auto-scroll to bottom when new entries appear
     LaunchedEffect(entries.size) {
@@ -88,6 +126,17 @@ fun LogsScreen() {
                         }
                     }) {
                         Text("Copy", style = MaterialTheme.typography.labelLarge)
+                    }
+                    // Save to file (system Save As — guaranteed on any ROM,
+                    // unlike the share sheet which skips MIUI Files).
+                    IconButton(onClick = {
+                        val file = buildLogFile() ?: return@IconButton
+                        pendingSaveBody = file.second
+                        try { saveLauncher.launch(file.first) } catch (e: Exception) {
+                            Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.Save, "Save logs")
                     }
                     // Share sheet: header (date/version/device) + .txt file.
                     IconButton(onClick = {
