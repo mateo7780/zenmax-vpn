@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
@@ -359,17 +362,28 @@ fun HomeScreen(
         waitingLoad = true
         uiScope.launch {
             try {
-                var launched: com.zenmax.vpn.data.Server? = null
-                for (c in cands.take(3)) {
-                    // Fix: auto turned off mid-tries -> abort, don't connect.
-                    if (!AppSettings.isAutoConnectEnabled(ctx)) {
-                        LogCollector.i("HomeScreen", "launch tries aborted — auto turned off")
-                        return@launch
-                    }
-                    val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
-                    if (ok) { launched = c; break }
-                    LogCollector.i("HomeScreen", "launch try failed: ${c.name} — next")
+                // Parallel launch tries (1 warm pool slot each): all 3 race,
+                // first passing candidate in ranking order wins. ~3s worst
+                // case instead of ~9s serial. Auto-off aborts before launch.
+                val trio = cands.take(3)
+                val results = try {
+                    trio.map { c ->
+                        async {
+                            val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
+                            if (!ok) LogCollector.i("HomeScreen", "launch try failed: ${c.name} — out")
+                            if (ok) c else null
+                        }
+                    }.awaitAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    listOf()
                 }
+                if (!AppSettings.isAutoConnectEnabled(ctx)) {
+                    LogCollector.i("HomeScreen", "launch tries aborted — auto turned off")
+                    return@launch
+                }
+                val launched = trio.zip(results).firstOrNull { it.second != null }?.first
                 // All 3 dead/ambiguous -> 4th single (item 5 rule: the sub is
                 // probably fine, only the tops died — don't queue a probe).
                 val target = launched ?: cands.getOrNull(3) ?: cands.first()

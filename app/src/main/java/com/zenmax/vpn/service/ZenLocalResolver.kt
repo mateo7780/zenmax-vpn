@@ -16,8 +16,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.InetAddress
 import java.net.UnknownHostException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.tryResume
+import kotlin.coroutines.tryResumeWithException
 
 /**
  * ZenLocalResolver — platform DNS transport for libbox.
@@ -60,7 +60,7 @@ object ZenLocalResolver : LocalDNSTransport {
                 val signal = CancellationSignal()
                 ctx.onCancel(Func {
                     signal.cancel()
-                    continuation.resumeWithException(java.util.concurrent.CancellationException())
+                    continuation.tryResumeWithException(java.util.concurrent.CancellationException())
                 })
                 val callback = object : DnsResolver.Callback<ByteArray> {
                     override fun onAnswer(answer: ByteArray, rcode: Int) {
@@ -69,18 +69,18 @@ object ZenLocalResolver : LocalDNSTransport {
                         } else {
                             ctx.errorCode(rcode)
                         }
-                        continuation.resume(Unit)
+                        continuation.tryResume(Unit)
                     }
 
                     override fun onError(error: DnsResolver.DnsException) {
                         when (val cause = error.cause) {
                             is ErrnoException -> {
                                 ctx.errnoCode(cause.errno)
-                                continuation.resume(Unit)
+                                continuation.tryResume(Unit)
                                 return
                             }
                         }
-                        continuation.resumeWithException(error)
+                        continuation.tryResumeWithException(error)
                     }
                 }
                 DnsResolver.getInstance().rawQuery(
@@ -107,7 +107,7 @@ object ZenLocalResolver : LocalDNSTransport {
                     val signal = CancellationSignal()
                     ctx.onCancel(Func {
                         signal.cancel()
-                        continuation.resumeWithException(java.util.concurrent.CancellationException())
+                        continuation.tryResumeWithException(java.util.concurrent.CancellationException())
                     })
                     val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
                         @Suppress("ThrowableNotThrown")
@@ -119,18 +119,18 @@ object ZenLocalResolver : LocalDNSTransport {
                             } else {
                                 ctx.errorCode(rcode)
                             }
-                            continuation.resume(Unit)
+                            continuation.tryResume(Unit)
                         }
 
                         override fun onError(error: DnsResolver.DnsException) {
                             when (val cause = error.cause) {
                                 is ErrnoException -> {
                                     ctx.errnoCode(cause.errno)
-                                    continuation.resume(Unit)
+                                    continuation.tryResume(Unit)
                                     return
                                 }
                             }
-                            continuation.resumeWithException(error)
+                            continuation.tryResumeWithException(error)
                         }
                     }
                     val type = when {
