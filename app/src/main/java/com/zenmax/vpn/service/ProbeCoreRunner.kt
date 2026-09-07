@@ -258,14 +258,9 @@ class ProbeCoreRunner(private val context: Context) {
     fun emergencyStop() {
         try { stopCore() } catch (_: Exception) {}
         activeConfig = null
-        try {
-            // best-effort delete own probe-cache file if it exists (leak fix #17)
-            val c = activeProbeCachePath
-            if (c != null) try { java.io.File(c).delete() } catch (_: Exception) {}
-            activeProbeCachePath = null
-        } catch (_: Exception) {}
+
     }
-    @Volatile private var activeProbeCachePath: String? = null
+
 
     @Volatile private var activeConfig: String? = null
 
@@ -485,22 +480,8 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
-            // RC-cache: isolate from VPN's cache.db — even with enabled=false,
-            // sing-box 1.14 still touches the global workingPath and can hit the
-            // VPN-held file lock. Use a per-probe isolated path + disabled.
-            val probeCachePath = java.io.File(context.cacheDir, "probe-cache-${System.currentTimeMillis()}.db").absolutePath
-            try { activeProbeCachePath = probeCachePath } catch (_: Exception) {}
-            put("experimental", JSONObject().apply {
-                put("cache_file", JSONObject().apply {
-                    put("enabled", false)
-                    put("path", probeCachePath)
-                    put("store_fakeip", false)
-                })
-                // Also isolate clash API so two cores don't bind same port
-                put("clash_api", JSONObject().apply {
-                    put("external_controller", "127.0.0.1:0")
-                })
-            })
+            // No cache — probe needs no persistence, avoids file-lock timeout with VPN core.
+            // clash_api is not needed for probe either.
             // DNS for urlTest: system/local resolver is enough — probe has no TUN.
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {

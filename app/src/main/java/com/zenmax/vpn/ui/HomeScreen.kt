@@ -123,11 +123,22 @@ fun HomeScreen(
     // Auto with nothing alive yet: the card must not present an arbitrary
     // untested server as "the" choice — fastestAny is just list order then.
     val untested = servers.isNotEmpty() && servers.none { it.isAliveFresh() }
+    // Basket: global fresh count for the shared pool (one basket, no per-sub quota)
+    val basketFresh = remember(servers) { servers.count { it.isAliveFresh() && !it.isFakeInfo() } }
+    val basketCap = 10
     // A fresh auto probe shows Testing immediately (derived, no new state).
     // Manual mode stays live: tapping connect there must never wait for a test.
+    // While counting with auto ON, the button locks as Connecting (q5)
     val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
+    val countingWithAuto = autoEnabled && (probingIds.isNotEmpty() || waitingLoad)
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
-    val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
+    val effectiveServer = if (autoEnabled) {
+        when {
+            fastestReachable != null -> fastestReachable
+            untested -> selected
+            else -> fastestAny ?: selected
+        }
+    } else selected
     // No-risk memo: garbled-name detection (regex + Base64) runs once per
     // server change, not on every recomposition.
     val effectiveName = remember(effectiveServer?.id, effectiveServer?.name, effectiveServer?.rawUri, effectiveServer) {
@@ -433,6 +444,27 @@ fun HomeScreen(
     LaunchedEffect(permissionGrantNonce) {
         if (permissionGrantNonce > 0) checkAndConnect()
     }
+    // q8: if auto turned OFF while counting/connecting, cancel the probe and unlock
+    LaunchedEffect(autoEnabled) {
+        if (!autoEnabled && (probingIds.isNotEmpty() || waitingLoad)) {
+            LogCollector.i("HomeScreen", "Auto OFF mid-connecting — cancelling probe")
+            try { profilesVm.cancelProbe() } catch (_: Exception) {}
+            waitingLoad = false
+            Toast.makeText(ctx, "خودکار خاموش شد — شمردن لغو شد", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // q7: if counting finished and still zero fresh while auto ON, tell user
+    var wasCounting by remember { mutableStateOf(false) }
+    LaunchedEffect(probingIds, waitingLoad) {
+        val counting = probingIds.isNotEmpty() || waitingLoad
+        if (wasCounting && !counting && autoEnabled && !liveTunnel && !isBusy) {
+            val freshNow = servers.count { it.isAliveFresh() && !it.isFakeInfo() }
+            if (freshNow == 0 && servers.isNotEmpty()) {
+                Toast.makeText(ctx, "هیچ لوله‌ی بازی پیدا نشد — رعد بزن یا بسته رو عوض کن", Toast.LENGTH_LONG).show()
+            }
+        }
+        wasCounting = counting
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
@@ -489,6 +521,9 @@ fun HomeScreen(
                             }
                         )
                     }
+                    if (autoEnabled && servers.isNotEmpty()) {
+                        Text("زنبیل: $basketFresh از $basketCap آماده", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, bottom = 8.dp))
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -514,23 +549,25 @@ fun HomeScreen(
                     Text("All known servers failed — tap Connect to re-test", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(16.dp))
+                // q5: while counting with auto ON, lock as Connecting
+                val showConnecting = isBusy || countingWithAuto
                 Button(
                     onClick = {
                         if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = (!isBusy || switchingLive) || waitingLoad || autoTesting,
+                    enabled = (!showConnecting || switchingLive),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (isBusy && !switchingLive) {
+                    if ((showConnecting) && !switchingLive) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text(if (vpnState is VpnViewModel.VpnState.Connecting) "Connecting..." else "Disconnecting...", style = MaterialTheme.typography.titleMedium)
+                            Text("در حال وصل شدن…", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
-                        Text(if (liveTunnel) "Disconnect" else "Connect", style = MaterialTheme.typography.titleMedium)
+                        Text(if (liveTunnel) "قطع کن" else "وصل شو", style = MaterialTheme.typography.titleMedium)
                     }
                 }
                 if (waitingLoad || autoTesting) {

@@ -157,17 +157,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        /** Fresh-alive quota per enabled sub for the background fill. */
-        const val PER_SUB_FRESH_MIN = 3
-        /** Freshness window (matches Server.isAliveFresh default). */
+        /** Global fresh basket target — one shared pool, no per-sub quota. */
+        const val GLOBAL_FRESH_TARGET = 10
         const val FRESH_WINDOW_MS = 600_000L
     }
 
     /**
-     * Unified background engine (items 6+11): ONE rule — probe the stalest
-     * under-quota enabled sub, else sleep. Callers (post-connect, scenarios,
-     * watchdog-chain already running) just call this; the single-test guard
-     * serializes overlaps. Never auto-starts anything itself.
+     * Unified background engine: one shared basket. If global fresh count < target,
+     * probe the stalest enabled profile (oldest probe time). No per-sub quota.
      */
     fun ensureCoverage(reason: String) {
         val enabled = try { profiles.value.filter { it.isEnabled } } catch (_: Exception) { emptyList() }
@@ -179,28 +176,19 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         ProbeScope.scope.launch {
             try {
                 val since = System.currentTimeMillis() - FRESH_WINDOW_MS
-                var target: com.zenmax.vpn.data.Profile? = null
-                var targetFresh = Int.MAX_VALUE
+                var globalFresh = 0
                 for (p in enabled) {
-                    val n = try { serverDao.countFreshAlive(p.id, since) } catch (_: Exception) { Int.MAX_VALUE }
-                    if (n < PER_SUB_FRESH_MIN && n < targetFresh) {
-                        // Prefer truly stale (least-recently-probed) on ties.
-                        targetFresh = n
-                        target = p
-                    }
+                    try { globalFresh += serverDao.countFreshAlive(p.id, since) } catch (_: Exception) {}
                 }
-                // Tie-break among equally-low subs by probe age.
-                if (target != null) {
-                    val lows = enabled.filter {
-                        try { serverDao.countFreshAlive(it.id, since) } catch (_: Exception) { Int.MAX_VALUE } == targetFresh
-                    }
-                    target = lows.minByOrNull { lastProbeAtMap[it.id] ?: 0L } ?: target
+                if (globalFresh >= GLOBAL_FRESH_TARGET) {
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket full ($globalFresh/$GLOBAL_FRESH_TARGET) — sleep")
+                    return@launch
                 }
+                // Stalest profile first — no quota, just oldest probe age.
+                val target = enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }
                 if (target != null) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): filling ${target.name} (fresh=$targetFresh)")
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket $globalFresh/$GLOBAL_FRESH_TARGET — filling ${target.name}")
                     probeProfileServers(target.id, autoSelectFastest = true, isAuto = true)
-                } else {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): all quotas met — sleep")
                 }
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "ensureCoverage failed: ${e.message}")
@@ -241,12 +229,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     currentProbeIsAuto = isAuto
                     shouldRun = true
                 } else if (isAuto && isManualRunning) {
-                    // Auto preempts manual
-                    shouldCancelManual = true
-                    manualJobToCancel = activeProbeJob ?: activeJobs.values.firstOrNull()
-                    _probingProfileIds.value = _probingProfileIds.value + profileId
-                    currentProbeIsAuto = true
-                    shouldRun = true
+                    // Manual is boss: auto waits, will reuse manual's fresh results after it finishes
+                    _probeError.value = "تست دستی در حال اجراست — خودکار صبر می‌کند"
+                    shouldRun = false
                 } else if (_probingProfileIds.value.contains(profileId)) {
                     // Same profile already probing
                     shouldRun = false
@@ -493,6 +478,21 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     // best member without an app-level switch).
                 }
                 completedOk = true
+                // Manual reuse for auto: if this was manual and auto is ON and global basket now has fresh, publish a fresh winner for auto to reuse
+                if (!isAuto && completedOk) {
+                    try {
+                        val nowReuse = System.currentTimeMillis()
+                        val freshReuse = repo.getAllServers().filter { it.isAliveFresh(nowReuse) && !it.isFakeInfo() }
+                        if (freshReuse.isNotEmpty()) {
+                            val bestReuse = freshReuse.minByOrNull { it.latencyMs }
+                            if (bestReuse != null && nowReuse - bestReuse.latencyTestedAt < 60_000) {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "manual reuse: ${bestReuse.name} fresh for auto")
+                                // Only set autoTarget if auto is still enabled and tunnel not connected (let Navigation decide)
+                                try { _autoTarget.value = bestReuse } catch (_: Exception) {}
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
             } catch (e: CancellationException) {
                 // Probe was cancelled — don't treat as error
             } catch (e: Exception) {
