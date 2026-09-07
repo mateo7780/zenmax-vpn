@@ -157,8 +157,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        /** Global fresh basket target — one shared pool, no per-sub quota. */
-        const val GLOBAL_FRESH_TARGET = 10
+        /** Shared basket: below MIN fill once up to CAP, 5..20 is fine, one pass only. */
+        const val BASKET_MIN = 5
+        const val BASKET_CAP = 20
         const val FRESH_WINDOW_MS = 600_000L
     }
 
@@ -180,14 +181,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 for (p in enabled) {
                     try { globalFresh += serverDao.countFreshAlive(p.id, since) } catch (_: Exception) {}
                 }
-                if (globalFresh >= GLOBAL_FRESH_TARGET) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket full ($globalFresh/$GLOBAL_FRESH_TARGET) — sleep")
+                if (globalFresh >= BASKET_MIN) {
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket ok ($globalFresh, min=$BASKET_MIN) — sleep")
                     return@launch
                 }
                 // Stalest profile first — no quota, just oldest probe age.
                 val target = enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }
                 if (target != null) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket $globalFresh/$GLOBAL_FRESH_TARGET — filling ${target.name}")
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket low ($globalFresh<$BASKET_MIN) — one fill on ${target.name}")
                     probeProfileServers(target.id, autoSelectFastest = true, isAuto = true)
                 }
             } catch (e: Exception) {
@@ -523,29 +524,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto, chainedIds)
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
-                // Multi-sub chain: clean auto run, no winner published -> keep
-                // filling while any enabled sub is below its fresh quota.
-                // (A server-side-killed sub yields nothing; auto moves on.)
+                // Single pass only: one fill per trigger, whatever it finds is accepted.
+                // No chaining — a dead round just ends, next trigger retries later.
                 if (completedOk && isAuto && errored == null && _autoTarget.value == null) {
-                    try {
-                        val since = System.currentTimeMillis() - FRESH_WINDOW_MS
-                        val next = profiles.value
-                            .filter { it.isEnabled && it.id != profileId && it.id !in chainedIds }
-                            .mapNotNull { p ->
-                                val n = try { serverDao.countFreshAlive(p.id, since) } catch (_: Exception) { Int.MAX_VALUE }
-                                if (n < PER_SUB_FRESH_MIN) p to n else null
-                            }
-                            .minWithOrNull(compareBy({ it.second }, { lastProbeAtMap[it.first.id] ?: 0L }))
-                            ?.first
-                        if (next != null) {
-                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: filling ${next.name} [${next.id}]")
-                            probeProfileServers(next.id, timeoutMs, autoSelectFastest, isAuto, chainedIds + profileId)
-                        } else {
-                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto chain: quotas met after $profileId — done")
-                        }
-                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "auto chain failed: ${e.message}")
-                    }
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fill done on $profileId — single pass, no chain")
                 }
             }
             }

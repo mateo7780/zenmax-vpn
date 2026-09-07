@@ -125,12 +125,12 @@ fun HomeScreen(
     val untested = servers.isNotEmpty() && servers.none { it.isAliveFresh() }
     // Basket: global fresh count for the shared pool (one basket, no per-sub quota)
     val basketFresh = remember(servers) { servers.count { it.isAliveFresh() && !it.isFakeInfo() } }
-    val basketCap = 10
+    val basketCap = 20
     // A fresh auto probe shows Testing immediately (derived, no new state).
     // Manual mode stays live: tapping connect there must never wait for a test.
     // While counting with auto ON, the button locks as Connecting (q5)
+    // NOTE: countingWithAuto is declared after waitingLoad below (forward-refs don't compile)
     val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
-    val countingWithAuto = autoEnabled && (probingIds.isNotEmpty() || waitingLoad)
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) {
         when {
@@ -152,6 +152,7 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
+    val countingWithAuto = autoEnabled && (probingIds.isNotEmpty() || waitingLoad)
     // Permission-grant signal: launcher can't call checkAndConnect directly
     // (local forward refs), so it bumps this and the effect below runs it.
     var permissionGrantNonce by remember { mutableStateOf(0) }
