@@ -11,6 +11,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write # rolling APK release (primary delivery, no quota limit)
 
     steps:
       - name: Checkout
@@ -52,6 +54,9 @@ jobs:
 
       - name: Upload APK artifact
         if: success()
+        # Best-effort mirror only: release below is the primary delivery.
+        # (Artifact storage quota has blocked this step before.)
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: zenmax-vpn-release-apk
@@ -61,6 +66,19 @@ jobs:
           # A daily prune job keeps only the newest few (see cron).
           retention-days: 1
           if-no-files-found: warn
+
+      - name: Publish APK to rolling release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest dev build" --notes "Rolling APK built from main. Install newest only."
+          gh release upload latest "$APK" --clobber
+          gh release edit latest --notes "v$VER ($CODE) — run ${{ github.run_number }}. Rolling APK built from main."
+          echo "Published $APK as v$VER ($CODE) to release 'latest'"
 
       - name: Upload build reports on failure
         if: failure()
