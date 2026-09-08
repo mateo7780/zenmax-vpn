@@ -301,20 +301,18 @@ class Repository(
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
-        // Adaptive chunk: huge subs (1800) at 60/chunk = 10 rounds ~1min to
-        // first winner. Bigger chunks cover more per round (urlTest tests
-        // members in parallel inside the core); small subs keep 60.
+        // Adaptive chunk: 2 cores x 30 = light for 1GB/500MB (was 3x60)
         val CHUNK = when {
-            realServersToProbe.size > 1200 -> 150
-            realServersToProbe.size > 600 -> 100
-            else -> 60
+            realServersToProbe.size > 1200 -> 60
+            realServersToProbe.size > 600 -> 40
+            else -> 30
         }
         val runner = ProbeCoreRunner(ctx)
         // (undecidedIds declared above — head timeouts already feed pass-2.)
         // Callbacks stay sequential (early-connect state isn't thread-safe);
-        // chunks run 3-way parallel on the pooled cores.
+        // chunks run 2-way parallel on the pooled cores.
         val progressMutex = Mutex()
-        val chunkSlots = kotlinx.coroutines.sync.Semaphore(3)
+        val chunkSlots = kotlinx.coroutines.sync.Semaphore(2)
         try {
             supervisorScope {
                 realServersToProbe.chunked(CHUNK).map { chunk ->

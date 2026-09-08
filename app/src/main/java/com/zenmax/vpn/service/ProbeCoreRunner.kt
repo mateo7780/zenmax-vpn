@@ -46,7 +46,7 @@ class ProbeCoreRunner(private val context: Context) {
     companion object {
         private const val TAG = "ProbeCoreRunner"
         private const val URLTEST_TIMEOUT_MS = 5_000L
-        private const val MAX_SERVERS_PER_RUN = 60
+        private const val MAX_SERVERS_PER_RUN = 30
         private const val PARALLEL_URLTEST = 8
         @Volatile private var libboxSetupDone = false
         private val libboxSetupLock = Any()
@@ -78,9 +78,8 @@ class ProbeCoreRunner(private val context: Context) {
         // Temp cores are gone: every probe/verify/proof/deep runs on a pooled
         // core via use(). A slot is reused as-is when the config matches, else
         // reloaded in place (startOrReloadService — cheaper than a restart).
-        // Pool size 3 preserves today's max parallelism (Top-3 gate proofs).
-        // A failed slot is detached so the next use builds fresh; cancel closes all.
-        private const val POOL_SIZE = 3
+        // Pool size 2 for 1GB/500MB devices (was 3).
+        private const val POOL_SIZE = 2
         private const val IDLE_MS = 10 * 60 * 1000L
         private data class Slot(
             val runner: ProbeCoreRunner,

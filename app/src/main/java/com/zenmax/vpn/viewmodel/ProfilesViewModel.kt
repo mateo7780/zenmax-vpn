@@ -374,15 +374,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         if (autoSelectFastest && currentKept == null && rateWinner == null &&
                             earlyAttempts < 3 && earlyWinner == null) {
                             val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
-                            val best = if (aliveIds.size >= 3) {
-                                repo.getServersByProfile(profileId)
+                            if (aliveIds.isNotEmpty() && aliveIds.size >= earlyAttemptedAt + 1) {
+                                val best = repo.getServersByProfile(profileId)
                                     .filter { it.id in aliveIds }
                                     .minByOrNull { it.latencyMs }
-                            } else null
-                            val nowMs = System.currentTimeMillis()
-                            val tierA = best != null && aliveIds.size >= 3 && best.latencyMs <= 2000
-                            val tierB = best != null && aliveIds.size >= 3 && nowMs - stage1StartMs > 12_000
-                            if (best != null && (tierA || tierB) && aliveIds.size >= earlyAttemptedAt + 3) {
+                                if (best != null) {
                                     earlyAttemptedAt = aliveIds.size
                                     earlyAttempts++
                                     try {
@@ -401,6 +397,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early-connect failed: ${e.message}")
                                     }
+                                }
                             }
                         }
                     }

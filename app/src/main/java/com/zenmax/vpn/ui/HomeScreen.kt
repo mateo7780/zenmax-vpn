@@ -546,7 +546,8 @@ fun HomeScreen(
                         )
                     }
                     if (autoEnabled && servers.isNotEmpty()) {
-                        Text("زنبیل: $basketFresh از $basketCap آماده", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, bottom = 8.dp))
+                        val displayFresh = minOf(basketFresh, basketCap)
+                        Text("زنبیل: $displayFresh از $basketCap آماده", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, bottom = 8.dp))
                     }
                 }
             }
