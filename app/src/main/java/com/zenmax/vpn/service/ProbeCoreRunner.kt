@@ -164,8 +164,8 @@ class ProbeCoreRunner(private val context: Context) {
         val error: String? = null,
     )
 
-    private var commandServer: io.nekohasekai.libbox.CommandServer? = null
-    private var commandClient: io.nekohasekai.libbox.CommandClient? = null
+    @Volatile private var commandServer: io.nekohasekai.libbox.CommandServer? = null
+    @Volatile private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private val clientConnected = AtomicBoolean(false)
     // Fail-fast flag (#6): attach failure (e.g. pool closed, sock gone)
     // must NOT burn the 3s waitClient stall — throw immediately instead.
@@ -209,6 +209,11 @@ class ProbeCoreRunner(private val context: Context) {
         timeoutMs: Long,
         adaptiveExit: Boolean,
     ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+            // Fresh results only: a reused warm core still holds the PREVIOUS
+            // run's delays — without this clear, dead servers read as alive
+            // from stale entries before the new urlTest reports.
+            delayMap.clear()
+            outboundsSnapshot.set(emptyList())
             // Single group urlTest — the urltest group will test all members in parallel
             // and push per-outbound delays via writeOutbounds. Poll until all tags appear or timeout.
             val client = commandClient
