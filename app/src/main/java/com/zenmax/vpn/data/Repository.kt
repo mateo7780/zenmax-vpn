@@ -230,6 +230,10 @@ class Repository(
         if (stale.isEmpty()) return true
         // Timeout-marked (not dead) servers get a patient second pass below.
         val undecidedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        // Core-trouble flag (#2): if any chunk's core failed to start, sibling
+        // chunks' all-dead verdicts are suspect (broken core, not dead servers)
+        // -> written neutral (no loss scored), never as dead.
+        val coreTroubled = java.util.concurrent.atomic.AtomicBoolean(false)
         // Fast-head rescue: top-rated stale servers go FIRST as one small
         // chunk with no TCP prescreen — early-connect fires from these in
         // seconds instead of after a full prescreen sweep. The rest continues
@@ -356,8 +360,9 @@ class Repository(
                                 // touching success-rate counters; real deaths score a loss as before.
                                 db.withTransaction {
                                     val nowT = System.currentTimeMillis()
-                                    for (o in outcomes) {
-                                        if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                                    val troubled = coreTroubled.get()
+                                for (o in outcomes) {
+                                        if (o.delayMs == 0 && (isTimeoutish(o.error) || troubled)) {
                                             serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core")
                                             undecidedIds.add(o.serverId)
                                         } else {
@@ -380,6 +385,8 @@ class Repository(
                                 LogCollector.i("Repository", "probe-core chunk ${chunk.size}: $cAlive alive (timeout=$cTimeout dead=${chunk.size - cAlive - cTimeout})")
                             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                 // One bad chunk never kills the run (bad-apple isolation).
+                                // But a core-level failure poisons verdicts run-wide -> neutral.
+                                coreTroubled.set(true)
                                 LogCollector.e("Repository", "probe chunk failed isolated: ${e.message}")
                                 try { serverDao.clearTesting(chunk.map { it.id }) } catch (_: Exception) {}
                             }
@@ -404,8 +411,9 @@ class Repository(
                     val retryOutcomes = runner.probe(retryTargets, timeoutMs = 12_000, adaptiveExit = false)
                     db.withTransaction {
                         val nowT = System.currentTimeMillis()
+                        val troubled2 = coreTroubled.get()
                         for (o in retryOutcomes) {
-                            if (o.delayMs == 0 && isTimeoutish(o.error)) {
+                            if (o.delayMs == 0 && (isTimeoutish(o.error) || troubled2)) {
                                 serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core-pass2")
                             } else {
                                 serverDao.updateProbeResult(o.serverId, o.delayMs, nowT, "probe-core-pass2")
@@ -417,7 +425,7 @@ class Repository(
                     }
                     val revived = retryOutcomes.count { it.delayMs > 0 }
                     val stillTimeout = retryOutcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
-                    LogCollector.i("Repository", "probe pass-2 done: $revived/${retryOutcomes.size} revived (timeout=$stillTimeout dead=${retryOutcomes.size - revived - stillTimeout})")
+                    LogCollector.i("Repository", "probe pass-2 done: $revived/${retryOutcomes.size} revived (timeout=$stillTimeout dead=${retryOutcomes.size - revived - stillTimeout} troubled=${coreTroubled.get()})")
                 } finally {
                     serverDao.clearTesting(undecidedIds.toList())
                 }

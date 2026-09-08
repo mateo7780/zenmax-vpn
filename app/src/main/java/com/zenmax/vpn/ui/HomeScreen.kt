@@ -25,13 +25,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
+import com.zenmax.vpn.viewmodel.ProbeScope
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
@@ -149,7 +149,6 @@ fun HomeScreen(
         val id = it.id; val nm = it.name; val uri = it.rawUri
         remember(id, nm, uri) { displayNameHome(it) }
     }
-    val uiScope = rememberCoroutineScope()
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
     val countingWithAuto = autoEnabled && (probingIds.isNotEmpty() || waitingLoad)
@@ -391,7 +390,11 @@ fun HomeScreen(
         // our own start and the button spins forever.
         if (waitingLoad) return
         waitingLoad = true
-        uiScope.launch {
+        // FIX scope-left-composition (#7): launch-tries must survive leaving the
+        // Home screen — uiScope (rememberCoroutineScope) dies with composition and
+        // kills verify mid-flight. ProbeScope is app-lifetime on Main, so state
+        // writes stay legal. Auto-off still aborts inside via the enabled check.
+        ProbeScope.scope.launch {
             try {
                 // Parallel launch tries (1 warm pool slot each): all 3 race,
                 // first passing candidate in ranking order wins. ~3s worst

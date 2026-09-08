@@ -167,6 +167,9 @@ class ProbeCoreRunner(private val context: Context) {
     private var commandServer: io.nekohasekai.libbox.CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private val clientConnected = AtomicBoolean(false)
+    // Fail-fast flag (#6): attach failure (e.g. pool closed, sock gone)
+    // must NOT burn the 3s waitClient stall — throw immediately instead.
+    private val clientAttachFailed = AtomicBoolean(false)
     // Concurrent map tag -> delay, updated by writeOutbounds on the Go thread
     private val delayMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
     // Kept for debugging: last raw snapshot
@@ -307,7 +310,7 @@ class ProbeCoreRunner(private val context: Context) {
 
     private fun waitClient() {
         val waitStart = System.currentTimeMillis()
-        while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) {
+        while (!clientConnected.get() && !clientAttachFailed.get() && System.currentTimeMillis() - waitStart < 3000) {
             Thread.sleep(50)
         }
         if (!clientConnected.get()) {
@@ -391,10 +394,12 @@ class ProbeCoreRunner(private val context: Context) {
     }
 
     private fun attachClient() {
+        clientAttachFailed.set(false)
         try {
             val handler = object : io.nekohasekai.libbox.CommandClientHandler {
                 override fun connected() {
                     clientConnected.set(true)
+                    clientAttachFailed.set(false)
                     LogCollector.i(TAG, "probe CommandClient connected")
                 }
                 override fun disconnected(message: String) {
@@ -446,6 +451,7 @@ class ProbeCoreRunner(private val context: Context) {
             client.connect()
             commandClient = client
         } catch (e: Exception) {
+            clientAttachFailed.set(true)
             LogCollector.e(TAG, "attachClient failed: ${e.message}")
         }
     }
@@ -480,8 +486,18 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
-            // No cache — probe needs no persistence, avoids file-lock timeout with VPN core.
-            // clash_api is not needed for probe either.
+            // FIX cache-file timeout (#1): sing-box defaults cache_file to ENABLED
+            // when the section is ABSENT — pooled probe cores then lock one shared
+            // cache.db (~9.6s) and startOrReloadService times out. The VPN core sets
+            // enabled=false explicitly and starts in 0.2s — mirror it here.
+            // clash_api is not needed for probe (unix-socket CommandClient).
+            put("experimental", JSONObject().apply {
+                put("cache_file", JSONObject().apply {
+                    put("enabled", false)
+                    put("path", java.io.File(context.cacheDir, "probe-nocache.db").absolutePath)
+                    put("store_fakeip", false)
+                })
+            })
             // DNS for urlTest: system/local resolver is enough — probe has no TUN.
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
