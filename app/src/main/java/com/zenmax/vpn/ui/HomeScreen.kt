@@ -454,9 +454,17 @@ fun HomeScreen(
     LaunchedEffect(permissionGrantNonce) {
         if (permissionGrantNonce > 0) checkAndConnect()
     }
-    // q8: if auto turned OFF while counting/connecting, cancel the probe and unlock
+    // q8: if auto turned OFF while AUTO counting/connecting, cancel and unlock.
+    // Two guards: (1) a real ON->OFF transition only — entering Home with auto
+    // already OFF must not kill anything (LaunchedEffect fires on entry too);
+    // (2) auto probes only — a manual test is independent of the auto switch.
+    var prevAutoEnabled by remember { mutableStateOf(autoEnabled) }
     LaunchedEffect(autoEnabled) {
-        if (!autoEnabled && (probingIds.isNotEmpty() || waitingLoad)) {
+        val was = prevAutoEnabled
+        prevAutoEnabled = autoEnabled
+        if (!was || autoEnabled) return@LaunchedEffect
+        val autoCounting = (probeIsAuto && probingIds.isNotEmpty()) || waitingLoad
+        if (autoCounting) {
             LogCollector.i("HomeScreen", "Auto OFF mid-connecting — cancelling probe")
             try { profilesVm.cancelProbe() } catch (_: Exception) {}
             waitingLoad = false
