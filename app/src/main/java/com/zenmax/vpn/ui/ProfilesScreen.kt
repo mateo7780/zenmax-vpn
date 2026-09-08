@@ -191,7 +191,13 @@ fun ProfilesScreen(
                                     val ok = alive
                                     val dead = profileServers.count { it.latencyMs == 0 }
                                     val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
-                                    if (total > 0) Text("$tested/$total • ✅$ok ❌$dead ⏳$pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    // Queue: never-tested and not spinning — only shown
+                                    // while this profile's probe runs (idle = untested, not queued).
+                                    val queued = if (isProbing) profileServers.count { it.latencyMs < 0 && !it.isTesting && !singleTestingIds.contains(it.id) } else 0
+                                    if (total > 0) Text(
+                                        "$tested/$total • ✅$ok ❌$dead ⏳$pending" + (if (queued > 0) " • ⌛$queued" else ""),
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     // Row 3 — actions, evenly spaced, never crowded

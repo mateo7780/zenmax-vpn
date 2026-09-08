@@ -166,10 +166,21 @@ class Repository(
         servers: List<Server>,
         timeoutMs: Int = 3000,
         concurrency: Int = 128,
+        // Live sweep visibility: flushed with swept ids as the sweep runs,
+        // so the UI spinner (⏳) climbs during the sweep instead of staying
+        // dark for tens of seconds on big subs.
+        markSwept: (suspend (List<Long>) -> Unit)? = null,
     ): Set<Long> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptySet()
         val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
         val open = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        val sweptCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val sweptBatch = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        suspend fun flushSwept() {
+            val batch = mutableListOf<Long>()
+            while (true) { batch.add(sweptBatch.poll() ?: break) }
+            if (batch.isNotEmpty()) try { markSwept?.invoke(batch) } catch (_: Exception) {}
+        }
         supervisorScope {
             servers.map { s ->
                 async {
@@ -182,6 +193,9 @@ class Repository(
                             }
                         } catch (_: Exception) {
                             // closed/filtered/slow — stage-1 skips it as dead
+                        } finally {
+                            sweptBatch.add(s.id)
+                            if (sweptCount.incrementAndGet() % 100 == 0) flushSwept()
                         }
                     }
                 }
@@ -189,6 +203,7 @@ class Repository(
                 try { it.await() } catch (_: Exception) {}
             }
         }
+        flushSwept()
         open
     }
 
@@ -279,7 +294,9 @@ class Repository(
         // TCP pre-screen: raw connect filters certainly-dead before any core.
         // A 3s TCP failure means the sing-box dial would fail too — sound to
         // mark dead (loss auto-scored, counter completes, no core spent).
-        val openIds = tcpPrescreen(remaining)
+        val openIds = tcpPrescreen(remaining,
+            markSwept = { ids -> try { serverDao.setTesting(ids) } catch (_: Exception) {} }
+        )
         val (toProbe, tcpDead) = remaining.partition { it.id in openIds }
         if (tcpDead.isNotEmpty()) {
             LogCollector.i("Repository", "probe: TCP pre-screen undecided ${tcpDead.size}/${remaining.size} (neutral, pass-2 will decide)")
@@ -352,14 +369,32 @@ class Repository(
                                     )
                                 }
                                 // Pass-1 deadline 3s (was 5s): pass-2 catches timeouts.
-                                val outcomes = runner.probe(targets, timeoutMs = timeoutMs)
+                                // Live streaming: each alive server is written to the DB
+                                // the moment its delay appears (no waiting for chunk
+                                // end) — counters climb one by one. Chunk-end below
+                                // skips already-streamed ids (no double scoring:
+                                // updateProbeResult bumps probeRuns/probeWins).
+                                val streamedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+                                val outcomes = runner.probe(targets, timeoutMs = timeoutMs,
+                                    onFirstSeen = { sid, d ->
+                                        streamedIds.add(sid)
+                                        undecidedIds.remove(sid)
+                                        val nowS = System.currentTimeMillis()
+                                        try { serverDao.updateProbeResult(sid, d, nowS, "probe-core-live") } catch (_: Exception) {}
+                                        progressMutex.withLock {
+                                            onProgress(ProbeResult(sid, d, true, null))
+                                        }
+                                    }
+                                )
                                 // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
                                 // Timeout ("unknown") marks failed-for-routing via updateProbeTimeout WITHOUT
                                 // touching success-rate counters; real deaths score a loss as before.
+                                // Already-streamed alive ids are skipped (written live above).
                                 db.withTransaction {
                                     val nowT = System.currentTimeMillis()
                                     val troubled = coreTroubled.get()
                                 for (o in outcomes) {
+                                        if (o.serverId in streamedIds) continue
                                         if (o.delayMs == 0 && (isTimeoutish(o.error) || troubled)) {
                                             serverDao.updateProbeTimeout(o.serverId, nowT, "probe-core")
                                             undecidedIds.add(o.serverId)
@@ -373,6 +408,7 @@ class Repository(
                                 }
                                 progressMutex.withLock {
                                     for (o in outcomes) {
+                                        if (o.serverId in streamedIds) continue
                                         onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
                                     }
                                 }

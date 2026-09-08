@@ -184,6 +184,10 @@ class ProbeCoreRunner(private val context: Context) {
         servers: List<ProbeTarget>,
         timeoutMs: Long = URLTEST_TIMEOUT_MS,
         adaptiveExit: Boolean = true,
+        // Streaming: fired ONCE per server the moment its delay first appears
+        // in the poll loop (alive only — dead is only known at chunk end).
+        // Lets the UI/DB update live instead of one jump at chunk end.
+        onFirstSeen: (suspend (serverId: Long, delayMs: Int) -> Unit)? = null,
     ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptyList()
         val allResults = mutableListOf<ProbeOutcome>()
@@ -192,7 +196,7 @@ class ProbeCoreRunner(private val context: Context) {
             LogCollector.i(TAG, "Probe config: ${config.length} bytes, ${chunk.size} outbounds")
             // Pooled core: reuse/reload in place, no temp core per chunk.
             val chunkResults = use(context, config) { r ->
-                r.pollChunk(chunk, timeoutMs, adaptiveExit)
+                r.pollChunk(chunk, timeoutMs, adaptiveExit, onFirstSeen)
             }
             allResults.addAll(chunkResults)
         }
@@ -207,6 +211,7 @@ class ProbeCoreRunner(private val context: Context) {
         chunk: List<ProbeTarget>,
         timeoutMs: Long,
         adaptiveExit: Boolean,
+        onFirstSeen: (suspend (serverId: Long, delayMs: Int) -> Unit)? = null,
     ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
             // Fresh results only: a reused warm core still holds the PREVIOUS
             // run's delays — without this clear, dead servers read as alive
@@ -230,9 +235,23 @@ class ProbeCoreRunner(private val context: Context) {
             var lastLog = 0L
             var lastAlive = -1
             var lastChangeMs = startMs
+            val streamed = mutableSetOf<Long>()
             while (System.currentTimeMillis() < deadline) {
                 ensureActive()
                 val alive = chunk.count { (delayMap["p${it.serverId}"] ?: 0) > 0 }
+                // Stream newly-appeared alive results NOW (callback failures
+                // must never break the poll — the chunk-end write is the
+                // backstop, so swallow and continue).
+                if (onFirstSeen != null) {
+                    for (t in chunk) {
+                        if (t.serverId in streamed) continue
+                        val d = delayMap["p${t.serverId}"] ?: 0
+                        if (d > 0) {
+                            streamed.add(t.serverId)
+                            try { onFirstSeen(t.serverId, d) } catch (_: Exception) {}
+                        }
+                    }
+                }
                 val now = System.currentTimeMillis()
                 if (alive != lastAlive) { lastAlive = alive; lastChangeMs = now }
                 if (now - lastLog > 1500) {
