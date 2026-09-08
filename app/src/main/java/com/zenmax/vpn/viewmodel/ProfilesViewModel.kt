@@ -371,7 +371,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // The rest of stage-1 keeps streaming and the full-path gate
                         // below only replaces this winner if it fades. Bounded retries —
                         // on repeated failure the normal full path decides.
-                        if (autoSelectFastest && currentKept == null && rateWinner == null &&
+                        if (autoSelectFastest && isAuto && currentKept == null && rateWinner == null &&
                             earlyAttempts < 3 && earlyWinner == null) {
                             val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
                             if (aliveIds.isNotEmpty() && aliveIds.size >= earlyAttemptedAt + 1) {
@@ -386,7 +386,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                         // One core mid-probe (bulk core is idle here — still serial).
                                         val (ok, pb) = repo.verifyAndProof(best.id)
                                         if (ok && pb > 0) {
-                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect (${if (tierA) "fast" else "slow-network"} tier): ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
+                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
                                             earlyWinner = best
                                             if (isAuto) _autoTarget.value = best
                                         } else if (!ok) {
