@@ -107,6 +107,7 @@ fun HomeScreen(
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val probeIsAuto by profilesVm.probeIsAuto.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     // Probe errors surface here too (ProfilesScreen has its own snackbar) —
@@ -131,7 +132,8 @@ fun HomeScreen(
     // Manual mode stays live: tapping connect there must never wait for a test.
     // While counting with auto ON, the button locks as Connecting (q5)
     // NOTE: countingWithAuto is declared after waitingLoad below (forward-refs don't compile)
-    val autoTesting = autoEnabled && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
+    // Manual tests never lock the button — only auto counting does.
+    val autoTesting = autoEnabled && probeIsAuto && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) {
         when {
@@ -152,7 +154,7 @@ fun HomeScreen(
     }
     // Cold-start guards: flows may be empty on the very first tap.
     var waitingLoad by remember { mutableStateOf(false) }
-    val countingWithAuto = autoEnabled && (probingIds.isNotEmpty() || waitingLoad)
+    val countingWithAuto = autoEnabled && ((probeIsAuto && probingIds.isNotEmpty()) || waitingLoad)
     // Permission-grant signal: launcher can't call checkAndConnect directly
     // (local forward refs), so it bumps this and the effect below runs it.
     var permissionGrantNonce by remember { mutableStateOf(0) }

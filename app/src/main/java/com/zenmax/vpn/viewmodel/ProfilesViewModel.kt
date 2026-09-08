@@ -202,6 +202,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val probeGuardMutex = Mutex()
     @Volatile private var currentProbeIsAuto: Boolean = false
+    // Home needs to tell auto-counting (locks button) from a manual test
+    // (must NOT touch the button). Synced with currentProbeIsAuto below.
+    private val _probeIsAuto = MutableStateFlow(false)
+    val probeIsAuto: StateFlow<Boolean> = _probeIsAuto.asStateFlow()
     // Auto retry-once: a failed AUTO probe retries itself a single time so one
     // transient core error doesn't strand the user on Home with no winner.
     // Manual probes never retry (user is watching and decides).
@@ -228,6 +232,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 if (!currentlyProbing) {
                     _probingProfileIds.value = _probingProfileIds.value + profileId
                     currentProbeIsAuto = isAuto
+                    _probeIsAuto.value = isAuto
                     shouldRun = true
                 } else if (isAuto && isManualRunning) {
                     // Manual is boss: auto waits, will reuse manual's fresh results after it finishes
@@ -488,8 +493,18 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             val bestReuse = freshReuse.minByOrNull { it.latencyMs }
                             if (bestReuse != null && nowReuse - bestReuse.latencyTestedAt < 60_000) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "manual reuse: ${bestReuse.name} fresh for auto")
-                                // Only set autoTarget if auto is still enabled and tunnel not connected (let Navigation decide)
-                                try { _autoTarget.value = bestReuse } catch (_: Exception) {}
+                                // A manual test fills the basket but must NEVER connect a
+                                // disconnected tunnel (user asked for a test, not a VPN).
+                                // Publish the target only while the tunnel is UP, where
+                                // Navigation may use it for rescue-in-place. Coverage
+                                // reuse still works via DB freshness (no target needed).
+                                val tunnelUp = try { com.zenmax.vpn.service.ZenVpnService.isRunning(getApplication()) } catch (_: Exception) { false }
+                                if (tunnelUp) {
+                                    // Only set autoTarget if auto is still enabled and tunnel not connected (let Navigation decide)
+                                    try { _autoTarget.value = bestReuse } catch (_: Exception) {}
+                                } else {
+                                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "manual reuse: tunnel down — target NOT published (test only)")
+                                }
                             }
                         }
                     } catch (_: Exception) {}
@@ -504,7 +519,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 ProbeScope.groupProbing = false
                 probeGuardMutex.withLock {
                     _probingProfileIds.value = _probingProfileIds.value - profileId
-                    if (_probingProfileIds.value.isEmpty()) currentProbeIsAuto = false
+                    if (_probingProfileIds.value.isEmpty()) { currentProbeIsAuto = false; _probeIsAuto.value = false }
                 }
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
@@ -551,6 +566,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
+        currentProbeIsAuto = false
+        _probeIsAuto.value = false
         autoRetryUsed = false
         retryInFlight = false
     }
