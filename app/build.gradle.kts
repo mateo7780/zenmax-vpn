@@ -13,8 +13,13 @@ android {
         applicationId = "com.zenmax.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 117
-        versionName = "1.1.11"
+        versionCode = 118
+        versionName = "1.1.12"
+        // Build identity: short git SHA baked at build time so exported logs
+        // are attributable to the exact build under test.
+        buildConfigField("String", "GIT_SHA", "\"" + providers.exec {
+            commandLine("git", "rev-parse", "--short", "HEAD")
+        }.standardOutput.asText.get().trim() + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += "arm64-v8a" }

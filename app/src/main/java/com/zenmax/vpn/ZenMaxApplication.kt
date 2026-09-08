@@ -10,7 +10,7 @@ class ZenMaxApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         LogCollector.init(this)
-        LogCollector.i("App", "ZenMax started — Build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        LogCollector.i("App", "ZenMax started — Build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) sha=${BuildConfig.GIT_SHA}")
         logPreviousExit()
     }
 
