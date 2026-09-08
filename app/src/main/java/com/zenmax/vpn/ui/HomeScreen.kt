@@ -311,18 +311,8 @@ fun HomeScreen(
     }
 
     fun checkAndConnect() {
-        // Item 12: no internet at all (airplane/offline) -> refuse immediately.
-        // No tests, no blind connect, no fake-Connected.
-        val cm = try { ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager } catch (_: Exception) { null }
-        val online = try {
-            cm?.getNetworkCapabilities(cm.activeNetwork)
-                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        } catch (_: Exception) { true } // unknown -> don't block, tries will decide
-        if (!online) {
-            LogCollector.w("HomeScreen", "checkAndConnect refused — no validated internet")
-            Toast.makeText(ctx, "اینترنت وصل نیست", Toast.LENGTH_LONG).show()
-            return
-        }
+        // Internet check REMOVED: weak signal was blocked from even trying.
+        // Tries will decide honestly (2 quick verifies, then optimistic).
         // Notification permission first — never gated behind verify/probe.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
@@ -383,6 +373,7 @@ fun HomeScreen(
         // die in 10min (dead-on-arrival tunnel). Older verdicts go through
         // the 3 quick tries instead (~seconds, still honest).
         val fresh = cands.firstOrNull { it.isAliveFresh(nowC, 60_000) }
+            ?: cands.firstOrNull { it.latencyMs > 0 }
         if (fresh != null) {
             LogCollector.i("HomeScreen", "checkAndConnect: fresh ${fresh.name} — immediate connect")
             startVpnService(fresh)
@@ -563,9 +554,14 @@ fun HomeScreen(
                         else effectiveName ?: "No server selected",
                         style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null && !(autoEnabled && untested)) showFullName = true })
                 }
+                // Live latency: servers flow updates from core urlTest (free signal)
+                val livePing = servers.firstOrNull { it.id == effectiveServer?.id }?.latencyMs
                 Text(
                     if (autoEnabled && untested) "Tap Connect to test & auto-connect"
-                    else effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",
+                    else effectiveServer?.let {
+                        val ping = if (livePing != null && livePing > 0) "$livePingms" else "—"
+                        it.address + " (" + it.protocol + ") • $ping"
+                    } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -607,6 +603,10 @@ fun HomeScreen(
                 if (switchingLive || (liveTunnel && countingWithAuto)) {
                     Spacer(Modifier.height(6.dp))
                     Text("در حال بهینه‌سازی…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                }
+                if (!liveTunnel && probingIds.isNotEmpty() && !probeIsAuto) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("تست دستی در جریانه — وصل شدن اونو قطع می‌کنه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                 }
                 if (otherVpn && !liveTunnel) {
                     Spacer(Modifier.height(6.dp))
