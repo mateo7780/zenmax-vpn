@@ -406,24 +406,31 @@ fun HomeScreen(
                 // first passing candidate in ranking order wins. ~3s worst
                 // case instead of ~9s serial. Auto-off aborts before launch.
                 val trio = cands.take(3)
-                val results = try {
-                    trio.map { c ->
-                        async {
-                            val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
-                            if (!ok) LogCollector.i("HomeScreen", "launch try failed: ${c.name} — out")
-                            if (ok) c else null
-                        }
-                    }.awaitAll()
+                // First winner in rank order connects at once — losers are
+                // cancelled instead of awaited (awaitAll waited for slowest).
+                val deferreds = trio.map { c ->
+                    async {
+                        val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
+                        if (!ok) LogCollector.i("HomeScreen", "launch try failed: ${c.name} — out")
+                        if (ok) c else null
+                    }
+                }
+                var launched: com.zenmax.vpn.data.Server? = null
+                try {
+                    for (d in deferreds) {
+                        val r = d.await()
+                        if (r != null) { launched = r; break }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    listOf()
+                } finally {
+                    deferreds.forEach { if (!it.isCompleted) it.cancel() }
                 }
                 if (!AppSettings.isAutoConnectEnabled(ctx)) {
                     LogCollector.i("HomeScreen", "launch tries aborted — auto turned off")
                     return@launch
                 }
-                val launched = trio.zip(results).firstOrNull { it.second != null }?.first
                 if (launched != null) {
                     LogCollector.i("HomeScreen", "checkAndConnect: launching ${launched.name} (verified=true)")
                     startVpnService(launched)
