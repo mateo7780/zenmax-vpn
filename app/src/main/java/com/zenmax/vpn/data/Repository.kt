@@ -441,7 +441,7 @@ class Repository(
     }
 
     /**
-     * Gate winner in ONE round: Top-1 by rate/ping get verify+proof
+     * Gate winner in ONE round: Top-2 by rate/ping get verify+proof
      * on one core each (was: 3s-deep round + separate proof round). Ranked
      * order decides — first proven candidate in ranking wins. Scoring is
      * internal to verifyAndProof (identical math: verify win, <=32KB proof
@@ -455,7 +455,7 @@ class Repository(
         val top3 = serverDao.getByProfile(profileId)
             .filter { it.latencyMs > 0 && !it.isFakeInfo() }
             .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
-            .take(1)
+            .take(2)
         if (top3.isEmpty()) return@withContext null
         data class G(val s: Server, val ok: Boolean, val bytes: Long)
         suspend fun round(cands: List<Server>, parallel: Boolean): List<G> {

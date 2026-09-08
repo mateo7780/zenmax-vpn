@@ -403,7 +403,7 @@ fun HomeScreen(
                 // Parallel launch tries (1 warm pool slot each): all 3 race,
                 // first passing candidate in ranking order wins. ~3s worst
                 // case instead of ~9s serial. Auto-off aborts before launch.
-                val trio = cands.take(3)
+                val trio = cands.take(2)
                 // First winner in rank order connects at once — losers are
                 // cancelled instead of awaited (awaitAll waited for slowest).
                 val deferreds = trio.map { c ->
