@@ -132,8 +132,6 @@ fun HomeScreen(
     // Manual mode stays live: tapping connect there must never wait for a test.
     // While counting with auto ON, the button locks as Connecting (q5)
     // NOTE: countingWithAuto is declared after waitingLoad below (forward-refs don't compile)
-    // Manual tests never lock the button — only auto counting does.
-    val autoTesting = autoEnabled && probeIsAuto && probingIds.isNotEmpty() && servers.none { it.isAliveFresh() }
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) {
         when {
@@ -575,34 +573,39 @@ fun HomeScreen(
                     Text("All known servers failed — tap Connect to re-test", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(16.dp))
-                // q5: while counting with auto ON, lock as Connecting
+                // Truthful button: says what is actually happening. While the
+                // tunnel is LIVE the button is always tappable disconnect —
+                // background fills never lock it, they get the optimizing line.
                 val showConnecting = isBusy || countingWithAuto
+                val buttonLabel = when {
+                    liveTunnel -> null // disconnected below: plain "قطع کن"
+                    waitingLoad -> "در حال تست…"
+                    countingWithAuto -> "در حال جستجو…"
+                    isBusy -> "در حال وصل شدن…"
+                    else -> null
+                }
                 Button(
                     onClick = {
                         if (liveTunnel) disconnect() else checkAndConnect()
                     },
-                    enabled = (!showConnecting || switchingLive),
+                    enabled = (!showConnecting || liveTunnel),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if ((showConnecting) && !switchingLive) {
+                    if (buttonLabel != null && !liveTunnel) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Text("در حال وصل شدن…", style = MaterialTheme.typography.titleMedium)
+                            Text(buttonLabel, style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
                         Text(if (liveTunnel) "قطع کن" else "وصل شو", style = MaterialTheme.typography.titleMedium)
                     }
                 }
-                if (waitingLoad || autoTesting) {
+                if (switchingLive || (liveTunnel && countingWithAuto)) {
                     Spacer(Modifier.height(6.dp))
-                    Text("در حال پیدا کردن سریع‌ترین سرور…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                }
-                if (switchingLive) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("بهینه‌سازی…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    Text("در حال بهینه‌سازی…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                 }
                 if (otherVpn && !liveTunnel) {
                     Spacer(Modifier.height(6.dp))
