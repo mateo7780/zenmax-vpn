@@ -394,11 +394,12 @@ class Repository(
                     try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
             }
-            // Patient second pass (weak-signal fix): undecided servers (timeout, NOT dead)
+            // Patient second pass DISABLED for speed on large subs (was 5s, now off).
+            // Undecided stays neutral and will be retried as stale next run.
             // get one slow run — 5s deadline, NO adaptive exit. Pass-1 already delivered
             // fast results (early-connect fired from them), so this patience costs the
             // user nothing. Skipped entirely when pass-1 decided everything.
-            if (undecidedIds.isNotEmpty()) {
+            if (false && undecidedIds.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
                 LogCollector.i("Repository", "probe: patient pass-2 for ${undecidedIds.size} undecided")
                 val retryTargets = serverDao.getByProfile(profileId)
