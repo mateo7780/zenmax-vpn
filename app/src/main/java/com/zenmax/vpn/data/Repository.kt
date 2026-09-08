@@ -395,7 +395,7 @@ class Repository(
                 }
             }
             // Patient second pass (weak-signal fix): undecided servers (timeout, NOT dead)
-            // get one slow run — 12s deadline, NO adaptive exit. Pass-1 already delivered
+            // get one slow run — 5s deadline, NO adaptive exit. Pass-1 already delivered
             // fast results (early-connect fired from them), so this patience costs the
             // user nothing. Skipped entirely when pass-1 decided everything.
             if (undecidedIds.isNotEmpty()) {
@@ -406,7 +406,7 @@ class Repository(
                     .map { targetOf(it) }
                 serverDao.setTesting(undecidedIds.toList())
                 try {
-                    val retryOutcomes = runner.probe(retryTargets, timeoutMs = 12_000, adaptiveExit = false)
+                    val retryOutcomes = runner.probe(retryTargets, timeoutMs = 5_000, adaptiveExit = false)
                     db.withTransaction {
                         val nowT = System.currentTimeMillis()
                         val troubled2 = coreTroubled.get()
