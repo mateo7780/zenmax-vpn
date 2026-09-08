@@ -110,6 +110,10 @@ fun HomeScreen(
     val probeIsAuto by profilesVm.probeIsAuto.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    // The ACTUAL connected server id (set at connect time in startVpnService).
+    // Declared here — before effectiveServer — because local vals can't
+    // forward-reference (that broke build 251).
+    var connectedServerId by remember { mutableStateOf<Long?>(null) }
     // Probe errors surface here too (ProfilesScreen has its own snackbar) —
     // on Home the user otherwise never learns why auto didn't connect.
     val probeError by profilesVm.probeError.collectAsState()
@@ -219,7 +223,6 @@ fun HomeScreen(
         )
     }
 
-    var connectedServerId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(isConnected) {
         // Only clear on disconnect. The id is set at connect time in
         // startVpnService (the ACTUAL server) — overwriting it here with
