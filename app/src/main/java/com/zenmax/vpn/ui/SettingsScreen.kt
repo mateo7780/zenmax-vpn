@@ -24,7 +24,7 @@ object AppSettings {
 
     fun isSortByPingEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SORT_BY_PING, false)
+            .getBoolean(KEY_SORT_BY_PING, true)
 
     fun setSortByPingEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

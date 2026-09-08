@@ -133,7 +133,8 @@ fun HomeScreen(
     // While counting with auto ON, the button locks as Connecting (q5)
     // NOTE: countingWithAuto is declared after waitingLoad below (forward-refs don't compile)
     val fastestAny = remember(servers) { servers.filterNot { it.isFakeInfo() }.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
-    val effectiveServer = if (autoEnabled) {
+    val effectiveServer = connectedServerId?.let { cid -> servers.firstOrNull { it.id == cid } }
+        ?: if (autoEnabled) {
         when {
             fastestReachable != null -> fastestReachable
             untested -> selected
@@ -220,7 +221,10 @@ fun HomeScreen(
 
     var connectedServerId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(isConnected) {
-        if (!isConnected) connectedServerId = null else connectedServerId = effectiveServer?.id
+        // Only clear on disconnect. The id is set at connect time in
+        // startVpnService (the ACTUAL server) — overwriting it here with
+        // effectiveServer (a guess) desynced Home + notification.
+        if (!isConnected) connectedServerId = null
     }
 
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
@@ -233,6 +237,10 @@ fun HomeScreen(
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
         connectedServerId = server.id
+        // Publish the pick to the DB immediately so Home's selected-server
+        // card and any observer show the chosen server AT ONCE (previously
+        // auto connects left isSelected stale until a later manual pick).
+        serversVm.selectServer(server, isAuto = autoEnabled)
         vpnVm.setConnecting()
         val vpnServer = toVpnServer(server)
         // Karing/mihomo model: in AUTO mode the connect intent carries a pool of
@@ -623,32 +631,6 @@ fun HomeScreen(
                 if (otherVpn && !liveTunnel) {
                     Spacer(Modifier.height(6.dp))
                     Text("یه VPN دیگه فعاله — با اتصال، اون قطع میشه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
-                }
-            }
-        }
-        // Live-tunnel latency card: only exists while the tunnel is up.
-        // Source: the connection-stats channel the core already publishes
-        // (rttMs via libbox connections) — zero extra traffic.
-        if (liveTunnel) {
-            Spacer(Modifier.height(16.dp))
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("⚡", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("لتنسی زنده", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            connectedServerId?.let { cid -> servers.firstOrNull { it.id == cid } }?.let {
-                                val ms = it.latencyMs
-                                if (ms > 0) "${it.name} • ${ms}ms" else "${it.name} • در حال اندازه‌گیری…"
-                            } ?: "در حال اندازه‌گیری…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
         }

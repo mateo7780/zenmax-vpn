@@ -216,6 +216,22 @@ class ZenVpnService : VpnService() {
                 broadcastStatus("connected", targetServer.name)
                 LogCollector.i(TAG, "VPN CONNECTED: ${targetServer.name}")
                 startWatchdog()
+                // Notification sync with the CORE's live pick: the urltest pool
+                // hot-switches inside the tunnel; when the chosen member tag
+                // changes, update the notification (strip probe prefix pN ->).
+                launch {
+                    singBoxManager?.currentRunner()?.let { r ->
+                        var last = r.selectedTag.value
+                        r.selectedTag.collect { tag ->
+                            if (tag == null || tag == last) return@collect
+                            last = tag
+                            val nm = tag.removePrefix("p").substringBefore("->")
+                            val pretty = currentPool.firstOrNull { it.name == tag || it.address.contains(nm) }?.name ?: tag
+                            launch(Dispatchers.Main) { updateNotification("Connected — $pretty") }
+                            LogCollector.i(TAG, "notification synced to core pick: $tag -> $pretty")
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "VPN start failed", e)
                 LogCollector.e(TAG, "VPN start FAILED: ${e.message}", e)
