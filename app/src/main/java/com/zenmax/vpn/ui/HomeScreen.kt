@@ -559,7 +559,7 @@ fun HomeScreen(
                 Text(
                     if (autoEnabled && untested) "Tap Connect to test & auto-connect"
                     else effectiveServer?.let {
-                        val ping = if (livePing != null && livePing > 0) "$livePingms" else "—"
+                        val ping = if (livePing != null && livePing > 0) "${livePing}ms" else "—"
                         it.address + " (" + it.protocol + ") • $ping"
                     } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
