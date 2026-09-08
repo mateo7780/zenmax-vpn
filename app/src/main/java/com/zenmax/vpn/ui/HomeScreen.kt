@@ -554,14 +554,26 @@ fun HomeScreen(
                         else effectiveName ?: "No server selected",
                         style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null && !(autoEnabled && untested)) showFullName = true })
                 }
-                // Live latency: servers flow updates from core urlTest (free signal)
+                // Selected-server latency as a small chip next to the name
+                // (address line stays clean). Value is live: servers flow
+                // updates whenever the core re-pings (free signal, no cost).
                 val livePing = servers.firstOrNull { it.id == effectiveServer?.id }?.latencyMs
+                if (effectiveServer != null && livePing != null && livePing > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip(
+                            onClick = {},
+                            enabled = false,
+                            label = { Text("${livePing}ms", style = MaterialTheme.typography.labelSmall) },
+                            colors = AssistChipDefaults.assistChipColors(
+                                disabledLabelColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    }
+                }
                 Text(
                     if (autoEnabled && untested) "Tap Connect to test & auto-connect"
-                    else effectiveServer?.let {
-                        val ping = if (livePing != null && livePing > 0) "${livePing}ms" else "—"
-                        it.address + " (" + it.protocol + ") • $ping"
-                    } ?: "Add a subscription profile to get servers",
+                    else effectiveServer?.let { it.address + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -611,6 +623,32 @@ fun HomeScreen(
                 if (otherVpn && !liveTunnel) {
                     Spacer(Modifier.height(6.dp))
                     Text("یه VPN دیگه فعاله — با اتصال، اون قطع میشه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+            }
+        }
+        // Live-tunnel latency card: only exists while the tunnel is up.
+        // Source: the connection-stats channel the core already publishes
+        // (rttMs via libbox connections) — zero extra traffic.
+        if (liveTunnel) {
+            Spacer(Modifier.height(16.dp))
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("⚡", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("لتنسی زنده", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            connectedServerId?.let { cid -> servers.firstOrNull { it.id == cid } }?.let {
+                                val ms = it.latencyMs
+                                if (ms > 0) "${it.name} • ${ms}ms" else "${it.name} • در حال اندازه‌گیری…"
+                            } ?: "در حال اندازه‌گیری…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
