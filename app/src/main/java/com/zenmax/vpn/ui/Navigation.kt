@@ -173,6 +173,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // Manual post-connect check: REMOVED per user rule — a manual tunnel
     // lives until the user kills it. No verify, no auto-drop, no Toast.
     // (Single-card tests still score/display; they never touch the tunnel.)
+    // Watchdog retry flag: a dead-tunnel signal blocked by a running fill
+    // bumps this; the effect below re-checks once in 15s. A local suspend
+    // fun can't launch coroutines itself on this toolchain, so the retry
+    // lives in a LaunchedEffect, not inside confirmCurrentAndChain.
+    var watchdogRetryNonce by remember { mutableStateOf(0) }
     // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
     // fallback (fork without totals). Confirm cheaply on the selected server
     // only — dead (card now 0) chains a multi-sub probe; timeout-ambiguous
@@ -185,12 +190,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
             if (!src.endsWith("-retry")) {
                 LogCollector.i("Watchdog", "confirm ($src) blocked — probe running, retry in 15s")
-                try {
-                    com.zenmax.vpn.viewmodel.ProbeScope.scope.launch {
-                        kotlinx.coroutines.delay(15_000)
-                        confirmCurrentAndChain("$src-retry")
-                    }
-                } catch (_: Exception) {}
+                watchdogRetryNonce++
             } else {
                 LogCollector.i("Watchdog", "confirm ($src) still blocked — dropping")
             }
@@ -216,6 +216,13 @@ fun NavigationRoot(app: ZenMaxApplication) {
         if (watchdogSuspect == null) return@LaunchedEffect
         vpnVm.clearWatchdogSuspect()
         confirmCurrentAndChain("stall")
+    }
+    // Watchdog retry (item 3): a signal blocked by a running fill re-checks
+    // once after 15s instead of being lost. The retry drops if still blocked.
+    LaunchedEffect(watchdogRetryNonce) {
+        if (watchdogRetryNonce == 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(15_000)
+        confirmCurrentAndChain("stall-retry")
     }
     // Periodic fallback: 1 cheap verify per 5 min while connected+auto.
     LaunchedEffect(isConnected, isAutoEnabled) {
