@@ -121,7 +121,11 @@ class SingBoxManager(private val context: Context) {
         // tuic
         val congestionControl: String = "",
         val udpRelayMode: String = "",
-        val rawUri: String = ""
+        val rawUri: String = "",
+        /** Pre-cleaned UI name (cleanServerName at build time). Notification +
+         *  tags must show exactly what Home shows; raw `name` stays untouched
+         *  for identity/tag stability. Empty = legacy intent, fall back to name. */
+        val displayName: String = ""
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("name", name); put("address", address); put("port", port)
@@ -135,7 +139,7 @@ class SingBoxManager(private val context: Context) {
             put("alterId", alterId); put("security", security)
             put("obfs", obfs); put("obfsPassword", obfsPassword)
             put("congestionControl", congestionControl); put("udpRelayMode", udpRelayMode)
-            put("rawUri", rawUri)
+            put("rawUri", rawUri); put("displayName", displayName)
         }
 
         companion object {
@@ -165,7 +169,8 @@ class SingBoxManager(private val context: Context) {
                 obfsPassword = o.optString("obfsPassword", ""),
                 congestionControl = o.optString("congestionControl", ""),
                 udpRelayMode = o.optString("udpRelayMode", ""),
-                rawUri = o.optString("rawUri", "")
+                rawUri = o.optString("rawUri", ""),
+                displayName = o.optString("displayName", "")
             )
         }
     }

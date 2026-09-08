@@ -26,7 +26,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.net.URLDecoder
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
@@ -36,53 +35,8 @@ import com.zenmax.vpn.viewmodel.ProbeScope
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
-private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
-    val n = s.name.trim()
-    if (n.isEmpty()) return s.address
-    val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
-        n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
-        n.any { it.code in 0x7F..0x9F } || (n.length > 16 && !n.contains(" ") && n.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$")))
-    if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
-        try {
-            val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧") && repaired.all { it.code >= 0x20 && it.code !in 0x7F..0x9F }) return repaired
-        } catch (_: Exception) {}
-        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
-        val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
-        if (cleanedStripped.length >= 2) return cleanedStripped
-        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
-    }
-    if (!looksGarbled) return n
-    val raw = s.rawUri
-    if (raw.contains("#")) {
-        val rawTag = raw.substringAfter("#")
-        if (rawTag.isNotEmpty()) {
-            try {
-                val escaped = rawTag.replace("+", "%2B")
-                val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
-                if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧")) {
-                    if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
-                        try {
-                            val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
-                            val asStr = String(b, Charsets.UTF_8).trim()
-                            if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
-                        } catch (_: Exception) {}
-                    }
-                    if (decoded.contains("Ã") || decoded.contains("Â")) {
-                        try {
-                            val repaired = String(decoded.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-                            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
-                        } catch (_: Exception) {}
-                    }
-                    return decoded
-                }
-            } catch (_: Exception) {}
-        }
-    }
-    val cleaned = n.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
-    if (cleaned.length >= 2) return cleaned
-    return s.address
-}
+private fun displayNameHome(s: com.zenmax.vpn.data.Server): String =
+    com.zenmax.vpn.data.cleanServerName(s.name, s.rawUri, s.address)
 /** Max servers in the core-side urltest pool (config size + health-check cost guard). */
 private const val POOL_CAP = 50
 
@@ -219,7 +173,8 @@ fun HomeScreen(
             obfsPassword = s.obfsPassword ?: "",
             congestionControl = s.congestionControl ?: "",
             udpRelayMode = s.udpRelayMode ?: "",
-            rawUri = s.rawUri
+            rawUri = s.rawUri,
+            displayName = com.zenmax.vpn.data.cleanServerName(s.name, s.rawUri, s.address)
         )
     }
 

@@ -105,6 +105,11 @@ class ZenVpnService : VpnService() {
     /** Pool the current config was built from (for switchServer tag resolution). */
     @Volatile private var currentPool: List<SingBoxManager.VpnServer> = emptyList()
     @Volatile private var vpnJob: Job? = null
+    /** Debounced notification rewrite (kills flap lag — rapid core picks coalesce). */
+    @Volatile private var notifyDebounce: Job? = null
+    /** One label for Home + notification: pre-cleaned at intent build time. */
+    private fun notifyLabel(s: SingBoxManager.VpnServer): String =
+        s.displayName.ifEmpty { s.name.ifEmpty { s.address } }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -185,9 +190,9 @@ class ZenVpnService : VpnService() {
             }
         }
 
-        LogCollector.i(TAG, "Starting VPN for ${server?.name ?: "unknown"}...")
-        startForegroundWithNotification("Connecting to ${server?.name ?: "server"}...")
-        broadcastStatus("connecting", server?.name ?: "Connecting")
+        LogCollector.i(TAG, "Starting VPN for ${server?.let { notifyLabel(it) } ?: "unknown"}...")
+        startForegroundWithNotification("Connecting to ${server?.let { notifyLabel(it) } ?: "server"}...")
+        broadcastStatus("connecting", server?.let { notifyLabel(it) } ?: "Connecting")
 
         vpnJob = serviceScope.launch(Dispatchers.IO) {
             try {
@@ -211,24 +216,30 @@ class ZenVpnService : VpnService() {
                 singBoxManager!!.start(config, this@ZenVpnService)
 
                 launch(Dispatchers.Main) {
-                    updateNotification("Connected — ${targetServer.name}")
+                    updateNotification("Connected — ${notifyLabel(targetServer)}")
                 }
-                broadcastStatus("connected", targetServer.name)
-                LogCollector.i(TAG, "VPN CONNECTED: ${targetServer.name}")
+                broadcastStatus("connected", notifyLabel(targetServer))
+                LogCollector.i(TAG, "VPN CONNECTED: ${notifyLabel(targetServer)}")
                 startWatchdog()
                 // Notification sync with the CORE's live pick: the urltest pool
-                // hot-switches inside the tunnel; when the chosen member tag
-                // changes, update the notification (strip probe prefix pN ->).
+                // hot-switches inside the tunnel. Tags are stableTag hashes
+                // (NOT p<id>), so match EXACTLY against the pool — the old
+                // fuzzy match printed raw hashes. Rapid picks are debounced
+                // (1.5s) so the notification never flaps/lags.
                 launch {
                     singBoxManager?.currentRunner()?.let { r ->
-                        var last = r.selectedTag.value
+                        var last: String? = r.selectedTag.value
                         r.selectedTag.collect { tag ->
                             if (tag == null || tag == last) return@collect
                             last = tag
-                            val nm = tag.removePrefix("p").substringBefore("->")
-                            val pretty = currentPool.firstOrNull { it.name == tag || it.address.contains(nm) }?.name ?: tag
-                            launch(Dispatchers.Main) { updateNotification("Connected — $pretty") }
-                            LogCollector.i(TAG, "notification synced to core pick: $tag -> $pretty")
+                            val member = currentPool.firstOrNull { SingBoxManager.stableTag(it) == tag }
+                            val pretty = member?.let { notifyLabel(it) } ?: return@collect
+                            notifyDebounce?.cancel()
+                            notifyDebounce = serviceScope.launch {
+                                kotlinx.coroutines.delay(1500)
+                                launch(Dispatchers.Main) { updateNotification("Connected — $pretty") }
+                                LogCollector.i(TAG, "notification synced to core pick: $pretty")
+                            }
                         }
                     }
                 }
@@ -243,6 +254,8 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
+        try { notifyDebounce?.cancel() } catch (_: Exception) {}
+        notifyDebounce = null
         synchronized(vpnLock) {
             if (vpnJob == null) {
                 LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
@@ -336,9 +349,9 @@ class ZenVpnService : VpnService() {
         // vpnJob is a one-shot launch (completes after start), so isActive is NOT a reliable
         // "VPN running" check — use actual engine state. Always stop first to avoid "Already running".
         val wasRunning = singBoxManager?.isRunning() == true
-        LogCollector.i(TAG, "SWITCH to ${server.name} (${server.address}) wasRunning=$wasRunning pool=${pool.size}")
-        broadcastStatus("switching", server.name)
-        updateNotification("Switching to ${server.name}...")
+        LogCollector.i(TAG, "SWITCH to ${notifyLabel(server)} (${server.address}) wasRunning=$wasRunning pool=${pool.size}")
+        broadcastStatus("switching", notifyLabel(server))
+        updateNotification("Switching to ${notifyLabel(server)}...")
         switchJob?.cancel()
         switchJob = serviceScope.launch(Dispatchers.IO) {
             // Path 1: reload in place (TUN kept, ~1s). Needs a running engine.
@@ -351,8 +364,8 @@ class ZenVpnService : VpnService() {
                     if (res.isSuccess) {
                         if (pool.isNotEmpty()) currentPool = pool
                         LogCollector.i(TAG, "SWITCH reloaded in place, TUN kept (pool=${effPool.size})")
-                        launch(Dispatchers.Main) { updateNotification("Connected — ${server.name}") }
-                        broadcastStatus("connected", server.name)
+                        launch(Dispatchers.Main) { updateNotification("Connected — ${notifyLabel(server)}") }
+                        broadcastStatus("connected", notifyLabel(server))
                         return@launch
                     }
                     LogCollector.w(TAG, "SWITCH reload failed (${res.exceptionOrNull()?.message}) — clean reconnect")

@@ -263,7 +263,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             obfsPassword = s.obfsPassword ?: "",
             congestionControl = s.congestionControl ?: "",
             udpRelayMode = s.udpRelayMode ?: "",
-            rawUri = s.rawUri
+            rawUri = s.rawUri,
+            displayName = com.zenmax.vpn.data.cleanServerName(s.name, s.rawUri, s.host)
         )
     }
 
