@@ -125,8 +125,8 @@ fun HomeScreen(
     // Auto with nothing alive yet: the card must not present an arbitrary
     // untested server as "the" choice — fastestAny is just list order then.
     val untested = servers.isNotEmpty() && servers.none { it.isAliveFresh() }
-    // Basket: global fresh count for the shared pool (one basket, no per-sub quota)
-    val basketFresh = remember(servers) { servers.count { it.isAliveFresh() && !it.isFakeInfo() } }
+    // Basket: global count without time window (alive = latency > 0)
+    val basketFresh = remember(servers) { servers.count { it.latencyMs > 0 && !it.isFakeInfo() } }
     val basketCap = 20
     // A fresh auto probe shows Testing immediately (derived, no new state).
     // Manual mode stays live: tapping connect there must never wait for a test.
@@ -576,7 +576,7 @@ fun HomeScreen(
                 // Truthful button: says what is actually happening. While the
                 // tunnel is LIVE the button is always tappable disconnect —
                 // background fills never lock it, they get the optimizing line.
-                val showConnecting = isBusy || countingWithAuto
+                val showConnecting = !liveTunnel && (isBusy || countingWithAuto)
                 val buttonLabel = when {
                     liveTunnel -> null // disconnected below: plain "قطع کن"
                     waitingLoad -> "در حال تست…"
@@ -594,7 +594,7 @@ fun HomeScreen(
                         containerColor = if (liveTunnel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 ) {
-                    if (buttonLabel != null && !liveTunnel) {
+                    if (buttonLabel != null) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Text(buttonLabel, style = MaterialTheme.typography.titleMedium)

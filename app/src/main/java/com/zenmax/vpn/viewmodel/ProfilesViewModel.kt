@@ -176,10 +176,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
         ProbeScope.scope.launch {
             try {
-                val since = System.currentTimeMillis() - FRESH_WINDOW_MS
                 var globalFresh = 0
                 for (p in enabled) {
-                    try { globalFresh += serverDao.countFreshAlive(p.id, since) } catch (_: Exception) {}
+                    try { globalFresh += serverDao.countAlive(p.id) } catch (_: Exception) {}
                 }
                 if (globalFresh >= BASKET_MIN) {
                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket ok ($globalFresh, min=$BASKET_MIN) — sleep")
@@ -488,14 +487,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     // best member without an app-level switch).
                 }
                 completedOk = true
-                // Manual reuse for auto: if this was manual and auto is ON and global basket now has fresh, publish a fresh winner for auto to reuse
+                // Manual reuse for auto: if this was manual and auto is ON and global basket now has alive, publish winner
                 if (!isAuto && completedOk) {
                     try {
-                        val nowReuse = System.currentTimeMillis()
-                        val freshReuse = repo.getAllServers().filter { it.isAliveFresh(nowReuse) && !it.isFakeInfo() }
-                        if (freshReuse.isNotEmpty()) {
-                            val bestReuse = freshReuse.minByOrNull { it.latencyMs }
-                            if (bestReuse != null && nowReuse - bestReuse.latencyTestedAt < 60_000) {
+                        val aliveReuse = repo.getAllServers().filter { it.latencyMs > 0 && !it.isFakeInfo() }
+                        if (aliveReuse.isNotEmpty()) {
+                            val bestReuse = aliveReuse.minByOrNull { it.latencyMs }
+                            if (bestReuse != null) {
                                 com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "manual reuse: ${bestReuse.name} fresh for auto")
                                 // A manual test fills the basket but must NEVER connect a
                                 // disconnected tunnel (user asked for a test, not a VPN).
