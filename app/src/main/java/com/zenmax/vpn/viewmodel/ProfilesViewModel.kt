@@ -282,7 +282,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // 32KB proof, keep it — skip the heavy full-probe entirely.
                 // Cache (15s) still applies to the full path below.
                 var currentKept: com.zenmax.vpn.data.Server? = null
-                if (autoSelectFastest) {
+                // Manual lightning always runs FULL (no shortcuts): the user asked
+                // for a complete test + basket fill, not a quick verdict.
+                if (autoSelectFastest && isAuto) {
                     try {
                         val pre = repo.getSelectedServer()
                         if (pre != null && pre.profileId == profileId) {
@@ -309,7 +311,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // even when the full probe is skipped. Stage-2 Top-12 below
                 // refines the rest in background.
                 var rateWinner: com.zenmax.vpn.data.Server? = null
-                if (autoSelectFastest && currentKept == null) {
+                if (autoSelectFastest && isAuto && currentKept == null) {
                     try {
                         val selId = repo.getSelectedServer()?.id
                         val nowLane = System.currentTimeMillis()
@@ -413,8 +415,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 // Verified auto flow (full path only — skipped on fast-path keep):
-                // ranked gate + 32KB proof per candidate.
-                if (autoSelectFastest && currentKept == null && rateWinner == null) {
+                // ranked gate + 32KB proof per candidate. Auto only: manual needs
+                // no winner (nothing connects/selects from it), stage-1 already
+                // tested everything for the basket.
+                if (autoSelectFastest && isAuto && currentKept == null && rateWinner == null) {
                     try {
                         val selected = repo.getSelectedServer()
                         var winner: com.zenmax.vpn.data.Server? = null
