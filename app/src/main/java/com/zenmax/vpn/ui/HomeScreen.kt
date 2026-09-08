@@ -21,17 +21,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
-import com.zenmax.vpn.viewmodel.ProbeScope
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
@@ -278,7 +272,8 @@ fun HomeScreen(
 
     fun checkAndConnect() {
         // Internet check REMOVED: weak signal was blocked from even trying.
-        // Tries will decide honestly (2 quick verifies, then optimistic).
+        // Basket-first decides honestly (known alive connects, else the
+        // fill's first verified winner auto-starts).
         // Notification permission first — never gated behind verify/probe.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
@@ -288,7 +283,7 @@ fun HomeScreen(
             }
         }
         // Fix D (permission FIRST): synchronous prepare check + instant dialog
-        // while the user is on screen. Tries run only after grant — requesting
+        // while the user is on screen. The fill runs only after grant — requesting
         // the dialog 7s later from a background coroutine hits a dead launcher.
         val prepareIntent: android.content.Intent? = try {
             VpnService.prepare(ctx)
@@ -304,11 +299,11 @@ fun HomeScreen(
             }
             return
         }
-        // Item 5: optimistic connect. Manual -> selected, straight through.
-        // Auto -> up to 3 launch tries (rate, ping, list order) via fast
-        // verify (~2s each); then connect to the 4th (single) if all fail.
-        // Pool fills in background afterwards (item 6 engine). No probe-first
-        // branch, no join-waits, no Testing states — tap always acts now.
+        // Basket-first (v1.1.13). Manual -> selected, straight through.
+        // Auto -> any known alive connects instantly; nothing alive starts
+        // the basket fill and the first verified winner auto-starts while
+        // the tunnel is down. No probe-first branch, no join-waits on Home
+        // beyond the searching caption — tap always acts now.
         if (!autoEnabled) {
             val target = effectiveServer
             if (target == null) {
@@ -334,10 +329,9 @@ fun HomeScreen(
             routeNoServer()
             return
         }
-        // Fresh winner? Skip tries, connect at once — but ONLY if tested
-        // within the last 60s. isAliveFresh defaults to 10min, and a lot can
-        // die in 10min (dead-on-arrival tunnel). Older verdicts go through
-        // the 3 quick tries instead (~seconds, still honest).
+        // Fresh winner? Connect at once — 60s-fresh first, else any known
+        // alive (even stale: zero-second connect wins, rescue heals a bad
+        // guess). Basket-first below handles the nothing-alive case.
         val fresh = cands.firstOrNull { it.isAliveFresh(nowC, 60_000) }
             ?: cands.firstOrNull { it.latencyMs > 0 }
         if (fresh != null) {
@@ -345,72 +339,32 @@ fun HomeScreen(
             startVpnService(fresh)
             return
         }
-        // Launch tries: fast verify each, first pass wins. Repeat taps
-        // ignored while tries run (waitingLoad). Fix A: NO setConnecting()
-        // here — startVpnService owns the state, otherwise canAct() blocks
-        // our own start and the button spins forever.
+        // Basket-first (v1.1.13): nothing alive — NO launch tries, NO
+        // optimistic guess on a dead server (v1.1.12 stuck 2min on one with
+        // pool=0). Start/join the basket fill; the first verified winner
+        // auto-starts the tunnel via the autoTarget effect while the tunnel
+        // is down, and the rest fills after connect. Repeat taps ignored.
+        if (probingIds.isNotEmpty()) {
+            if (waitingLoad) return
+            waitingLoad = true
+            LogCollector.i("HomeScreen", "checkAndConnect: fill already running — joining")
+            Toast.makeText(ctx, "در حال جستجو…", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (waitingLoad) return
+        val pid = activeProfile?.id
+        if (pid == null) {
+            routeNoServer()
+            return
+        }
         waitingLoad = true
-        // FIX scope-left-composition (#7): launch-tries must survive leaving the
-        // Home screen — uiScope (rememberCoroutineScope) dies with composition and
-        // kills verify mid-flight. ProbeScope is app-lifetime on Main, so state
-        // writes stay legal. Auto-off still aborts inside via the enabled check.
-        ProbeScope.scope.launch {
-            try {
-                // Parallel launch tries (1 warm pool slot each): all 3 race,
-                // first passing candidate in ranking order wins. ~3s worst
-                // case instead of ~9s serial. Auto-off aborts before launch.
-                val trio = cands.take(2)
-                // First winner in rank order connects at once — losers are
-                // cancelled instead of awaited (awaitAll waited for slowest).
-                val deferreds = trio.map { c ->
-                    async {
-                        val ok = try { serversVm.quickVerify(c.id) } catch (_: Exception) { false }
-                        if (!ok) LogCollector.i("HomeScreen", "launch try failed: ${c.name} — out")
-                        if (ok) c else null
-                    }
-                }
-                var launched: com.zenmax.vpn.data.Server? = null
-                try {
-                    for (d in deferreds) {
-                        val r = d.await()
-                        if (r != null) { launched = r; break }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                } finally {
-                    deferreds.forEach { if (!it.isCompleted) it.cancel() }
-                }
-                if (!AppSettings.isAutoConnectEnabled(ctx)) {
-                    LogCollector.i("HomeScreen", "launch tries aborted — auto turned off")
-                    return@launch
-                }
-                if (launched != null) {
-                    LogCollector.i("HomeScreen", "checkAndConnect: launching ${launched.name} (verified=true)")
-                    startVpnService(launched)
-                    return@launch
-                }
-                // All 3 failed -> optimistic connect to best-rated NOW (~1s).
-                // The ~10s rescue wait is GONE from the connect path: the
-                // post-connect fill (scenario-3) runs in background, and if the
-                // guess was dead the rescue reload / stillborn watchdog heals
-                // it in place (~10s, TUN kept). Cap on waiting: ~4s, always.
-                val pid = activeProfile?.id
-                if (pid == null) {
-                    val target = cands.getOrNull(3) ?: cands.first()
-                    LogCollector.i("HomeScreen", "checkAndConnect: launching ${target.name} (verified=false, no profile)")
-                    startVpnService(target)
-                    return@launch
-                }
-                val best = cands.first()
-                LogCollector.i("HomeScreen", "checkAndConnect: all tries failed — optimistic ${best.name} + background fill")
-                Toast.makeText(ctx, "تست سریع جواب نداد — وصل به بهترین، جستجو در پس‌زمینه…", Toast.LENGTH_LONG).show()
-                startVpnService(best)
-                return@launch
-            } finally {
-                waitingLoad = false
-            }
+        LogCollector.i("HomeScreen", "checkAndConnect: basket empty — starting fill on ${activeProfile?.name}")
+        Toast.makeText(ctx, "زنبیل خالی — جستجو شروع شد…", Toast.LENGTH_SHORT).show()
+        try {
+            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
+        } catch (e: Exception) {
+            waitingLoad = false
+            LogCollector.e("HomeScreen", "fill start failed: ${e.message}")
         }
     }
 
@@ -434,17 +388,25 @@ fun HomeScreen(
             Toast.makeText(ctx, "خودکار خاموش شد — شمردن لغو شد", Toast.LENGTH_SHORT).show()
         }
     }
-    // q7: if counting finished and still zero fresh while auto ON, tell user
+    // Basket-first (v1.1.13): the connect-pending flag releases when the
+    // fill ends or the tunnel lands — never stuck on.
+    LaunchedEffect(liveTunnel) {
+        if (liveTunnel) waitingLoad = false
+    }
+    // q7: if counting finishes with zero fresh while auto ON, tell user
     var wasCounting by remember { mutableStateOf(false) }
     LaunchedEffect(probingIds, waitingLoad) {
-        val counting = probingIds.isNotEmpty() || waitingLoad
-        if (wasCounting && !counting && autoEnabled && !liveTunnel && !isBusy) {
-            val freshNow = servers.count { it.isAliveFresh() && !it.isFakeInfo() }
-            if (freshNow == 0 && servers.isNotEmpty()) {
-                Toast.makeText(ctx, "هیچ لوله‌ی بازی پیدا نشد — رعد بزن یا بسته رو عوض کن", Toast.LENGTH_LONG).show()
+        val probeCounting = probingIds.isNotEmpty()
+        if (wasCounting && !probeCounting) {
+            waitingLoad = false
+            if (autoEnabled && !liveTunnel && !isBusy) {
+                val freshNow = servers.count { it.isAliveFresh() && !it.isFakeInfo() }
+                if (freshNow == 0 && servers.isNotEmpty()) {
+                    Toast.makeText(ctx, "هیچ لوله‌ی بازی پیدا نشد — رعد بزن یا بسته رو عوض کن", Toast.LENGTH_LONG).show()
+                }
             }
         }
-        wasCounting = counting
+        wasCounting = probeCounting || waitingLoad
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {

@@ -176,12 +176,24 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
     // fallback (fork without totals). Confirm cheaply on the selected server
     // only — dead (card now 0) chains a multi-sub probe; timeout-ambiguous
-    // (card untouched) stands down. Never fights a running probe.
+    // (card untouched) stands down. A signal blocked by a running fill is
+    // retried once in 15s, never dropped (v1.1.12 lost it and sat 2min on
+    // a dead guess while the fill found healthy servers).
     suspend fun confirmCurrentAndChain(src: String) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-            LogCollector.i("Watchdog", "confirm ($src) skipped — probe already running")
+            if (!src.endsWith("-retry")) {
+                LogCollector.i("Watchdog", "confirm ($src) blocked — probe running, retry in 15s")
+                try {
+                    com.zenmax.vpn.viewmodel.ProbeScope.scope.launch {
+                        kotlinx.coroutines.delay(15_000)
+                        confirmCurrentAndChain("$src-retry")
+                    }
+                } catch (_: Exception) {}
+            } else {
+                LogCollector.i("Watchdog", "confirm ($src) still blocked — dropping")
+            }
             return
         }
         val cur = servers.firstOrNull { it.isSelected } ?: return
