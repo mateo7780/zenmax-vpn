@@ -380,10 +380,12 @@ class ZenVpnService : VpnService() {
     // ------------------------------------------------------------------
 
     private var watchdogJob: Job? = null
+    @Volatile private var tunnelBornMs = 0L
 
     /** Started after every successful connect; stopped with the tunnel. */
     private fun startWatchdog() {
         watchdogJob?.cancel()
+        tunnelBornMs = System.currentTimeMillis()
         watchdogJob = serviceScope.launch(Dispatchers.IO) {
             var lastUp = -1L
             var lastDown = -1L
@@ -414,7 +416,12 @@ class ZenVpnService : VpnService() {
                             loggedConn = true
                             LogCollector.i(TAG, "Watchdog live — connection events flowing")
                         }
-                        if (prevFailedFast >= 0 && lastMoveMs != 0L) {
+                        // Stillborn hole: a tunnel that NEVER carried traffic has
+                        // lastMoveMs==0, so the wave below never fired on dead-
+                        // on-arrival tunnels. Young tunnels (<3min) with failing
+                        // dials are stillborn, not idle — suspect them too.
+                        val tunnelYoung = System.currentTimeMillis() - tunnelBornMs < 180_000
+                        if (prevFailedFast >= 0 && (lastMoveMs != 0L || tunnelYoung)) {
                             val dFailed = cs.failedFast - prevFailedFast
                             val dClosed = cs.closed - prevClosed
                             val dBytes = cs.bytes - prevConnBytes

@@ -151,7 +151,7 @@ class ProbeCoreRunner(private val context: Context) {
             try {
                 val dir = java.io.File("/data/data/com.zenmax.vpn/cache")
                 // fallback: use app context cache via last slot if possible; else scan via file list
-                val files = dir.listFiles()?.filter { it.name.startsWith("probe-cache-") } ?: return
+                val files = dir.listFiles()?.filter { it.name.startsWith("probe-cache-") || it.name.startsWith("probe-nocache-") } ?: return
                 val cutoff = System.currentTimeMillis() - 60*60*1000L
                 for (f in files) if (f.lastModified() < cutoff) try { f.delete() } catch (_: Exception) {}
             } catch (_: Exception) {}
@@ -302,8 +302,18 @@ class ProbeCoreRunner(private val context: Context) {
             }
         }
         // Cold start under the global mutex (bind collision); reload path above stays parallel.
+        // Retry-once on cache-file timeout: a sibling core's init can hold the
+        // shared file for seconds; by the retry it is almost always free.
         fullStartMutex.withLock {
-            fullStart(config)
+            try {
+                fullStart(config)
+            } catch (e: Exception) {
+                if (e.message?.contains("cache-file", ignoreCase = true) == true) {
+                    LogCollector.w(TAG, "cache-file timeout — retry once after 500ms")
+                    delay(500)
+                    fullStart(config)
+                } else throw e
+            }
         }
         activeConfig = config
     }
@@ -486,15 +496,15 @@ class ProbeCoreRunner(private val context: Context) {
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply { put("level", "warn"); put("timestamp", true) })
-            // FIX cache-file timeout (#1): sing-box defaults cache_file to ENABLED
-            // when the section is ABSENT — pooled probe cores then lock one shared
-            // cache.db (~9.6s) and startOrReloadService times out. The VPN core sets
-            // enabled=false explicitly and starts in 0.2s — mirror it here.
+            // FIX cache-file timeout (#1b): enabled=false does NOT stop sing-box
+            // from touching a cache file — pooled cores still serialize on one
+            // shared file (~9.6s) and time out. The VPN core never fails because
+            // it uses a UNIQUE file per start: mirror that (unique file each).
             // clash_api is not needed for probe (unix-socket CommandClient).
             put("experimental", JSONObject().apply {
                 put("cache_file", JSONObject().apply {
                     put("enabled", false)
-                    put("path", java.io.File(context.cacheDir, "probe-nocache.db").absolutePath)
+                    put("path", java.io.File(context.cacheDir, "probe-nocache-${System.nanoTime()}.db").absolutePath)
                     put("store_fakeip", false)
                 })
             })

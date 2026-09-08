@@ -378,8 +378,11 @@ fun HomeScreen(
             routeNoServer()
             return
         }
-        // Fresh winner? Skip tries, connect at once.
-        val fresh = cands.firstOrNull { it.isAliveFresh(nowC) }
+        // Fresh winner? Skip tries, connect at once — but ONLY if tested
+        // within the last 60s. isAliveFresh defaults to 10min, and a lot can
+        // die in 10min (dead-on-arrival tunnel). Older verdicts go through
+        // the 3 quick tries instead (~seconds, still honest).
+        val fresh = cands.firstOrNull { it.isAliveFresh(nowC, 60_000) }
         if (fresh != null) {
             LogCollector.i("HomeScreen", "checkAndConnect: fresh ${fresh.name} — immediate connect")
             startVpnService(fresh)
