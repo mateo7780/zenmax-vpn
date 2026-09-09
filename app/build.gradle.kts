@@ -22,7 +22,8 @@ android {
         }.standardOutput.asText.get().trim() + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // NOTE: no ndk.abiFilters here — splits.abi below owns ABI selection.
+        // (AGP fails the build if both are set.)
     }
 
     splits {
