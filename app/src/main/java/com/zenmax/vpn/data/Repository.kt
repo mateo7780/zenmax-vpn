@@ -327,9 +327,19 @@ class Repository(
         val runner = ProbeCoreRunner(ctx)
         // (undecidedIds declared above — head timeouts already feed pass-2.)
         // Callbacks stay sequential (early-connect state isn't thread-safe);
-        // chunks run 2-way parallel on the pooled cores.
-        val progressMutex = Mutex()
-        val chunkSlots = kotlinx.coroutines.sync.Semaphore(2)
+        // Item 1: single-lane until the first winner — one bulk chunk runs
+        // so one pool slot stays free for the early verify; after the first
+        // alive streams in, the second lane opens for speed.
+        // (No streaming mutex: the outer callback may verify for seconds and
+        // must never hold a lock the streaming path needs.)
+        val chunkSlots = kotlinx.coroutines.sync.Semaphore(1)
+        val laneOpened = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun openSecondLane() {
+            if (laneOpened.compareAndSet(false, true)) {
+                try { chunkSlots.release() } catch (_: Exception) {}
+                LogCollector.i("Repository", "probe: first alive seen — opening second lane")
+            }
+        }
         try {
             supervisorScope {
                 realServersToProbe.chunked(CHUNK).map { chunk ->
@@ -381,9 +391,11 @@ class Repository(
                                         undecidedIds.remove(sid)
                                         val nowS = System.currentTimeMillis()
                                         try { serverDao.updateProbeResult(sid, d, nowS, "probe-core-live") } catch (_: Exception) {}
-                                        progressMutex.withLock {
-                                            onProgress(ProbeResult(sid, d, true, null))
-                                        }
+                                        if (d > 0) openSecondLane()
+                                        // Item 2: deliver outside the mutex — the
+                                        // outer callback may verify (seconds),
+                                        // which must never hold this lock.
+                                        onProgress(ProbeResult(sid, d, true, null))
                                     }
                                 )
                                 // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
@@ -406,12 +418,14 @@ class Repository(
                                         }
                                     }
                                 }
-                                progressMutex.withLock {
-                                    for (o in outcomes) {
-                                        if (o.serverId in streamedIds) continue
-                                        onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
-                                    }
+                                // Item 2: deliver outside the mutex (see above).
+                                // (The old withLock batch is gone — verify must
+                                // never hold the streaming lock.)
+                                for (o in outcomes) {
+                                    if (o.serverId in streamedIds) continue
+                                    onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
                                 }
+                                if (outcomes.any { it.delayMs > 0 }) openSecondLane()
                                 // clear spinner for this chunk
                                 serverDao.clearTesting(chunk.map { it.id })
                                 val cAlive = outcomes.count { it.delayMs > 0 }

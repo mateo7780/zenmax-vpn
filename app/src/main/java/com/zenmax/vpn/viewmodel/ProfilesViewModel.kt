@@ -23,7 +23,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object ProbeScope {
     private val supervisorJob = SupervisorJob()
-    val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + supervisorJob)
+    // Item 3: probe orchestration runs on IO, never on the UI thread — with
+    // giant subs the Main dispatcher stayed busy for minutes and the
+    // connect/disconnect button hung. StateFlow updates stay thread-safe.
+    val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + supervisorJob)
     fun cancelAll() { supervisorJob.cancelChildren() }
     /** True while a group probe runs — single tests must wait (shared core). */
     @Volatile var groupProbing: Boolean = false
@@ -343,9 +346,17 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // Early-connect state: published mid-probe, stands unless it fades.
                 // Repeated attempts: every 3+ new alive servers re-try (max 3) —
                 // one failed attempt must not waste the rest of the probe.
+                // Item 2: callbacks now arrive concurrently (verify runs outside
+                // the streaming lock), so this state is guarded by earlyLock —
+                // the lock only claims a candidate, the seconds-long verify
+                // runs outside it.
                 var earlyWinner: com.zenmax.vpn.data.Server? = null
-                var earlyAttempts = 0
-                var earlyAttemptedAt = 0
+                val earlyAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+                val earlyAttemptedAt = java.util.concurrent.atomic.AtomicInteger(0)
+                val earlyLock = Any()
+                // Only one verify at a time — single-lane leaves exactly one
+                // free slot for it; a second overlap would need a 3rd core.
+                val earlyVerifying = java.util.concurrent.atomic.AtomicBoolean(false)
                 val stage1StartMs = System.currentTimeMillis()
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
@@ -371,20 +382,29 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // The rest of stage-1 keeps streaming and the full-path gate
                         // below only replaces this winner if it fades. Bounded retries —
                         // on repeated failure the normal full path decides.
-                        if (autoSelectFastest && isAuto && currentKept == null && rateWinner == null &&
-                            earlyAttempts < 3 && earlyWinner == null) {
-                            val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
-                            if (aliveIds.isNotEmpty() && aliveIds.size >= earlyAttemptedAt + 1) {
-                                val best = repo.getServersByProfile(profileId)
-                                    .filter { it.id in aliveIds }
-                                    .minByOrNull { it.latencyMs }
-                                if (best != null) {
-                                    earlyAttemptedAt = aliveIds.size
-                                    earlyAttempts++
-                                    try {
-                                        coroutineContext.ensureActive()
-                                        // One core mid-probe (bulk core is idle here — still serial).
-                                        val (ok, pb) = repo.verifyAndProof(best.id)
+                        // Item 2: claim under the small lock, verify OUTSIDE it.
+                        var claimedAlive: Set<Long>? = null
+                        val claimOk = synchronized(earlyLock) {
+                            if (!(autoSelectFastest && isAuto && currentKept == null && rateWinner == null)) false
+                            else if (earlyAttempts.get() >= 3 || earlyWinner != null || earlyVerifying.get()) false
+                            else {
+                                val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
+                                if (aliveIds.isEmpty() || aliveIds.size < earlyAttemptedAt.get() + 1) false
+                                else if (!earlyVerifying.compareAndSet(false, true)) false
+                                else { claimedAlive = aliveIds; earlyAttemptedAt.set(aliveIds.size); earlyAttempts.incrementAndGet(); true }
+                            }
+                        }
+                        if (claimOk) {
+                            val snapshot = claimedAlive ?: emptySet()
+                            val best = repo.getServersByProfile(profileId)
+                                .filter { it.id in snapshot }
+                                .minByOrNull { it.latencyMs }
+                            if (best != null) {
+                                try {
+                                    coroutineContext.ensureActive()
+                                    // Item 1 leaves one pool slot free for this,
+                                    // so it never starves behind bulk chunks.
+                                    val (ok, pb) = repo.verifyAndProof(best.id)
                                         if (ok && pb > 0) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
                                             earlyWinner = best
@@ -394,11 +414,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                                         } else {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} failed proof — full path decides")
                                         }
-                                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                    } catch (e: CancellationException) { earlyVerifying.set(false); throw e } catch (e: Exception) {
                                         com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early-connect failed: ${e.message}")
+                                        earlyVerifying.set(false)
                                     }
+                                    if (earlyWinner == null) earlyVerifying.set(false)
+                                } else {
+                                    earlyVerifying.set(false)
                                 }
-                            }
                         }
                     }
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -561,8 +584,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         activeJobs.clear()
         ProbeScope.cancelAll()
         ProbeScope.groupProbing = false
-        // Persistent pool: user cancel stops the warm cores too.
-        try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
+        // Item 4: the tap only signals cancel and returns — the heavy core
+        // teardown (blocking libbox stop + cache sweep) runs in background
+        // so connect/disconnect never freezes mid-probe on the UI thread.
+        viewModelScope.launch(Dispatchers.IO) {
+            try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
+        }
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
         currentProbeIsAuto = false
