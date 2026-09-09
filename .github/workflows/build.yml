@@ -85,7 +85,7 @@ jobs:
           gh release upload latest /tmp/zenmax-vpn-src.zip --clobber
           for id_name in $(gh api "repos/${{ github.repository }}/releases/tags/latest" --jq '.assets[] | "\(.id):\(.name)"'); do
             n="${id_name#*:}"
-            if [[ "$n" != *.apk && "$n" != "zenmax-vpn-src.zip" ]]; then
+            if [[ "$n" != "app-arm64-v8a-release.apk" && "$n" != "app-armeabi-v7a-release.apk" && "$n" != "zenmax-vpn-src.zip" ]]; then
               gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${id_name%%:*}" && echo "pruned stray asset: $n"
             fi
           done
