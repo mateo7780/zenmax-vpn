@@ -251,11 +251,17 @@ class Repository(
         val coreTroubled = java.util.concurrent.atomic.AtomicBoolean(false)
         // Fast-head rescue: top-rated stale servers go FIRST as one small
         // chunk with no TCP prescreen — early-connect fires from these in
-        // seconds instead of after a full prescreen sweep. The rest continues
-        // the normal path below (prescreen + chunks + pass-2).
+        // seconds. Skipped automatically when nothing has real history (first
+        // run / stats wiped): every rate is the 0.45 neutral then and the
+        // "top" would be arbitrary. The rest continues the chunked path below
+        // (per-chunk screen + core + pass-2).
         var headIds = emptySet<Long>()
         if (fastHead > 0) {
-            val head = stale.sortedWith(
+            val rated = stale.filter { it.probeRuns > 0 }
+            if (rated.isEmpty()) {
+                LogCollector.i("Repository", "probe: no rated history — skipping fast head, straight to chunked flow")
+            } else {
+            val head = rated.sortedWith(
                 compareByDescending<Server> { successRate(it) }
                     .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
                     .thenBy { it.id }
@@ -288,40 +294,22 @@ class Repository(
                     try { serverDao.clearTesting(head.map { it.id }) } catch (_: Exception) {}
                 }
             }
+            } // end rated-history guard (else: skip head on first run)
         }
         val remaining = if (headIds.isEmpty()) stale else stale.filter { it.id !in headIds }
         if (remaining.isEmpty() && undecidedIds.isEmpty()) return true
-        // TCP pre-screen: raw connect filters certainly-dead before any core.
-        // A 3s TCP failure means the sing-box dial would fail too — sound to
-        // mark dead (loss auto-scored, counter completes, no core spent).
-        val openIds = tcpPrescreen(remaining,
-            markSwept = { ids -> try { serverDao.setTesting(ids) } catch (_: Exception) {} }
-        )
-        val (toProbe, tcpDead) = remaining.partition { it.id in openIds }
-        if (tcpDead.isNotEmpty()) {
-            LogCollector.i("Repository", "probe: TCP pre-screen undecided ${tcpDead.size}/${remaining.size} (neutral, pass-2 will decide)")
-            for (batch in tcpDead.chunked(50)) {
-                db.withTransaction {
-                    for (d in batch) {
-                        serverDao.updateProbeTimeout(d.id, nowMs, "tcp-screen")
-                        undecidedIds.add(d.id)
-                    }
-                }
-                for (d in batch) {
-                    onProgress(ProbeResult(d.id, 0, true, "no result (timeout)"))
-                }
-                kotlinx.coroutines.yield()
-            }
-        }
-        if (toProbe.isEmpty() && undecidedIds.isEmpty()) return true
-        val realServersToProbe = toProbe
+        // Chunked TCP prescreen — NO full upfront sweep: each chunk screens
+        // its own members right before its core test, so the first real chunk
+        // starts in seconds instead of after a ~1797-wide sweep. A 3s TCP
+        // failure means the sing-box dial would fail too — TCP-dead is marked
+        // timeout-neutral (undecided, pass-2 decides), no core spent.
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
         // become 0 and fastestReachable would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
         // Adaptive chunk: 2 cores x 30 = light for 1GB/500MB (was 3x60)
         val CHUNK = when {
-            realServersToProbe.size > 1200 -> 60
-            realServersToProbe.size > 600 -> 40
+            remaining.size > 1200 -> 60
+            remaining.size > 600 -> 40
             else -> 30
         }
         val runner = ProbeCoreRunner(ctx)
@@ -333,13 +321,39 @@ class Repository(
         val chunkSlots = kotlinx.coroutines.sync.Semaphore(2)
         try {
             supervisorScope {
-                realServersToProbe.chunked(CHUNK).map { chunk ->
+                remaining.chunked(CHUNK).map { chunk ->
                     async {
                         chunkSlots.withPermit {
                             try {
                                 // per-chunk spinner — never mark 2000 servers as testing at once
                                 serverDao.setTesting(chunk.map { it.id })
-                                val targets = chunk.map { s ->
+                                // Per-chunk TCP screen (chunked prescreen): this chunk's
+                                // own members are screened right before its core test.
+                                // 64 sockets per chunk — two parallel chunks share the
+                                // old 128-wide socket budget (1GB-phone safe).
+                                val openIds = tcpPrescreen(chunk, concurrency = 64,
+                                    markSwept = { ids -> try { serverDao.setTesting(ids) } catch (_: Exception) {} }
+                                )
+                                val tcpDeadChunk = chunk.filter { it.id !in openIds }
+                                if (tcpDeadChunk.isNotEmpty()) {
+                                    val nowD = System.currentTimeMillis()
+                                    db.withTransaction {
+                                        for (d in tcpDeadChunk) {
+                                            serverDao.updateProbeTimeout(d.id, nowD, "tcp-screen")
+                                            undecidedIds.add(d.id)
+                                        }
+                                    }
+                                    for (d in tcpDeadChunk) {
+                                        onProgress(ProbeResult(d.id, 0, true, "no result (timeout)"))
+                                    }
+                                    kotlinx.coroutines.yield()
+                                }
+                                val screened = chunk.filter { it.id in openIds }
+                                if (screened.isEmpty()) {
+                                    LogCollector.i("Repository", "probe-core chunk ${chunk.size}: all TCP-dead — core skipped")
+                                    try { serverDao.clearTesting(chunk.map { it.id }) } catch (_: Exception) {}
+                                } else {
+                                val targets = screened.map { s ->
                                     ProbeCoreRunner.ProbeTarget(
                                         serverId = s.id,
                                         name = s.name,
@@ -417,7 +431,8 @@ class Repository(
                                 serverDao.clearTesting(chunk.map { it.id })
                                 val cAlive = outcomes.count { it.delayMs > 0 }
                                 val cTimeout = outcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
-                                LogCollector.i("Repository", "probe-core chunk ${chunk.size}: $cAlive alive (timeout=$cTimeout dead=${chunk.size - cAlive - cTimeout})")
+                                LogCollector.i("Repository", "probe-core chunk ${screened.size}/${chunk.size}: $cAlive alive (timeout=$cTimeout dead=${screened.size - cAlive - cTimeout})")
+                                } // end screened non-empty (else: all TCP-dead, already cleared)
                             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                                 // One bad chunk never kills the run (bad-apple isolation).
                                 // But a core-level failure poisons verdicts run-wide -> neutral.

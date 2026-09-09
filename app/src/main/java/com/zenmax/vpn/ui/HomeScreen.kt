@@ -367,8 +367,9 @@ fun HomeScreen(
         try {
             // Item 2: fast head first — Top-10 by rate go as one small chunk
             // with no TCP prescreen, so the first verified winner arrives in
-            // seconds even on giant subs instead of queuing behind hundreds
-            // of prescreens. The rest fills normally afterwards.
+            // seconds even on giant subs. Auto-skipped when nothing has rated
+            // history (first run — Repository guards on probeRuns > 0). The
+            // rest fills chunk-by-chunk (screen+core per chunk) afterwards.
             profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true, fastHead = 10)
         } catch (e: Exception) {
             waitingLoad = false
