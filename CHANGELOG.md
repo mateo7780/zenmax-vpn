@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.22] - 2026-09-09
+
+### Changed — record_fragment پیش‌فرض خاموش + MTU دستی
+
+- record_fragment دیگر همیشه‌روشن نیست (فقط با aggressive/bypass). handshake پیش‌فرض حالا ساده و سریع است — همان چیزی که ایرانسل را رد کرد.
+- کادر MTU در تنظیمات: اسلایدر 1280 تا 1500، پیش‌فرض 1280. روی وصل بعدی اعمال می‌شود.
+
 ## [1.1.21] - 2026-09-09
 
 ### Added — سوییچ Clean handshake (تشخیصی، پیش‌فرض خاموش)

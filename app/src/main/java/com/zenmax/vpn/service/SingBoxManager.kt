@@ -31,6 +31,14 @@ class SingBoxManager(private val context: Context) {
             ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
                 .getBoolean(KEY_CLEAN_HANDSHAKE, false)
 
+        const val KEY_MTU = "mtu"
+        const val MTU_DEFAULT = 1280
+        const val MTU_MIN = 1280
+        const val MTU_MAX = 1500
+        fun getMtu(ctx: Context): Int =
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .getInt(KEY_MTU, MTU_DEFAULT).coerceIn(MTU_MIN, MTU_MAX)
+
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
          *  servers with same host:port:uuid but different path/sni/flow would share
@@ -291,7 +299,8 @@ class SingBoxManager(private val context: Context) {
                     put("172.19.0.1/30")
                     put("fdfe:dcba:9876::1/126")
                 })
-                put("mtu", 1280)
+                // User-tunable (Settings → MTU, 1280..1500, default 1280).
+                put("mtu", try { getMtu(context) } catch (_: Exception) { MTU_DEFAULT })
                 put("auto_route", true)
                 put("strict_route", true)
                 // gvisor + MTU 1280: gvisor is the PROVEN reliable stack on this
@@ -611,12 +620,16 @@ class SingBoxManager(private val context: Context) {
                         put("enabled", true)
                         put("fingerprint", fp)
                     })
-                    // SNI stealth: split handshake into multiple TLS records so cheap
-                    // DPI can't read SNI from the first record (anti throttle/probe).
-                    // Applied on ALL plain-TLS outbounds — Iran's DPI throttles upload
-                    // by SNI classification (net4people #171).
-                    put("record_fragment", true)
-                    if (enableFragment) put("fragment", true)
+                    // SNI stealth (OPT-IN now, was always-on): splitting the
+                    // handshake helps against SNI-classification throttling
+                    // (net4people #171), but DPI that keys on evasion artifacts
+                    // RST-killed our handshakes on some carriers (Irancell,
+                    // 1.1.21 diagnosis). Aggressive or bypass re-enables it
+                    // alongside fragment; default is a plain fast handshake.
+                    if (enableFragment) {
+                        put("record_fragment", true)
+                        put("fragment", true)
+                    }
                 }
             }
             if (reality) {

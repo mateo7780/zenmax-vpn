@@ -58,6 +58,13 @@ object AppSettings {
             .edit().putBoolean(SingBoxManager.KEY_CLEAN_HANDSHAKE, enabled).apply()
     }
 
+    fun getMtu(ctx: Context): Int = SingBoxManager.getMtu(ctx)
+
+    fun setMtu(ctx: Context, value: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(SingBoxManager.KEY_MTU, value.coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX)).apply()
+    }
+
     /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
     data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
     fun getConnectionFlags(ctx: Context) = ConnectionFlags(
@@ -91,6 +98,7 @@ fun SettingsScreen() {
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
     var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
+    var mtu by remember { mutableStateOf(AppSettings.getMtu(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
@@ -106,6 +114,7 @@ fun SettingsScreen() {
                 AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
                 AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
                 SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
+                SingBoxManager.KEY_MTU -> mtu = AppSettings.getMtu(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -296,6 +305,28 @@ fun SettingsScreen() {
                 }
             }
 
+            // MTU tuning (TUN interface): 1280 = safe everywhere (IPv6 minimum,
+            // fixes PMTUD black holes on carriers filtering ICMP). Higher
+            // (up to 1500) can help throughput on clean networks. Applies on
+            // next connect.
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("MTU: $mtu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Range 1280..1500 (default 1280). Raise only if 1280 is stable and you need more throughput.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = mtu.toFloat(),
+                        onValueChange = { mtu = it.toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX) },
+                        onValueChangeFinished = { AppSettings.setMtu(ctx, mtu) },
+                        valueRange = SingBoxManager.MTU_MIN.toFloat()..SingBoxManager.MTU_MAX.toFloat(),
+                        steps = 21
+                    )
+                }
+            }
+
             // App info
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -306,7 +337,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "gvisor + MTU 1280 | record_fragment: on | fragment: ${if (aggressive) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
+                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || dpiBypass) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
