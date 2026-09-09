@@ -638,6 +638,7 @@ class ProbeCoreRunner(private val context: Context) {
         val obfsPassword: String = "",
         val congestionControl: String = "",
         val udpRelayMode: String = "",
+        val rawUri: String = "",
     ) {
         fun toVpnServer(): SingBoxManager.VpnServer {
             val proto = when (protocol.lowercase()) {
@@ -681,6 +682,7 @@ class ProbeCoreRunner(private val context: Context) {
                 obfsPassword = obfsPassword,
                 congestionControl = congestionControl,
                 udpRelayMode = udpRelayMode,
+                rawUri = rawUri,
             )
         }
     }
