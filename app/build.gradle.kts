@@ -13,8 +13,8 @@ android {
         applicationId = "com.zenmax.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 123
-        versionName = "1.1.17"
+        versionCode = 126
+        versionName = "1.1.20"
         // Build identity: short git SHA baked at build time so exported logs
         // are attributable to the exact build under test.
         buildConfigField("String", "GIT_SHA", "\"" + providers.exec {
@@ -22,7 +22,30 @@ android {
         }.standardOutput.asText.get().trim() + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+
+    // Per-ABI version codes so each APK updates correctly on its own track:
+    // v7a = code*10+1, v8a = code*10+2 (v8a always wins on 64-bit devices).
+    val abiVersionCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+    applicationVariants.all {
+        outputs.all {
+            if (this is com.android.build.gradle.api.ApkVariantOutput) {
+                val abi = filters.firstOrNull { it.filterType == "ABI" }?.identifier
+                if (abi != null) {
+                    versionCodeOverride = versionCode * 10 + (abiVersionCodes[abi] ?: 0)
+                }
+            }
+        }
     }
 
     buildTypes {

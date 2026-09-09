@@ -3,6 +3,21 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.20] - 2026-09-09
+
+### Added — خروجی armv7 کنار arm64
+
+- بیلد جدا برای `armeabi-v7a` (گوشی‌های قدیمی ۳۲بیتی) کنار `arm64-v8a`. هر دو تو ریلیز rolling + سورس.
+- versionCode جدا per-ABI (v7a=...1، v8a=...2) تا آپدیت هر ترک درست بیاید.
+- minSdk همان 26 (اندروید 8 به بالا) برای هر دو ABI.
+
+## [1.1.19] - 2026-09-09
+
+### Reverted — بازگشت کامل 1.1.18 (کد = 1.1.17)
+
+- دلیل: افت شدید سرعت با فرگمنت همیشه‌روشن. دستور تک‌سروره و پیش‌فرض روشن فعلاً کنار گذاشته شد.
+- نسخه جلو رفته (125) تا روی 1.1.18 هم آپدیت بیاید — دانگرید نیست.
+
 ## [1.1.17] - 2026-09-09
 
 ### Changed — تی‌سی‌پی تکه‌ای + شرط تاریخچه برای پله اول
