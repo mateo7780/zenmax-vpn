@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zenmax.vpn.BuildConfig
+import com.zenmax.vpn.service.SingBoxManager
 
 object AppSettings {
     const val PREFS = "zenmax_settings"
@@ -49,6 +50,14 @@ object AppSettings {
             .edit().putBoolean(KEY_DPI_BYPASS, enabled).apply()
     }
 
+    fun isCleanHandshakeEnabled(ctx: Context): Boolean =
+        SingBoxManager.isCleanHandshakeEnabled(ctx)
+
+    fun setCleanHandshakeEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_CLEAN_HANDSHAKE, enabled).apply()
+    }
+
     /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
     data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
     fun getConnectionFlags(ctx: Context) = ConnectionFlags(
@@ -81,6 +90,7 @@ fun SettingsScreen() {
     val ctx = LocalContext.current
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
+    var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
@@ -95,6 +105,7 @@ fun SettingsScreen() {
                 AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
                 AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
                 AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
+                SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -244,6 +255,28 @@ fun SettingsScreen() {
                             onCheckedChange = {
                                 dpiBypass = it
                                 AppSettings.setDpiBypassEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Clean handshake (diagnosis)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Pure-Go ClientHello: no uTLS, no extra ciphers, no fragment. For networks that kill evasion signatures (test profile, default off).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = cleanHandshake,
+                            onCheckedChange = {
+                                cleanHandshake = it
+                                AppSettings.setCleanHandshakeEnabled(ctx, it)
                             }
                         )
                     }

@@ -25,6 +25,13 @@ class SingBoxManager(private val context: Context) {
     companion object {
         private const val TAG = "SingBoxManager"
 
+        /** Test profile: pure-Go ClientHello (no utls/ciphers/fragment) for DPI diagnosis. Default OFF. */
+        const val KEY_CLEAN_HANDSHAKE = "clean_handshake"
+        fun isCleanHandshakeEnabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .getBoolean(KEY_CLEAN_HANDSHAKE, false)
+    }
+
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
          *  servers with same host:port:uuid but different path/sni/flow would share
@@ -583,7 +590,16 @@ class SingBoxManager(private val context: Context) {
             val alpnList = alpnRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
             if (!reality) {
-                if (enableDpiBypass) {
+                // Diagnosis profile (Settings → Clean handshake): pure-Go
+                // ClientHello — no utls, no custom ciphers, no fragment, no
+                // record_fragment. Minimal wire signature for DPI that keys
+                // on evasion artifacts. Default OFF.
+                val clean = try { isCleanHandshakeEnabled(context) } catch (_: Exception) { false }
+                if (clean) {
+                    if (s.sni.isNotEmpty()) put("server_name", s.sni)
+                    if (s.insecure) put("insecure", true)
+                    if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
+                } else if (enableDpiBypass) {
                     // Raw-TLS disguise: no utls at all, common ciphers, fragment.
                     put("cipher_suites", JSONArray(DPI_CIPHERS))
                     put("record_fragment", true)

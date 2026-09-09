@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.21] - 2026-09-09
+
+### Added — سوییچ Clean handshake (تشخیصی، پیش‌فرض خاموش)
+
+- لاگ ایرانسل نشان داد handshake ما (uTLS/fragment) فوری RST می‌خورد در حالی که Karing رد می‌شود. این سوییچ ClientHello خام Go می‌سازد (بدون utls/cipher/fragment) تا معلوم شود قاتل امضای فرار است یا نه.
+- روی همه مسیرها اثر می‌گذارد (probe، verify، VPN) چون از addTls خوانده می‌شود.
+
 ## [1.1.20] - 2026-09-09
 
 ### Added — خروجی armv7 کنار arm64
