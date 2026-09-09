@@ -67,7 +67,7 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
 
-      - name: Publish APK to rolling release
+      - name: Publish APK + source to rolling release (latest only)
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,10 +75,20 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
           VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
-          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest dev build" --notes "Rolling APK built from main. Install newest only."
+          # Rolling rule: 'latest' holds exactly two assets — newest APK and
+          # newest source. Fixed names + --clobber, plus prune of strays.
+          git archive --format=zip -o /tmp/zenmax-vpn-src.zip HEAD
+          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest dev build" --notes "Rolling build from main. Install newest only."
           gh release upload latest "$APK" --clobber
-          gh release edit latest --notes "v$VER ($CODE) — run ${{ github.run_number }}. Rolling APK built from main."
-          echo "Published $APK as v$VER ($CODE) to release 'latest'"
+          gh release upload latest /tmp/zenmax-vpn-src.zip --clobber
+          for id_name in $(gh api "repos/${{ github.repository }}/releases/tags/latest" --jq '.assets[] | "\(.id):\(.name)"'); do
+            n="${id_name#*:}"
+            if [ "$n" != "$(basename "$APK")" ] && [ "$n" != "zenmax-vpn-src.zip" ]; then
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${id_name%%:*}" && echo "pruned stray asset: $n"
+            fi
+          done
+          gh release edit latest --notes "v$VER ($CODE) — run ${{ github.run_number }}. Rolling APK + source built from main."
+          echo "Published $APK + source as v$VER ($CODE) to release 'latest'"
 
       - name: Upload build reports on failure
         if: failure()
