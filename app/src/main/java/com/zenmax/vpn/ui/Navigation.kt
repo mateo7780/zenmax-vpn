@@ -98,8 +98,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
             return@LaunchedEffect
         }
         // Fresh results (<30s since last probe start) — skip, avoids a second
-        // full probe right after an auto-probe auto-connected us.
-        if (System.currentTimeMillis() - profilesVm.lastProbeStartMs < 10_000) {
+        // full probe right after an auto-probe auto-connected us. Item 3: a
+        // cut-short fill leaves the basket low, so the post-connect fill is
+        // only skipped when the basket is already healthy.
+        val basketCount = servers.count { it.latencyMs > 0 && !it.isFakeInfo() }
+        if (basketCount >= ProfilesViewModel.BASKET_MIN && System.currentTimeMillis() - profilesVm.lastProbeStartMs < 10_000) {
             LogCollector.i("AutoProbe", "Fresh probe (<30s) — skip auto-probe for ${active.name}")
             return@LaunchedEffect
         }
@@ -154,7 +157,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // Tunnel in flight — keep the target, settle on next state change.
         if (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting) return@LaunchedEffect
         // Item 9: user just killed the tunnel — don't resurrect for a minute.
-        if (System.currentTimeMillis() - vpnVm.lastUserDisconnectMs < 60_000) {
+        // Item 1: an explicit connect tap newer than the disconnect is a
+        // fresh request, not a resurrection — it bypasses the quiet window.
+        if (System.currentTimeMillis() - vpnVm.lastUserDisconnectMs < 60_000 &&
+            vpnVm.lastUserDisconnectMs > vpnVm.lastUserConnectTapMs) {
             LogCollector.i("AutoSwap", "auto-start suppressed — recent user disconnect")
             return@LaunchedEffect
         }

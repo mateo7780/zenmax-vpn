@@ -271,6 +271,10 @@ fun HomeScreen(
     }
 
     fun checkAndConnect() {
+        // Explicit tap — overrides the post-disconnect quiet window in the
+        // auto-start effect (item 1: a tap newer than the last disconnect is
+        // a fresh request, not a resurrection).
+        vpnVm.lastUserConnectTapMs = System.currentTimeMillis()
         // Internet check REMOVED: weak signal was blocked from even trying.
         // Basket-first decides honestly (known alive connects, else the
         // fill's first verified winner auto-starts).
@@ -361,7 +365,11 @@ fun HomeScreen(
         LogCollector.i("HomeScreen", "checkAndConnect: basket empty — starting fill on ${activeProfile?.name}")
         Toast.makeText(ctx, "زنبیل خالی — جستجو شروع شد…", Toast.LENGTH_SHORT).show()
         try {
-            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
+            // Item 2: fast head first — Top-10 by rate go as one small chunk
+            // with no TCP prescreen, so the first verified winner arrives in
+            // seconds even on giant subs instead of queuing behind hundreds
+            // of prescreens. The rest fills normally afterwards.
+            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true, fastHead = 10)
         } catch (e: Exception) {
             waitingLoad = false
             LogCollector.e("HomeScreen", "fill start failed: ${e.message}")

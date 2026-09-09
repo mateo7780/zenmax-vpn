@@ -54,6 +54,10 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private val debounceMs = 900L
     /** User taps disconnect here — auto-start stays quiet shortly after. */
     @Volatile var lastUserDisconnectMs = 0L
+    /** User taps connect here — an explicit tap overrides the post-disconnect
+     * quiet window (the tap is newer than the disconnect, so it is a fresh
+     * request, not a resurrection). */
+    @Volatile var lastUserConnectTapMs = 0L
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
