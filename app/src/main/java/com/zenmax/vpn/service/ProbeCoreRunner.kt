@@ -859,7 +859,7 @@ class ProbeCoreRunner(private val context: Context) {
                 try {
                     val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
                     okClient.newCall(req).execute().use { resp ->
-                        val body = resp.body ?: return@use 0L to (System.currentTimeMillis() - t0)
+                        val body = resp.body ?: return@useVerify 0L to (System.currentTimeMillis() - t0)
                         val buf = ByteArray(16 * 1024)
                         while (read < maxBytes) {
                             val n = body.byteStream().read(buf, 0, minOf(buf.size, (maxBytes - read).toInt()))
@@ -869,7 +869,7 @@ class ProbeCoreRunner(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     LogCollector.e(TAG, "fetchViaProxy failed: ${e.message}")
-                    return@use 0L to (System.currentTimeMillis() - t0)
+                    return@useVerify 0L to (System.currentTimeMillis() - t0)
                 }
                 read to (System.currentTimeMillis() - t0)
             }
@@ -924,7 +924,7 @@ class ProbeCoreRunner(private val context: Context) {
                 }
                 if (!verified) {
                     if (verr == null) verr = "timeout/RST"
-                    return@use Triple(false, 0L, verr)
+                    return@useVerify Triple(false, 0L, verr)
                 }
                 // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
                 val t0 = System.currentTimeMillis()
@@ -932,7 +932,7 @@ class ProbeCoreRunner(private val context: Context) {
                 try {
                     val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
                     okClient.newCall(req).execute().use { resp ->
-                        val body = resp.body ?: return@use Triple(true, 0L, null)
+                        val body = resp.body ?: return@useVerify Triple(true, 0L, null)
                         val buf = ByteArray(16 * 1024)
                         while (read < maxBytes) {
                             ensureActive()
@@ -943,7 +943,7 @@ class ProbeCoreRunner(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
-                    return@use Triple(true, 0L, null)
+                    return@useVerify Triple(true, 0L, null)
                 }
                 Triple(true, read, null)
             }
