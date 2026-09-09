@@ -402,8 +402,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             if (best != null) {
                                 try {
                                     coroutineContext.ensureActive()
-                                    // Item 1 leaves one pool slot free for this,
-                                    // so it never starves behind bulk chunks.
+                                    // Verify lane is separate from bulk, so
+                                    // this never starves behind bulk chunks.
                                     val (ok, pb) = repo.verifyAndProof(best.id)
                                         if (ok && pb > 0) {
                                             com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early-connect: ${best.name} ${best.latencyMs}ms verified mid-probe — publishing, rest continues")
@@ -584,11 +584,17 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         activeJobs.clear()
         ProbeScope.cancelAll()
         ProbeScope.groupProbing = false
-        // Item 4: the tap only signals cancel and returns — the heavy core
-        // teardown (blocking libbox stop + cache sweep) runs in background
-        // so connect/disconnect never freezes mid-probe on the UI thread.
+        // Root fix items 1+4: one owner for testing state. The tap clears
+        // the run state NOW (UI instant); the heavy teardown (core stop +
+        // stuck testing flags = ghost spinners) runs in background and is
+        // non-cancellable, so cancel can never strand half-cleaned state.
         viewModelScope.launch(Dispatchers.IO) {
             try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    serverDao.clearAllTesting()
+                }
+            } catch (_: Exception) {}
         }
         _isProbing.value = false
         _probingProfileIds.value = emptySet()

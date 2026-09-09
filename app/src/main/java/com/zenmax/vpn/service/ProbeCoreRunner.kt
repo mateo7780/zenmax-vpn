@@ -143,8 +143,48 @@ class ProbeCoreRunner(private val context: Context) {
                     s.config = null
                 }
             }
+            // The verify lane has its own runner — stop it too.
+            synchronized(verifyPoolLock) {
+                try { verifySlot?.runner?.emergencyStop() } catch (_: Exception) {}
+                verifySlot = null
+            }
             LogCollector.i(TAG, "probe pool closed")
             try { cleanupOldProbeCaches() } catch (_: Exception) {}
+        }
+        // ---- Dedicated verify lane (root fix): single-server verify/proof
+        // (early-connect, gate, watchdog, single tests) run on their OWN
+        // runner, never on the bulk slots. Bulk chunks hold their slots
+        // across streaming callbacks, so a verify sharing those slots could
+        // wait forever behind the very chunk that triggered it — that was
+        // the wedge. One extra transient core is the accepted price; it is
+        // brief (seconds) and serialized here, so max 1 verify core ever.
+        private val verifyPoolLock = Any()
+        private var verifySlot: Slot? = null
+
+        suspend fun <T> useVerify(ctx: Context, config: String, block: suspend (ProbeCoreRunner) -> T): T {
+            val slot = synchronized(verifyPoolLock) {
+                val s = verifySlot ?: Slot(ProbeCoreRunner(ctx.applicationContext)).also { verifySlot = it }
+                s.lastUseMs = System.currentTimeMillis()
+                s
+            }
+            return slot.mutex.withLock {
+                if (System.currentTimeMillis() - slot.lastUseMs > IDLE_MS) {
+                    slot.runner.emergencyStop()
+                    slot.config = null
+                }
+                slot.runner.attach(config)
+                slot.config = config
+                slot.lastUseMs = System.currentTimeMillis()
+                try {
+                    block(slot.runner)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    slot.runner.emergencyStop()
+                    slot.config = null
+                    throw e
+                }
+            }
         }
         private fun cleanupOldProbeCaches() {
             try {
@@ -695,8 +735,8 @@ class ProbeCoreRunner(private val context: Context) {
             .build()
 
         try {
-            // Pooled core: attach (reuse/reload/start), then sample.
-            use(context, config) {
+            // Verify lane: never the bulk slots (root fix — see useVerify).
+            useVerify(context, config) {
                 delay(if (isQuick) 300 else 800) // let core settle
                 var consecutiveFails = 0
                 for (sec in 1..durationSec) {
@@ -811,9 +851,8 @@ class ProbeCoreRunner(private val context: Context) {
             .proxyAuthenticator { _, _ -> null }
             .build()
         try {
-            // Pooled core: attach (reuse/reload/start); the whole download
-            // runs inside so the core is guaranteed up throughout.
-            use(context, config) {
+            // Verify lane: never the bulk slots (root fix — see useVerify).
+            useVerify(context, config) {
                 delay(300) // let core settle
                 val t0 = System.currentTimeMillis()
                 var read = 0L
@@ -864,9 +903,8 @@ class ProbeCoreRunner(private val context: Context) {
             .proxyAuthenticator { _, _ -> null }
             .build()
         try {
-            // Pooled core: attach (reuse/reload/start); verify+proof run
-            // inside so the core is guaranteed up throughout — one core total.
-            use(context, config) {
+            // Verify lane: never the bulk slots (root fix — see useVerify).
+            useVerify(context, config) {
                 delay(300) // let core settle
                 // Step 1 (verify): single quick sample, same as deepInspect sec-1.
                 val (_, durl, expect) = DEEP_URLS[0]
