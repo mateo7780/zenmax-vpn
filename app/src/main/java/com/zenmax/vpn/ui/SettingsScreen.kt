@@ -65,6 +65,14 @@ object AppSettings {
             .edit().putInt(SingBoxManager.KEY_MTU, value.coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX)).apply()
     }
 
+    fun isRecordFragmentEnabled(ctx: Context): Boolean =
+        SingBoxManager.isRecordFragmentEnabled(ctx)
+
+    fun setRecordFragmentEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_RECORD_FRAGMENT, enabled).apply()
+    }
+
     /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
     data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
     fun getConnectionFlags(ctx: Context) = ConnectionFlags(
@@ -99,6 +107,7 @@ fun SettingsScreen() {
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
     var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
     var mtu by remember { mutableStateOf(AppSettings.getMtu(ctx)) }
+    var recordFragment by remember { mutableStateOf(AppSettings.isRecordFragmentEnabled(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
@@ -115,6 +124,7 @@ fun SettingsScreen() {
                 AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
                 SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
                 SingBoxManager.KEY_MTU -> mtu = AppSettings.getMtu(ctx)
+                SingBoxManager.KEY_RECORD_FRAGMENT -> recordFragment = AppSettings.isRecordFragmentEnabled(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -290,8 +300,30 @@ fun SettingsScreen() {
                         )
                     }
                     Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Record fragment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Splits the TLS handshake into records — hides SNI from cheap DPI, costs a little speed. Off by default since 1.1.22 (some carriers RST-kill fragmented handshakes).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = recordFragment,
+                            onCheckedChange = {
+                                recordFragment = it
+                                AppSettings.setRecordFragmentEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
                     Text(
-                        "Default: off | record_fragment is always on (fast, enough for SNI throttling)",
+                        "Defaults: all off (plain fast handshake). Turn on only what your network forces: aggressive for heavy censorship, bypass for TLS-mimicking resistance, clean for networks that kill evasion signatures.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -337,7 +369,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || dpiBypass) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
+                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || dpiBypass || recordFragment) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

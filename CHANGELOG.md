@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.23] - 2026-09-09
+
+### Added — سوییچ جدا برای record_fragment + توضیحات درست
+
+- record_fragment حالا سوییچ خودش را دارد (پیش‌فرض خاموش). aggressive/bypass هم برش می‌گردانند.
+- متن همه سوییچ‌ها بازنویسی شد (دیفالت‌ها و اثر هر کدام دقیق). دیگر چیزی مثل «همیشه‌روشن» دروغ نیست.
+
 ## [1.1.22] - 2026-09-09
 
 ### Changed — record_fragment پیش‌فرض خاموش + MTU دستی

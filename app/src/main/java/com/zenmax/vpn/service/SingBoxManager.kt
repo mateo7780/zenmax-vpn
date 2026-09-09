@@ -39,6 +39,12 @@ class SingBoxManager(private val context: Context) {
             ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
                 .getInt(KEY_MTU, MTU_DEFAULT).coerceIn(MTU_MIN, MTU_MAX)
 
+        /** Standalone record_fragment toggle (default OFF since 1.1.22). */
+        const val KEY_RECORD_FRAGMENT = "record_fragment"
+        fun isRecordFragmentEnabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .getBoolean(KEY_RECORD_FRAGMENT, false)
+
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
          *  servers with same host:port:uuid but different path/sni/flow would share
@@ -620,16 +626,17 @@ class SingBoxManager(private val context: Context) {
                         put("enabled", true)
                         put("fingerprint", fp)
                     })
-                    // SNI stealth (OPT-IN now, was always-on): splitting the
-                    // handshake helps against SNI-classification throttling
-                    // (net4people #171), but DPI that keys on evasion artifacts
-                    // RST-killed our handshakes on some carriers (Irancell,
-                    // 1.1.21 diagnosis). Aggressive or bypass re-enables it
-                    // alongside fragment; default is a plain fast handshake.
-                    if (enableFragment) {
+                    // record_fragment is opt-in (standalone toggle, aggressive,
+                    // or bypass). Splitting helps against SNI-classification
+                    // throttling, but evasion artifacts got RST-killed on some
+                    // carriers — default is a plain fast handshake.
+                    val recFrag = try {
+                        isRecordFragmentEnabled(context)
+                    } catch (_: Exception) { false }
+                    if (enableFragment || recFrag) {
                         put("record_fragment", true)
-                        put("fragment", true)
                     }
+                    if (enableFragment) put("fragment", true)
                 }
             }
             if (reality) {
