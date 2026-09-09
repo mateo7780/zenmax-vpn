@@ -614,10 +614,10 @@ class SingBoxManager(private val context: Context) {
                     if (s.insecure) put("insecure", true)
                     if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
                 } else if (enableDpiBypass) {
-                    // Raw-TLS disguise: no utls at all, common ciphers, fragment.
+                    // Raw-TLS disguise: no utls at all + common ciphers, and
+                    // deliberately NO fragment of any kind — carriers that
+                    // RST-kill evasion artifacts pass a clean Raw handshake.
                     put("cipher_suites", JSONArray(DPI_CIPHERS))
-                    put("record_fragment", true)
-                    put("fragment", true)
                 } else {
                     // Sanitized — an unknown fp (e.g. Xray `unsafe`) fails
                     // checkConfig for the whole config, not just this server.

@@ -264,7 +264,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("DPI Bypass (Cloudflare trick)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Raw TLS (no uTLS fingerprint) + common cipher list + fragment, applied to ALL servers. Overrides per-link fp. Reality untouched. Turn on for patterniha-style subs.",
+                                "Raw TLS (no uTLS fingerprint) + common cipher list, no fragment at all, applied to ALL servers. Overrides per-link fp. Reality untouched.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -369,7 +369,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || dpiBypass || recordFragment) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
+                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || recordFragment) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

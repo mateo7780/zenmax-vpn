@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.24] - 2026-09-09
+
+### Changed — bypass بدون هیچ فرگمنتی
+
+- DPI bypass حالا فقط Raw + cipher است، هیچ fragment/record_fragment فعال نمی‌کند. فرگمنت فقط با aggressive یا سوییچ record_fragment.
+
 ## [1.1.23] - 2026-09-09
 
 ### Added — سوییچ جدا برای record_fragment + توضیحات درست
