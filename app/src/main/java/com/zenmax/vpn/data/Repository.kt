@@ -381,7 +381,6 @@ class Repository(
                                         obfsPassword = s.obfsPassword ?: "",
                                         congestionControl = s.congestionControl ?: "",
                                         udpRelayMode = s.udpRelayMode ?: "",
-                                        rawUri = s.rawUri,
                                     )
                                 }
                                 // Pass-1 deadline 3s (was 5s): pass-2 catches timeouts.
@@ -574,7 +573,7 @@ class Repository(
         publicKey = s.publicKey ?: "", shortId = s.shortId ?: "", flow = s.flow ?: "",
         alterId = s.alterId, security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
         obfs = s.obfs ?: "", obfsPassword = s.obfsPassword ?: "",
-        congestionControl = s.congestionControl ?: "", udpRelayMode = s.udpRelayMode ?: "", rawUri = s.rawUri,
+        congestionControl = s.congestionControl ?: "", udpRelayMode = s.udpRelayMode ?: "",
     )
 
     /** One-sample quick verify of a single server (current-server fast path). */

@@ -33,7 +33,7 @@ object AppSettings {
 
     fun isAggressiveFragmentEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AGGRESSIVE_FRAGMENT, true)
+            .getBoolean(KEY_AGGRESSIVE_FRAGMENT, false)
 
     fun setAggressiveFragmentEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -42,7 +42,7 @@ object AppSettings {
 
     fun isDpiBypassEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_DPI_BYPASS, true)
+            .getBoolean(KEY_DPI_BYPASS, false)
 
     fun setDpiBypassEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -234,7 +234,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("DPI Bypass (Cloudflare trick)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Raw TLS (no uTLS fingerprint) + common cipher list + fragment for servers without explicit fp. Honors per-link recipe: fp=unsafe/none means Raw for that server, fm= forces fragment, cs= supplies ciphers. Reality untouched. Default: on.",
+                                "Raw TLS (no uTLS fingerprint) + common cipher list + fragment, applied to ALL servers. Overrides per-link fp. Reality untouched. Turn on for patterniha-style subs.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -249,7 +249,7 @@ fun SettingsScreen() {
                     }
                     Divider()
                     Text(
-                        "Default: on (both) | record_fragment is always on (fast, enough for SNI throttling)",
+                        "Default: off | record_fragment is always on (fast, enough for SNI throttling)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

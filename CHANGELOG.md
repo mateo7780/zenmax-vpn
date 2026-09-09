@@ -3,15 +3,6 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
-## [1.1.18] - 2026-09-09
-
-### Changed — دستور تک‌سروره (proxy-builder) + سوییچ‌ها پیش‌فرض روشن
-
-- **پارس `cs`/`fm` از لینک:** قبلاً دستور تقویت‌شده ساب (`fp` می‌ماند، `cs` و `fm` بی‌صدا دور ریخته می‌شد). حالا هر سرور دستور خودش را از `rawUri` می‌خواند — بدون migration (rawUri از قبل ذخیره است).
-- **مپینگ تک‌سروره:** `fp=unsafe|none` یعنی Raw فقط همان سرور (قبلاً با bypass خاموش برعکس می‌شد `android`+uTLS)، `fm=` فرگمنت همان سرور را force می‌کند، `cs=` زیرمجموعه TLS 1.2 را به `cipher_suites` می‌دهد. دستور صریح لینک بر سوییچ گلوبال مقدم است.
-- **منطق سوییچ:** روشن یعنی تقویت، خاموش یعنی لینک دست‌نخورده. هر دو سوییچ (DPI bypass و aggressive fragment) پیش‌فرض **روشن** — فقط نصب تازه‌ها؛ انتخاب قبلی کاربرها دست نمی‌خورد.
-- **نکته صادقانه:** ماسک دقیق Xray (طول/تأخیر پکت) در sing-box قابل تنظیم نیست — نزدیک‌ترین معادل (`fragment`+`record_fragment`) اعمال می‌شود. Reality همچنان بدون تغییر.
-
 ## [1.1.17] - 2026-09-09
 
 ### Changed — تی‌سی‌پی تکه‌ای + شرط تاریخچه برای پله اول
