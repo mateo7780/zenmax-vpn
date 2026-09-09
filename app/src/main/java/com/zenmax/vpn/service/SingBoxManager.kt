@@ -30,7 +30,6 @@ class SingBoxManager(private val context: Context) {
         fun isCleanHandshakeEnabled(ctx: Context): Boolean =
             ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
                 .getBoolean(KEY_CLEAN_HANDSHAKE, false)
-    }
 
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
