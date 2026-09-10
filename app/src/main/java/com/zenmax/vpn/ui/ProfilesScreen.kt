@@ -1,6 +1,7 @@
 package com.zenmax.vpn.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -112,10 +117,9 @@ fun ProfilesScreen(
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = { AppSettings.setSortByPingEnabled(ctx, !sortByPingEnabled) }) {
-                        Icon(
-                            Icons.Filled.Sort,
-                            contentDescription = "مرتب‌سازی بر اساس پینگ",
-                            tint = if (sortByPingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        SortIcon(
+                            tint = if (sortByPingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = "مرتب‌سازی بر اساس پینگ"
                         )
                     }
                     if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
@@ -263,6 +267,34 @@ fun ProfilesScreen(
         // profile holds the selected (= connected, see ServersScreen) server.
         val holdsCurrent = servers.any { it.profileId == p.id && it.isSelected }
         AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?" + if (holdsCurrent) "\nاتصال فعلی قطع می‌شود." else "") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun SortIcon(tint: Color, contentDescription: String?) {
+    // Hand-drawn Sort glyph (three bars + up/down arrow): material-icons-core
+    // has no Sort in this BOM, and extended would bloat the APK.
+    Canvas(
+        modifier = Modifier.size(24.dp).semantics {
+            if (contentDescription != null) this.contentDescription = contentDescription
+        }
+    ) {
+        val w = size.width
+        val h = size.height
+        val barH = h * 0.09f
+        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.25f), size = Size(w * 0.42f, barH))
+        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.455f), size = Size(w * 0.33f, barH))
+        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.66f), size = Size(w * 0.21f, barH))
+        val ax = w * 0.75f
+        drawLine(tint, Offset(ax, h * 0.21f), Offset(ax, h * 0.79f), strokeWidth = w * 0.08f)
+        val ah = h * 0.1f
+        val aw = w * 0.09f
+        drawPath(Path().apply {
+            moveTo(ax - aw, h * 0.21f + ah); lineTo(ax + aw, h * 0.21f + ah); lineTo(ax, h * 0.21f - ah * 0.4f); close()
+        }, tint)
+        drawPath(Path().apply {
+            moveTo(ax - aw, h * 0.79f - ah); lineTo(ax + aw, h * 0.79f - ah); lineTo(ax, h * 0.79f + ah * 0.4f); close()
+        }, tint)
     }
 }
 
