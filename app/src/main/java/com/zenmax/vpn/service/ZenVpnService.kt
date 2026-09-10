@@ -11,13 +11,17 @@ import android.net.VpnService
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -210,7 +214,17 @@ class ZenVpnService : VpnService() {
                 if (flags.enableDpiBypass) LogCollector.i(TAG, "DPI Bypass ENABLED — raw TLS + ciphers + fragment")
                 val pool = currentPool
                 LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, dpiBypass=${flags.enableDpiBypass}, pool=${pool.size})...")
-                val config = singBoxManager!!.generateConfig(targetServer, enableFragment, pool, flags.enableDpiBypass)
+                // DoH bootstrap + tunnel DNS provider (fail-open; cached).
+                val dnsProv = DnsBootstrap.tunnelProvider(this@ZenVpnService)
+                val dialProvs = listOf(dnsProv)
+                suspend fun resolveVpn(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
+                    if (DnsBootstrap.isIpLiteral(s.address)) s
+                    else s.copy(address = DnsBootstrap.resolveHost(s.address, dialProvs))
+                val resolvedTarget = resolveVpn(targetServer)
+                val resolvedPool = coroutineScope {
+                    pool.map { s -> async { resolveVpn(s) } }.awaitAll()
+                }
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, resolvedPool, flags.enableDpiBypass, dnsProv)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
@@ -359,7 +373,15 @@ class ZenVpnService : VpnService() {
                 try {
                     val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
                     val effPool = pool.ifEmpty { listOf(server) }
-                    val config = singBoxManager!!.generateConfig(server, flags.enableFragment, effPool, flags.enableDpiBypass)
+                    // DoH bootstrap + tunnel DNS provider (cached hits are instant; keeps switch ~1s).
+                    val dnsProvSw = DnsBootstrap.tunnelProvider(this@ZenVpnService)
+                    suspend fun resolveSw(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
+                        if (DnsBootstrap.isIpLiteral(s.address)) s
+                        else s.copy(address = DnsBootstrap.resolveHost(s.address, listOf(dnsProvSw)))
+                    val config = singBoxManager!!.generateConfig(
+                        resolveSw(server), flags.enableFragment,
+                        coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() },
+                        flags.enableDpiBypass, dnsProvSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
                         if (pool.isNotEmpty()) currentPool = pool

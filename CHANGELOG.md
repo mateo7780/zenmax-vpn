@@ -3,6 +3,14 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.33] - 2026-09-10
+
+### Added — سوییچ QUIC + انتخاب DNS + بوت‌استرپ DoH
+
+- سوییچ QUIC (پیش‌فرض روشن): خاموش = همه‌چیز از TCP پایدار.
+- انتخاب DNS (خودکار/Cloudflare/Google/Quad9/AdGuard/دلخواه): هم DNS داخل تونل، هم resolve دامنه سرور. خودکار سریع‌ترین را مسابقه می‌دهد (کش ۱۰ دقیقه).
+- بوت‌استرپ DoH: دامنه سرور با DoH پین‌شده resolve می‌شود (نه DNS سیستم) — مسمومیت DNS دیگر تونل را نمی‌خواباند. fail-open و کش‌شده.
+
 ## [1.1.32] - 2026-09-10
 
 ### Changed — مرتب‌سازی رفت تو پروفایلز، پینگ هوم برجسته

@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zenmax.vpn.BuildConfig
+import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.service.SingBoxManager
 
 object AppSettings {
@@ -73,6 +74,18 @@ object AppSettings {
             .edit().putBoolean(SingBoxManager.KEY_RECORD_FRAGMENT, enabled).apply()
     }
 
+    fun isQuicAllowed(ctx: Context): Boolean = SingBoxManager.isQuicAllowed(ctx)
+
+    fun setQuicAllowed(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_QUIC_ALLOWED, enabled).apply()
+    }
+
+    fun getDnsProvider(ctx: Context): String = DnsBootstrap.getProviderId(ctx)
+    fun setDnsProvider(ctx: Context, id: String) = DnsBootstrap.setProviderId(ctx, id)
+    fun getDnsCustomUrl(ctx: Context): String = DnsBootstrap.getCustomUrl(ctx)
+    fun setDnsCustomUrl(ctx: Context, url: String) = DnsBootstrap.setCustomUrl(ctx, url)
+
     /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
     data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
     fun getConnectionFlags(ctx: Context) = ConnectionFlags(
@@ -108,6 +121,9 @@ fun SettingsScreen() {
     var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
     var mtu by remember { mutableStateOf(AppSettings.getMtu(ctx)) }
     var recordFragment by remember { mutableStateOf(AppSettings.isRecordFragmentEnabled(ctx)) }
+    var quicAllowed by remember { mutableStateOf(AppSettings.isQuicAllowed(ctx)) }
+    var dnsProvider by remember { mutableStateOf(AppSettings.getDnsProvider(ctx)) }
+    var dnsCustomUrl by remember { mutableStateOf(AppSettings.getDnsCustomUrl(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
 
@@ -123,6 +139,9 @@ fun SettingsScreen() {
                 SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
                 SingBoxManager.KEY_MTU -> mtu = AppSettings.getMtu(ctx)
                 SingBoxManager.KEY_RECORD_FRAGMENT -> recordFragment = AppSettings.isRecordFragmentEnabled(ctx)
+                SingBoxManager.KEY_QUIC_ALLOWED -> quicAllowed = AppSettings.isQuicAllowed(ctx)
+                DnsBootstrap.KEY_DNS_PROVIDER -> { dnsProvider = AppSettings.getDnsProvider(ctx); dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx) }
+                DnsBootstrap.KEY_DNS_CUSTOM_URL -> dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -294,8 +313,30 @@ fun SettingsScreen() {
                         )
                     }
                     Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("QUIC (UDP)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "وقتی روشن است (پیش‌فرض) ترافیک UDP مثل یوتیوب و تماس سریع می‌رود؛ وقتی نت UDP را خراب می‌کند خاموش کنید تا همه‌چیز از TCP پایدار برود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = quicAllowed,
+                            onCheckedChange = {
+                                quicAllowed = it
+                                AppSettings.setQuicAllowed(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
                     Text(
-                        "پیش‌فرض: همه خاموش (سریع‌ترین حالت). فقط چیزی را روشن کنید که شبکه شما لازم دارد؛ این گزینه‌ها با هم هم‌پوشانی دارند و تغییر آن‌ها از اتصال بعدی اعمال می‌شود.",
+                        "پیش‌فرض: فقط QUIC روشن؛ بقیه خاموش (سریع‌ترین حالت). فقط چیزی را روشن کنید که شبکه شما لازم دارد؛ این گزینه‌ها با هم هم‌پوشانی دارند و تغییر آن‌ها از اتصال بعدی اعمال می‌شود.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -328,6 +369,52 @@ fun SettingsScreen() {
                         valueRange = SingBoxManager.MTU_MIN.toFloat()..SingBoxManager.MTU_MAX.toFloat(),
                         steps = 0
                     )
+                }
+            }
+
+            // DNS provider: encrypted DNS inside the tunnel + DoH bootstrap.
+            // Auto races Cloudflare vs Google once per 10 minutes.
+            Text("DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val dnsOptions = listOf(
+                        DnsBootstrap.PROVIDER_AUTO to "خودکار (سریع‌ترین)",
+                        DnsBootstrap.PROVIDER_CLOUDFLARE to "Cloudflare",
+                        DnsBootstrap.PROVIDER_GOOGLE to "Google",
+                        DnsBootstrap.PROVIDER_QUAD9 to "Quad9",
+                        DnsBootstrap.PROVIDER_ADGUARD to "AdGuard",
+                        DnsBootstrap.PROVIDER_CUSTOM to "دلخواه"
+                    )
+                    dnsOptions.forEach { (id, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                dnsProvider = id
+                                AppSettings.setDnsProvider(ctx, id)
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = dnsProvider == id,
+                                onClick = {
+                                    dnsProvider = id
+                                    AppSettings.setDnsProvider(ctx, id)
+                                }
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (dnsProvider == DnsBootstrap.PROVIDER_CUSTOM) {
+                        OutlinedTextField(
+                            value = dnsCustomUrl,
+                            onValueChange = {
+                                dnsCustomUrl = it
+                                AppSettings.setDnsCustomUrl(ctx, it)
+                            },
+                            label = { Text("https://.../dns-query") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

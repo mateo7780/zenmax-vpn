@@ -10,6 +10,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
@@ -73,7 +74,12 @@ class Repository(
         }
     }
 
-    // ── Server CRUD ─────────────────────────────────────────────
+    // ── Server CRUD ────────────────────────────────────────────
+    /** Ordered DoH providers for dial-time hostname resolution (auto → race winner). Fail-safe default. */
+    private suspend fun dialProviders(): List<DnsBootstrap.Provider> = try {
+        val c = context
+        if (c != null) DnsBootstrap.dialProviders(c) else listOf(DnsBootstrap.CLOUDFLARE)
+    } catch (_: Exception) { listOf(DnsBootstrap.CLOUDFLARE) }─
 
     suspend fun getServer(id: Long): Server? = withContext(Dispatchers.IO) { serverDao.getById(id) }
     suspend fun getAllServers(): List<Server> = withContext(Dispatchers.IO) { serverDao.getAll() }
@@ -184,6 +190,10 @@ class Repository(
         markSwept: (suspend (List<Long>) -> Unit)? = null,
     ): Pair<Set<Long>, Set<Long>> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptySet<Long>() to emptySet()
+        // DoH bootstrap: resolve via pinned-provider DoH (never system DNS),
+        // so poisoned DNS can't sink the sweep. Bounded by the socket sem
+        // below; results cached per process. Fail-open per host.
+        val providers = dialProviders()
         val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
         val open = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
         val refused = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
@@ -200,8 +210,9 @@ class Repository(
                     sem.withPermit {
                         try {
                             ensureActive()
+                            val dialHost = DnsBootstrap.resolveHost(s.host, providers)
                             java.net.Socket().use { sock ->
-                                sock.connect(java.net.InetSocketAddress(s.host, s.port), timeoutMs)
+                                sock.connect(java.net.InetSocketAddress(dialHost, s.port), timeoutMs)
                                 open.add(s.id)
                             }
                         } catch (e: Exception) {
@@ -287,7 +298,12 @@ class Repository(
                 val headRunner = ProbeCoreRunner(ctx)
                 try {
                     serverDao.setTesting(head.map { it.id })
-                    val outcomes = headRunner.probe(head.map { targetOf(it) }, timeoutMs = timeoutMs)
+                    // DoH bootstrap for head dial (fail-open per host).
+                    val headProvs = dialProviders()
+                    val headDial = coroutineScope {
+                        head.map { s -> async { s.id to DnsBootstrap.resolveHost(s.host, headProvs) } }.awaitAll().toMap()
+                    }
+                    val outcomes = headRunner.probe(head.map { targetOf(it, headDial[it.id]) }, timeoutMs = timeoutMs)
                     val nowH = System.currentTimeMillis()
                     db.withTransaction {
                         for (o in outcomes) {
@@ -379,11 +395,16 @@ class Repository(
                                     LogCollector.i("Repository", "probe-core chunk ${chunk.size}: all TCP-dead — core skipped")
                                     try { serverDao.clearTesting(chunk.map { it.id }) } catch (_: Exception) {}
                                 } else {
+                                // DoH bootstrap for core dials (fail-open per host; cache shared with prescreen).
+                                val chunkProvs = dialProviders()
+                                val dialHosts = coroutineScope {
+                                    screened.map { s -> async { s.id to DnsBootstrap.resolveHost(s.host, chunkProvs) } }.awaitAll().toMap()
+                                }
                                 val targets = screened.map { s ->
                                     ProbeCoreRunner.ProbeTarget(
                                         serverId = s.id,
                                         name = s.name,
-                                        host = s.host,
+                                        host = dialHosts[s.id] ?: s.host,
                                         port = s.port,
                                         protocol = s.normalizedProtocol,
                                         uuid = s.uuid ?: "",
@@ -588,8 +609,8 @@ class Repository(
     /** Back-compat single winner. */
     suspend fun fastGateTop3(profileId: Long): Server? = gateWinner(profileId)
 
-    private fun targetOf(s: Server): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
-        serverId = s.id, name = s.name, host = s.host, port = s.port,
+    private fun targetOf(s: Server, dialHost: String? = null): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
+        serverId = s.id, name = s.name, host = dialHost ?: s.host, port = s.port,
         protocol = s.normalizedProtocol, uuid = s.uuid ?: "", password = s.password ?: s.uuid ?: "",
         method = s.method ?: "", network = s.network ?: "tcp", headerType = s.headerType ?: "",
         hostHeader = s.hostHeader ?: "", path = s.path ?: "",
@@ -607,7 +628,7 @@ class Repository(
         val ctx = context ?: return@withContext false
         try {
             val s = serverDao.getById(serverId) ?: return@withContext false
-            val deep = ProbeCoreRunner(ctx).deepInspect(targetOf(s), durationSec = 1)
+            val deep = ProbeCoreRunner(ctx).deepInspect(targetOf(s, DnsBootstrap.resolveHost(s.host, dialProviders())), durationSec = 1)
             val won = deep.samples.count { it.delayMs == 0 } == 0
             // Timeout-only is "unknown": fail the path but don't punish the rate.
             val failed = deep.samples.filter { it.delayMs == 0 }
@@ -636,7 +657,7 @@ class Repository(
         val ctx = context ?: return@withContext Triple(0L, 0L, 0.0)
         try {
             val s = serverDao.getById(serverId) ?: return@withContext Triple(0L, 0L, 0.0)
-            val (bytes, ms) = ProbeCoreRunner(ctx).fetchViaProxy(targetOf(s), url = url, maxBytes = maxBytes)
+            val (bytes, ms) = ProbeCoreRunner(ctx).fetchViaProxy(targetOf(s, DnsBootstrap.resolveHost(s.host, dialProviders())), url = url, maxBytes = maxBytes)
             val mbps = if (ms > 0 && bytes > 0) bytes.toDouble() / 1024.0 / 1024.0 / (ms.toDouble() / 1000.0) else 0.0
             LogCollector.i("Repository", "proof $serverId: $bytes bytes in ${ms}ms (${"%.2f".format(mbps)} MB/s)")
             // Score wins only (32KB) — a failed proof is ambiguous (slow link vs dead
@@ -666,7 +687,7 @@ class Repository(
         try {
             val s = serverDao.getById(serverId) ?: return@withContext false to 0L
             val nowV = System.currentTimeMillis()
-            val (verified, bytes, verr, delayMs) = ProbeCoreRunner(ctx).verifyAndProof(targetOf(s))
+            val (verified, bytes, verr, delayMs) = ProbeCoreRunner(ctx).verifyAndProof(targetOf(s, DnsBootstrap.resolveHost(s.host, dialProviders())))
             if (!verified) {
                 if (verr != null && isTimeoutish(verr)) {
                     LogCollector.i("Repository", "verifyAndProof $serverId timeout-only — neutral, rate untouched")

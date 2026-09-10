@@ -3,6 +3,7 @@ package com.zenmax.vpn.service
 import android.content.Context
 import android.net.VpnService
 import android.util.Log
+import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,6 +45,12 @@ class SingBoxManager(private val context: Context) {
         fun isRecordFragmentEnabled(ctx: Context): Boolean =
             ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
                 .getBoolean(KEY_RECORD_FRAGMENT, false)
+
+        /** QUIC allowed (default ON since 1.1.33). OFF = force everything onto TCP. */
+        const val KEY_QUIC_ALLOWED = "quic_allowed"
+        fun isQuicAllowed(ctx: Context): Boolean =
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .getBoolean(KEY_QUIC_ALLOWED, true)
 
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
@@ -223,6 +230,7 @@ class SingBoxManager(private val context: Context) {
         enableFragment: Boolean = false,
         allServers: List<VpnServer> = emptyList(),
         enableDpiBypass: Boolean = false,
+        dnsProvider: DnsBootstrap.Provider = DnsBootstrap.CLOUDFLARE,
     ): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
@@ -255,7 +263,8 @@ class SingBoxManager(private val context: Context) {
                 put(JSONObject().apply {
                     put("type", "https")
                     put("tag", "remote")
-                    put("server", "cloudflare-dns.com")
+                    put("server", dnsProvider.host)
+                    if (dnsProvider.path != "/dns-query") put("path", dnsProvider.path)
                     put("detour", "proxy")
                 })
                 // Only used for bootstrapping the proxy server's own domain
@@ -392,17 +401,22 @@ class SingBoxManager(private val context: Context) {
                     put("protocol", "dns")
                     put("action", "hijack-dns")
                 })
-                // Block QUIC (UDP 443) — forces browsers onto TCP where tunnel
-                // throughput is much better (Karing does the same).
-                put(JSONObject().apply {
-                    put("protocol", "quic")
-                    put("action", "reject")
-                })
-                put(JSONObject().apply {
-                    put("port", 443)
-                    put("network", "udp")
-                    put("action", "reject")
-                })
+                // QUIC gate (Settings → QUIC, default ON): when OFF, QUIC and
+                // UDP/443 are rejected to force everything onto TCP.
+                val quicAllowed = try { isQuicAllowed(context) } catch (_: Exception) { true }
+                if (!quicAllowed) {
+                    // Block QUIC (UDP 443) — forces browsers onto TCP where tunnel
+                    // throughput is much better (Karing does the same).
+                    put(JSONObject().apply {
+                        put("protocol", "quic")
+                        put("action", "reject")
+                    })
+                    put(JSONObject().apply {
+                        put("port", 443)
+                        put("network", "udp")
+                        put("action", "reject")
+                    })
+                }
             })
             put("auto_detect_interface", false)
             put("override_android_vpn", true)
@@ -668,9 +682,9 @@ class SingBoxManager(private val context: Context) {
 
     /**
      * Generate config for the first server in a list (convenience). */
-    fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false, enableDpiBypass: Boolean = false): String {
+    fun generateConfigForServers(servers: List<VpnServer>, enableFragment: Boolean = false, enableDpiBypass: Boolean = false, dnsProvider: DnsBootstrap.Provider = DnsBootstrap.CLOUDFLARE): String {
         require(servers.isNotEmpty()) { "Server list is empty" }
-        return generateConfig(servers.first(), enableFragment, emptyList(), enableDpiBypass)
+        return generateConfig(servers.first(), enableFragment, emptyList(), enableDpiBypass, dnsProvider)
     }
 
     /**
