@@ -428,12 +428,12 @@ fun HomeScreen(
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Text("ZenMax VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        val statusText = when (vpnState) {
+        val statusText = when (val s = vpnState) {
             is VpnViewModel.VpnState.Connected -> "Connected"
             is VpnViewModel.VpnState.Switching -> "در حال جابه‌جایی…"
             is VpnViewModel.VpnState.Connecting -> "Connecting..."
             is VpnViewModel.VpnState.Disconnecting -> "Disconnecting..."
-            is VpnViewModel.VpnState.Failed -> "ناموفق بود: ${vpnState.msg}"
+            is VpnViewModel.VpnState.Failed -> "ناموفق بود: ${s.msg}"
             else -> "Disconnected"
         }
         val statusColor = when (vpnState) {
