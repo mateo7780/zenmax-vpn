@@ -79,7 +79,7 @@ interface ServerDao {
     @Query("UPDATE servers SET isSelected = CASE WHEN id = :id THEN 1 ELSE 0 END")
     suspend fun selectById(id: Long)
 
-    @Query("SELECT * FROM servers ORDER BY latencyMs ASC LIMIT 1")
+    @Query("SELECT * FROM servers WHERE latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastest(): Server?
 
     @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.latencyMs > 0 AND p.isEnabled = 1 ORDER BY s.latencyMs ASC LIMIT 1")

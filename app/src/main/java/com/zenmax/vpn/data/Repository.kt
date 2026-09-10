@@ -22,6 +22,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
+// Serializes the syncSubscription resolve-or-create phase (getByUrl + insert)
+// across concurrent syncs so two racers can't insert duplicate profiles.
+private val syncResolveMutex = Mutex()
+
 /**
  * Single source of truth for profiles & servers.
  * Coordinates [SubscriptionParser] (network + parse) with Room DAOs (persistence).
@@ -103,14 +107,21 @@ class Repository(
         val rawServers = result.getOrNull() ?: emptyList()
         val servers = rawServers.filterNot { it.isFakeInfo() }
 
-        // Resolve or create profile
-        val pid: Long = when {
-            profileId != null -> profileId
-            else -> {
-                val existing = profileDao.getByUrl(url)
-                if (existing != null) existing.id else profileDao.insert(
-                    Profile(name = profileName ?: extractHost(url), url = url)
-                )
+        // Empty fetch must NOT wipe existing servers + syncMeta.
+        if (servers.isEmpty()) return@withContext Result.failure(
+            IllegalStateException("empty subscription result — keeping existing servers")
+        )
+
+        // Resolve or create profile (serialized: getByUrl + insert must be atomic)
+        val pid: Long = syncResolveMutex.withLock {
+            when {
+                profileId != null -> profileId
+                else -> {
+                    val existing = profileDao.getByUrl(url)
+                    if (existing != null) existing.id else profileDao.insert(
+                        Profile(name = profileName ?: extractHost(url), url = url)
+                    )
+                }
             }
         }
 
@@ -158,9 +169,10 @@ class Repository(
      */
     /**
      * TCP pre-screen: raw socket connect (no core, no TLS) with bounded
-     * concurrency. Returns ids with an open port. Cheap negative filter —
+     * concurrency. Returns (open ids, refused ids). Cheap negative filter —
      * never used as a positive verdict (TCP-open still needs the real
-     * handshake in stage-1).
+     * handshake in stage-1). Refused = actively dead; anything else
+     * non-open (timeout/filtered) stays neutral.
      */
     private suspend fun tcpPrescreen(
         servers: List<Server>,
@@ -170,10 +182,11 @@ class Repository(
         // so the UI spinner (⏳) climbs during the sweep instead of staying
         // dark for tens of seconds on big subs.
         markSwept: (suspend (List<Long>) -> Unit)? = null,
-    ): Set<Long> = withContext(Dispatchers.IO) {
-        if (servers.isEmpty()) return@withContext emptySet()
+    ): Pair<Set<Long>, Set<Long>> = withContext(Dispatchers.IO) {
+        if (servers.isEmpty()) return@withContext emptySet<Long>() to emptySet()
         val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
         val open = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        val refused = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
         val sweptCount = java.util.concurrent.atomic.AtomicInteger(0)
         val sweptBatch = java.util.concurrent.ConcurrentLinkedQueue<Long>()
         suspend fun flushSwept() {
@@ -191,8 +204,10 @@ class Repository(
                                 sock.connect(java.net.InetSocketAddress(s.host, s.port), timeoutMs)
                                 open.add(s.id)
                             }
-                        } catch (_: Exception) {
-                            // closed/filtered/slow — stage-1 skips it as dead
+                        } catch (e: Exception) {
+                            // Actively refused (RST) = dead; timeouts/filtered stay
+                            // neutral and are decided later (pass-2 / next run).
+                            if ((e.message ?: "").contains("refused", ignoreCase = true)) refused.add(s.id)
                         } finally {
                             sweptBatch.add(s.id)
                             if (sweptCount.incrementAndGet() % 100 == 0) flushSwept()
@@ -204,7 +219,7 @@ class Repository(
             }
         }
         flushSwept()
-        open
+        open to refused
     }
 
     suspend fun testLatenciesForProfileReal(
@@ -331,19 +346,29 @@ class Repository(
                                 // own members are screened right before its core test.
                                 // 64 sockets per chunk — two parallel chunks share the
                                 // old 128-wide socket budget (1GB-phone safe).
-                                val openIds = tcpPrescreen(chunk, concurrency = 64,
+                                val (openIds, refusedIds) = tcpPrescreen(chunk, concurrency = 64,
                                     markSwept = { ids -> try { serverDao.setTesting(ids) } catch (_: Exception) {} }
                                 )
                                 val tcpDeadChunk = chunk.filter { it.id !in openIds }
                                 if (tcpDeadChunk.isNotEmpty()) {
                                     val nowD = System.currentTimeMillis()
+                                    // Refused (RST) is dead now; true timeouts stay
+                                    // neutral in undecidedIds for pass-2 / next run.
+                                    val (tcpRefused, tcpTimeout) = tcpDeadChunk.partition { it.id in refusedIds }
                                     db.withTransaction {
-                                        for (d in tcpDeadChunk) {
+                                        for (d in tcpRefused) {
+                                            serverDao.updateProbeResult(d.id, 0, nowD, "tcp-screen-refused")
+                                            undecidedIds.remove(d.id)
+                                        }
+                                        for (d in tcpTimeout) {
                                             serverDao.updateProbeTimeout(d.id, nowD, "tcp-screen")
                                             undecidedIds.add(d.id)
                                         }
                                     }
-                                    for (d in tcpDeadChunk) {
+                                    for (d in tcpRefused) {
+                                        onProgress(ProbeResult(d.id, 0, true, "connection refused"))
+                                    }
+                                    for (d in tcpTimeout) {
                                         onProgress(ProbeResult(d.id, 0, true, "no result (timeout)"))
                                     }
                                     kotlinx.coroutines.yield()
@@ -631,8 +656,7 @@ class Repository(
 
     /**
      * CAREFUL-SPEED: verify + proof on ONE core (one startup instead of two).
-     * Scoring is identical to verifyServerQuick + proofFetchBytes called in
-     * sequence: verify win recorded, proof win recorded only for <=32KB wins,
+     * Scoring records exactly ONE win (no fresh latency sample is stamped),
      * verify loss recorded, timeout-only stays neutral. Same verdicts, less wait.
      * Returns (verified, proofBytes).
      */
@@ -653,16 +677,10 @@ class Repository(
                 }
                 return@withContext false to 0L
             }
+            // Single win: this path measures no fresh latency sample (no delayMs),
+            // so the stale s.latencyMs stamp is left untouched.
             try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
-            // Refresh the stamp when we have a displayed ping (keeps the value,
-            // marks it proven-now so alive-fresh checks trust it).
-            if (s.latencyMs > 0) {
-                try { serverDao.touchLatency(serverId, s.latencyMs, nowV, "verify") } catch (_: Exception) {}
-            }
             LogCollector.i("Repository", "verifyAndProof $serverId: verified + $bytes proof bytes on one core")
-            if (maxBytes <= 32 * 1024 && bytes > 0) {
-                try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
-            }
             true to bytes
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "verifyAndProof $serverId failed: ${e.message}")

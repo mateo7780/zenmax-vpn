@@ -13,8 +13,8 @@ android {
         applicationId = "com.zenmax.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 131
-        versionName = "1.1.25"
+        versionCode = 133
+        versionName = "1.1.27"
         // Build identity: short git SHA baked at build time so exported logs
         // are attributable to the exact build under test.
         buildConfigField("String", "GIT_SHA", "\"" + providers.exec {

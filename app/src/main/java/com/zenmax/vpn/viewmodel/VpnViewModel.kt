@@ -74,6 +74,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 "connected" -> VpnState.Connected
                 "connecting" -> VpnState.Connecting
                 "disconnected" -> VpnState.Disconnected
+                "disconnecting" -> VpnState.Disconnecting
                 "switching" -> VpnState.Switching
                 "failed" -> VpnState.Failed(msg)
                 else -> return

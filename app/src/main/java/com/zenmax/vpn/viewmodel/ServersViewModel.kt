@@ -57,18 +57,28 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun selectServer(server: Server, isAuto: Boolean = false) {
         lastManualSelectMs = System.currentTimeMillis()
-        if (!isAuto) {
+        val autoOffNotice: String? = if (!isAuto) {
             // Only manual taps disable Auto — auto's own switches keep Auto ON.
             // Announced (not silent): user must know why Auto went off.
             val wasAuto = try { com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx) } catch (_: Exception) { false }
             try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
-            if (wasAuto) _switchMessage.value = "اتو خاموش شد — انتخاب دستی"
             LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
+            if (wasAuto) "اتو خاموش شد — انتخاب دستی" else null
         } else {
             LogCollector.i("ServersViewModel", "Auto select -> keep Auto ON")
+            null
         }
+        if (autoOffNotice != null) _switchMessage.value = autoOffNotice
         // All servers selectable including fake/info — user explicitly requested
         viewModelScope.launch {
+            // Validate first: clearing before checking would drop the current
+            // selection even when the requested id doesn't exist.
+            val existing = try { serverDao.getById(server.id) } catch (_: Exception) { null }
+            if (existing == null) {
+                LogCollector.w("ServersViewModel", "select skipped — unknown id=${server.id}")
+                _switchMessage.value = "سرور یافت نشد"
+                return@launch
+            }
             // RC-05: atomic select to prevent race between concurrent selects
             db.withTransaction {
                 serverDao.clearSelection()
@@ -89,7 +99,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     ctx.startService(intent)
                 }
                 LogCollector.i("ServersViewModel", "Switch requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) state=${vm.state.value::class.simpleName}")
-                _switchMessage.value = "Server switched: ${server.name.ifEmpty { server.host }}"
+                val switched = "Server switched: ${server.name.ifEmpty { server.host }}"
+                _switchMessage.value = if (autoOffNotice != null) "$autoOffNotice — $switched" else switched
             } catch (e: Exception) {
                 LogCollector.e("ServersViewModel", "Hot-swap failed: ${e.message}")
                 _switchMessage.value = "Server switch failed — try again"
@@ -104,14 +115,24 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
-     * as the Home connect button). Caller must check permission + canAct().
+     * as the Home connect button). Permission + busy-state are checked here;
+     * debounce (canAct) lives with the caller.
      */
     fun connectToServer(server: Server) {
         val vm = vpnVm ?: return
+        // NOTE: no canAct() here — the only caller (Navigation auto-start)
+        // already consumed the debounce slot; a second consuming check would
+        // always see a fresh slot and deadlock auto-connect. isBusy is a
+        // non-consuming peek: double-tap during Connecting is still blocked.
+        if (vm.isBusy) {
+            LogCollector.w("ServersViewModel", "connect refused — busy")
+            return
+        }
         // Permission is checked HERE (not by callers): every present and
         // future start path is covered, never silently skipped.
         if (android.net.VpnService.prepare(ctx) != null) {
             LogCollector.i("ServersViewModel", "connect refused — no VPN permission yet")
+            _switchMessage.value = "برای اتصال، مجوز VPN را تأیید کنید"
             return
         }
         vm.setConnecting()

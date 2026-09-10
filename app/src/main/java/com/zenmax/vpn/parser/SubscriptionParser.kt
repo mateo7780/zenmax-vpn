@@ -2,6 +2,7 @@ package com.zenmax.vpn.parser
 
 import android.util.Base64
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isFakeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -55,11 +56,11 @@ class SubscriptionParser(
 
         // If only one line but contains no scheme separator, maybe it's still a single link
         if (lines.isEmpty() && candidate.contains("://")) {
-            return listOfNotNull(parseLine(candidate.trim()))
+            return listOfNotNull(parseLine(candidate.trim())).filterNot { it.isFakeInfo() }
         }
 
         val parsed = lines.mapNotNull { parseLine(it) }
-        val filtered = parsed
+        val filtered = parsed.filterNot { it.isFakeInfo() }
         if (filtered.size != parsed.size) {
             android.util.Log.i("SubscriptionParser", "Filtered ${parsed.size - filtered.size} fake/info nodes")
         }
@@ -110,7 +111,7 @@ class SubscriptionParser(
     // ── Latency ─────────────────────────────────────────────────
 
     /**
-     * Latency probe via http://www.gstatic.com/generate_204
+     * Latency probe via https://www.gstatic.com/generate_204
      * Returns latency in ms, or -1 on failure. Uses a lightweight GET.
      */
     suspend fun testGenerate204(
@@ -123,7 +124,7 @@ class SubscriptionParser(
             .callTimeout(timeoutMs + 1000, TimeUnit.MILLISECONDS)
             .build()
         val req = Request.Builder()
-            .url("http://www.gstatic.com/generate_204")
+            .url("https://www.gstatic.com/generate_204")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
@@ -228,8 +229,7 @@ class SubscriptionParser(
             val uuid = authorityAndPath.substringBefore("@")
             val hostPort = authorityAndPath.substringAfter("@")
             if (uuid.isEmpty() || hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").substringBefore("/").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -267,8 +267,7 @@ class SubscriptionParser(
             val password = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
             val hostPort = authority.substringAfter("@")
             if (password.isEmpty() || hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -316,8 +315,7 @@ class SubscriptionParser(
                 if (colonIdx == -1) return null
                 val method = methodPass.substring(0, colonIdx)
                 val password = methodPass.substring(colonIdx + 1)
-                val host = hostPort.substringBefore(":")
-                val port = hostPort.substringAfter(":", "8388").toIntOrNull() ?: 8388
+                val (host, port) = splitHostPort(hostPort, 8388) ?: return null
                 return Server(
                     protocol = Server.PROTOCOL_SS,
                     name = sanitizeTag(tag, "$host:$port"),
@@ -334,8 +332,7 @@ class SubscriptionParser(
             val userInfo = mainPart.substring(0, atIdx)
             val hostPort = mainPart.substring(atIdx + 1)
 
-            val host = hostPort.substringBefore(":").substringBefore("/")
-            val port = hostPort.substringAfter(":", "8388").substringBefore("/").toIntOrNull() ?: 8388
+            val (host, port) = splitHostPort(hostPort, 8388) ?: return null
 
             // Try SIP002 base64 decode; fallback to plain SIP022
             val decoded = base64DecodeToString(userInfo)
@@ -375,8 +372,7 @@ class SubscriptionParser(
             val auth = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
             val hostPort = authority.substringAfter("@")
             if (hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -420,8 +416,7 @@ class SubscriptionParser(
                 password = ""
             }
 
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -443,6 +438,27 @@ class SubscriptionParser(
 
     // ── Helpers ─────────────────────────────────────────────────
 
+    /**
+     * Split a `host:port` authority tail, handling bracketed IPv6 (`[::1]:443`).
+     * Returns null when the host is empty/unparseable — callers map that to null (skip line).
+     */
+    private fun splitHostPort(hostPort: String, defaultPort: Int): Pair<String, Int>? {
+        if (hostPort.isEmpty()) return null
+        if (hostPort.startsWith("[")) {
+            val end = hostPort.indexOf(']')
+            if (end == -1) return null
+            val host = hostPort.substring(1, end)
+            if (host.isEmpty()) return null
+            val port = hostPort.substring(end + 1).substringAfter(":", "").substringBefore("/").toIntOrNull() ?: defaultPort
+            return host to port
+        }
+        // Unbracketed bare IPv6 (multiple colons) is ambiguous — skip instead of truncating.
+        if (hostPort.count { it == ':' } > 1) return null
+        val host = hostPort.substringBefore(":").substringBefore("/").trim()
+        if (host.isEmpty()) return null
+        val port = hostPort.substringAfter(":", defaultPort.toString()).substringBefore("/").toIntOrNull() ?: defaultPort
+        return host to port
+    }
 
     private fun decodeTag(rawTag: String): String {
         if (rawTag.isEmpty()) return ""

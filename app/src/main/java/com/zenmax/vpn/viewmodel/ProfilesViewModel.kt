@@ -62,9 +62,15 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     val result = parser.fetchAndParse(trimmedUrl)
                     if (result.isSuccess) {
                         val servers = result.getOrNull().orEmpty().map { it.copy(profileId = id) }
-                        serverDao.deleteByProfile(id)
-                        if (servers.isNotEmpty()) serverDao.insertAll(servers)
-                        profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                        if (servers.isEmpty()) {
+                            _error.value = "Added but subscription is empty"
+                        } else {
+                            db.withTransaction {
+                                serverDao.deleteByProfile(id)
+                                serverDao.insertAll(servers)
+                                profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                            }
+                        }
                     } else {
                         _error.value = "Added but fetch failed: " + (result.exceptionOrNull()?.message ?: "unknown")
                     }
@@ -113,9 +119,15 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 val result = parser.fetchAndParse(profile.url)
                 if (result.isSuccess) {
                     val servers = result.getOrNull().orEmpty().map { it.copy(profileId = profile.id) }
-                    serverDao.deleteByProfile(profile.id)
-                    if (servers.isNotEmpty()) serverDao.insertAll(servers)
-                    profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                    if (servers.isEmpty()) {
+                        _error.value = "سابسکریپشن خالی برگشت — لیست قبلی حفظ شد"
+                    } else {
+                        db.withTransaction {
+                            serverDao.deleteByProfile(profile.id)
+                            serverDao.insertAll(servers)
+                            profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                        }
+                    }
                 } else {
                     _error.value = "Refresh failed: " + (result.exceptionOrNull()?.message ?: "unknown")
                 }
@@ -179,9 +191,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
         ProbeScope.scope.launch {
             try {
+                // Fresh-alive only: a latencyMs>0 from hours ago is a rumor —
+                // count via isAliveFresh (same helper as pool/rate lane).
+                val now = System.currentTimeMillis()
                 var globalFresh = 0
                 for (p in enabled) {
-                    try { globalFresh += serverDao.countAlive(p.id) } catch (_: Exception) {}
+                    try { globalFresh += serverDao.getByProfile(p.id).count { it.isAliveFresh(now) } } catch (_: Exception) {}
                 }
                 if (globalFresh >= BASKET_MIN) {
                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket ok ($globalFresh, min=$BASKET_MIN) — sleep")
@@ -510,7 +525,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // Manual reuse for auto: if this was manual and auto is ON and global basket now has alive, publish winner
                 if (!isAuto && completedOk) {
                     try {
-                        val aliveReuse = repo.getAllServers().filter { it.latencyMs > 0 && !it.isFakeInfo() }
+                        // Enabled profiles + fresh-alive only: a disabled sub
+                        // or a stale ping must never become the auto target.
+                        val nowReuse = System.currentTimeMillis()
+                        val enabledIds = try { profiles.value.filter { it.isEnabled }.map { it.id }.toSet() } catch (_: Exception) { emptySet() }
+                        val aliveReuse = repo.getAllServers().filter { it.profileId in enabledIds && !it.isFakeInfo() && it.isAliveFresh(nowReuse) }
                         if (aliveReuse.isNotEmpty()) {
                             val bestReuse = aliveReuse.minByOrNull { it.latencyMs }
                             if (bestReuse != null) {
@@ -545,9 +564,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
-                // Merge final results atomically — keep latest per serverId
+                // Merge final results atomically — fresh results first so
+                // distinctBy keeps the latest per serverId (old code kept stale).
                 synchronized(results) {
-                    probeResults.value = (probeResults.value + results).distinctBy { it.serverId }
+                    probeResults.value = (results + probeResults.value).distinctBy { it.serverId }
                 }
                 // One automatic retry for AUTO probes only: a transient core
                 // failure shouldn't strand Home with no winner and no error path.
