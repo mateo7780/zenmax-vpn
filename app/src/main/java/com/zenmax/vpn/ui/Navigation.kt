@@ -46,7 +46,7 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
     data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen.Logs, Screen.Settings)
+val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Logs, Screen.Settings)
 
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {

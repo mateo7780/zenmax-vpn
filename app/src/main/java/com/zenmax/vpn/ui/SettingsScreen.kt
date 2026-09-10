@@ -351,10 +351,10 @@ fun SettingsScreen() {
                     )
                     Slider(
                         value = mtu.toFloat(),
-                        onValueChange = { mtu = it.toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX); AppSettings.setMtu(ctx, mtu) },
+                        onValueChange = { mtu = (it + 0.5f).toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX); AppSettings.setMtu(ctx, mtu) },
                         onValueChangeFinished = { AppSettings.setMtu(ctx, mtu) },
                         valueRange = SingBoxManager.MTU_MIN.toFloat()..SingBoxManager.MTU_MAX.toFloat(),
-                        steps = 219
+                        steps = 0
                     )
                 }
             }

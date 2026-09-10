@@ -55,6 +55,7 @@ fun HomeScreen(
     val servers by serversVm.servers.collectAsState()
     val profiles by profilesVm.profiles.collectAsState()
     val probingIds by profilesVm.probingProfileIds.collectAsState()
+    val singleTestingIds by serversVm.singleTestingIds.collectAsState()
     val probeIsAuto by profilesVm.probeIsAuto.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
@@ -509,22 +510,39 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
                     Text(
-                        if (autoEnabled && untested) "Not tested yet"
-                        else effectiveName ?: "No server selected",
-                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null && !(autoEnabled && untested)) showFullName = true })
+                        effectiveName ?: "No server selected",
+                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
                 }
-                // Selected-server latency as a small chip next to the name
-                // (address line stays clean). Value is live: servers flow
-                // updates whenever the core re-pings (free signal, no cost).
+                // Selected-server latency: big tappable card. Tap = manual
+                // single test (result flows back via DB, same as Servers rows).
+                // Value is live: servers flow updates on every re-ping.
                 val livePing = servers.firstOrNull { it.id == effectiveServer?.id }?.latencyMs
+                val manualTesting = effectiveServer?.id?.let { singleTestingIds.contains(it) } == true
                 // Unified legend (labels only): untested "—", dead "failed" —
                 // never hidden silently.
                 if (effectiveServer != null && livePing != null) {
                     Spacer(Modifier.height(4.dp))
-                    Badge(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) { Text(latencyLabel(livePing), style = MaterialTheme.typography.labelSmall) }
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (!manualTesting) serversVm.testSingleServer(effectiveServer.id)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("پینگ", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (manualTesting) "در حال تست…"
+                                else latencyLabel(livePing),
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        }
+                    }
                 }
                 Text(
-                    if (autoEnabled && untested) "Tap Connect to test & auto-connect"
+                    if (autoEnabled && untested) "برای تست و اتصال خودکار Connect بزن"
                     else effectiveServer?.let { it.address + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
