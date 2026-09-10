@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.32] - 2026-09-10
+
+### Changed — مرتب‌سازی رفت تو پروفایلز، پینگ هوم برجسته
+
+- دکمه همبرگری (Servers) از بالای پروفایلز حذف شد؛ جاش دکمه Sort که مرتب‌سازی بر اساس پینگ را تاگل می‌کند (رنگی=روشن). سوییچ sort از تنظیمات حذف شد.
+- عدد پینگ هوم Bold و رنگی شد (همان جا و سایز).
+
 ## [1.1.31] - 2026-09-10
 
 ### Fixed — کارت پینگ کوچک + آپدیت بعد تست تکی

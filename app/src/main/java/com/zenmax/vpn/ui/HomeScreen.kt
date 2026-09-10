@@ -533,7 +533,8 @@ fun HomeScreen(
                         if (manualTesting) "در حال تست…"
                         else latencyLabel(livePing),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clickable {
                             if (!manualTesting) serversVm.testSingleServer(effectiveServer.id)
                         }

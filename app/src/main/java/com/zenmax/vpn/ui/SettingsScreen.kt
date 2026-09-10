@@ -109,7 +109,6 @@ fun SettingsScreen() {
     var mtu by remember { mutableStateOf(AppSettings.getMtu(ctx)) }
     var recordFragment by remember { mutableStateOf(AppSettings.isRecordFragmentEnabled(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
-    var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
 
     // Keep local states in sync if changed from another screen (e.g. Servers toggle)
@@ -118,7 +117,6 @@ fun SettingsScreen() {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
                 AppSettings.KEY_THEME_MODE -> themeMode = AppSettings.getThemeMode(ctx)
-                AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
                 AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
                 AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
                 AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
@@ -199,32 +197,6 @@ fun SettingsScreen() {
                         onCheckedChange = {
                             autoConnect = it
                             AppSettings.setAutoConnectEnabled(ctx, it)
-                        }
-                    )
-                }
-            }
-
-            // Server list section
-            Text("Servers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Sort by ping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Fastest servers first in every profile's server list.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = sortByPing,
-                        onCheckedChange = {
-                            sortByPing = it
-                            AppSettings.setSortByPingEnabled(ctx, it)
                         }
                     )
                 }

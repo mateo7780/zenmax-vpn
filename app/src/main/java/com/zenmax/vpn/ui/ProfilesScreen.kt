@@ -111,7 +111,13 @@ fun ProfilesScreen(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = onNavigateToServers) { Icon(Icons.Filled.List, contentDescription = "سرورها") }
+                    IconButton(onClick = { AppSettings.setSortByPingEnabled(ctx, !sortByPingEnabled) }) {
+                        Icon(
+                            Icons.Filled.Sort,
+                            contentDescription = "مرتب‌سازی بر اساس پینگ",
+                            tint = if (sortByPingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
                         IconButton(onClick = {
                             val sel = servers.firstOrNull { it.isSelected } ?: return@IconButton
