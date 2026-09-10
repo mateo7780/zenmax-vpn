@@ -703,10 +703,10 @@ class SingBoxManager(private val context: Context) {
                     if (linkRecipe && recipe.forceRaw) {
                         // fp=unsafe|none on this link: Raw for exactly this server.
                         put("cipher_suites", JSONArray(recipe.ciphers ?: DPI_CIPHERS))
-                        if (recipe.forceFragment) {
-                            put("record_fragment", true)
-                            put("fragment", true)
-                        }
+                        // ISOLATION TEST 1.1.36: recipe fragment DISABLED to see
+                        // whether the fragment SHAPE (Xray-exact vs sing-box
+                        // generic) is what DPI kills. If this connects, the
+                        // killer is the fragment shape; if not, cipher order/set.
                     } else {
                         val fp = sanitizeFp(s.fingerprint, "android")
                         put("utls", JSONObject().apply {
@@ -721,10 +721,11 @@ class SingBoxManager(private val context: Context) {
                         val recFrag = try {
                             isRecordFragmentEnabled(context)
                         } catch (_: Exception) { false }
-                        if (enableFragment || recFrag || (linkRecipe && recipe.forceFragment)) {
+                        if (enableFragment || recFrag) {
                             put("record_fragment", true)
                         }
-                        if (enableFragment || (linkRecipe && recipe.forceFragment)) put("fragment", true)
+                        // ISOLATION TEST 1.1.36: link fm= ignored (see above).
+                        if (enableFragment) put("fragment", true)
                     }
                 }
             }

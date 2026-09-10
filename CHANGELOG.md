@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.36] - 2026-09-11
+
+### Test — ایزوله: دستور بدون فرگمنت
+
+- فرگمنت دستور لینک موقتاً خاموش (فقط Raw+cipher). اگه پترنیها وصل شد قاتل شکل فرگمنت است؛ اگه نه ترتیب/set cipher. بیلد تشخیصی، ماندگار نیست.
+
 ## [1.1.35] - 2026-09-11
 
 ### Fixed — cipherهای ناشناس sing-box کل تکه را می‌کشت
