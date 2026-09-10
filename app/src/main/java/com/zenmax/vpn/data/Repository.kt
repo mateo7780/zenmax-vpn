@@ -208,6 +208,7 @@ class Repository(
                             // Actively refused (RST) = dead; timeouts/filtered stay
                             // neutral and are decided later (pass-2 / next run).
                             if ((e.message ?: "").contains("refused", ignoreCase = true)) refused.add(s.id)
+                            Unit // statement, not expression: try-value feeds withPermit
                         } finally {
                             sweptBatch.add(s.id)
                             if (sweptCount.incrementAndGet() % 100 == 0) flushSwept()
