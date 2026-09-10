@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+# APK
+*.apk
+*.aab
+# Release keystore (restored in CI from KEYSTORE_BASE64 secret — never commit)
+*.keystore
+*.jks
+*.p12
+# OS
+.DS_Store
+
+# sing-box binary (downloaded by CI)
+app/src/main/jniLibs/arm64-v8a/libsingbox.so
+app/libs/*.aar

@@ -1,0 +1,598 @@
+package com.zenmax.vpn.parser
+
+import android.util.Base64
+import com.zenmax.vpn.data.Server
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+
+/**
+ * Subscription parsing engine.
+ *
+ * Handles:
+ *  - vless://uuid@host:port?query#tag
+ *  - vmess://base64(json)  — JSON fields: ps, add, port, id, aid, net, type, host, path, tls, sni, fp, pbk, sid, spx, alpn
+ *  - trojan://password@host:port?query#tag
+ *  - ss:// SIP002 (base64(method:password)@host:port#tag) + SIP022 plain userinfo fallback
+ *  - hy2:// / hysteria2://auth@host:port?params#tag
+ *  - tuic://uuid:password@host:port?params#tag
+ *  - Subscription container: base64-encoded newline list (V2RayN) or plain URLLine
+ *  - Network fetch with base64 auto-detection
+ *  - Latency test via http://www.gstatic.com/generate_204 (TCP + HTTP)
+ */
+class SubscriptionParser(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+) {
+
+    // ── Public API ──────────────────────────────────────────────
+
+    /**
+     * Parse raw subscription text (already fetched). Auto-detects base64 wrapping.
+     */
+    fun parseContent(raw: String): List<Server> {
+        val text = raw.trim()
+        if (text.isEmpty()) return emptyList()
+
+        // Try base64 decode detection: only use decoded if it looks like a real subscription (contains :// and has multiple lines or is longer)
+        val decoded = tryBase64Decode(text)
+        val candidate = if (decoded != null && containsShareLink(decoded) && decoded.length > 50 && decoded.contains("://")) decoded else text
+
+        // Split into lines, parse each
+        val lines = candidate.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+
+        // If only one line but contains no scheme separator, maybe it's still a single link
+        if (lines.isEmpty() && candidate.contains("://")) {
+            return listOfNotNull(parseLine(candidate.trim()))
+        }
+
+        val parsed = lines.mapNotNull { parseLine(it) }
+        val filtered = parsed
+        if (filtered.size != parsed.size) {
+            android.util.Log.i("SubscriptionParser", "Filtered ${parsed.size - filtered.size} fake/info nodes")
+        }
+        return filtered
+    }
+
+    /**
+     * Parse a single share link into a [Server] entity. Returns null on unsupported / malformed.
+     */
+    fun parseLine(line: String): Server? {
+        val trimmed = line.trim()
+        return when {
+            trimmed.startsWith("vmess://", ignoreCase = true) -> parseVmess(trimmed)
+            trimmed.startsWith("vless://", ignoreCase = true) -> parseVless(trimmed)
+            trimmed.startsWith("trojan://", ignoreCase = true) -> parseTrojan(trimmed)
+            trimmed.startsWith("ss://", ignoreCase = true) -> parseSs(trimmed)
+            trimmed.startsWith("hysteria2://", ignoreCase = true) -> parseHysteria2(trimmed)
+            trimmed.startsWith("hy2://", ignoreCase = true) -> parseHysteria2(trimmed)
+            trimmed.startsWith("tuic://", ignoreCase = true) -> parseTuic(trimmed)
+            else -> null
+        }
+    }
+
+    /**
+     * Fetch subscription URL and parse. Handles base64-encoded V2RayN format.
+     * Sets a known UA to avoid provider filtering.
+     */
+    suspend fun fetchAndParse(url: String): Result<List<Server>> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "v2rayN/6.50")
+                .header("Accept", "*/*")
+                .get()
+                .build()
+            val resp = client.newCall(request).execute()
+            if (!resp.isSuccessful) {
+                return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
+            }
+            val body = resp.body?.string() ?: return@withContext Result.failure(Exception("Empty response"))
+            resp.close()
+            Result.success(parseContent(body))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ── Latency ─────────────────────────────────────────────────
+
+    /**
+     * Latency probe via http://www.gstatic.com/generate_204
+     * Returns latency in ms, or -1 on failure. Uses a lightweight GET.
+     */
+    suspend fun testGenerate204(
+        httpClient: OkHttpClient = client,
+        timeoutMs: Long = 5000
+    ): Int = withContext(Dispatchers.IO) {
+        val probeClient = httpClient.newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs + 1000, TimeUnit.MILLISECONDS)
+            .build()
+        val req = Request.Builder()
+            .url("http://www.gstatic.com/generate_204")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        val start = System.nanoTime()
+        try {
+            val resp = probeClient.newCall(req).execute()
+            val elapsed = ((System.nanoTime() - start) / 1_000_000).toInt()
+            val ok = resp.code == 204 || resp.code == 200
+            resp.close()
+            if (ok) elapsed else -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    /**
+     * @deprecated Fake-positive path — raw TCP connect without protocol handshake.
+     * Produces low ping for dead Reality/VLESS servers (positive fake). DO NOT USE
+     * for auto-connect or successRate. Use Repository.verifyAndProof / ProbeCoreRunner.
+     * Kept only for legacy import path, will be removed in 1.1.0.
+     */
+    @Deprecated("Tunnel-only probe required — use ProbeCoreRunner", level = DeprecationLevel.WARNING)
+    suspend fun testLatency(host: String, port: Int, timeoutMs: Long = 3000): Int =
+        withContext(Dispatchers.IO) {
+            val start = System.nanoTime()
+            try {
+                Socket().use { sock ->
+                    sock.connect(java.net.InetSocketAddress(host, port.coerceIn(1, 65535)), timeoutMs.toInt())
+                }
+                ((System.nanoTime() - start) / 1_000_000).toInt().coerceAtLeast(1)
+            } catch (_: Exception) {
+                0
+            }
+        }
+
+    /**
+     * @deprecated Fake-positive batch — see testLatency deprecation.
+     */
+    @Deprecated("Tunnel-only probe required", level = DeprecationLevel.WARNING)
+    suspend fun testLatencies(
+        servers: List<Server>,
+        timeoutMs: Long = 3000
+    ): Map<Long, Int> = withContext(Dispatchers.IO) {
+        servers.map { server ->
+            async {
+                val lat = testLatency(server.host, server.port, timeoutMs)
+                server.id to lat
+            }
+        }.awaitAll().toMap()
+    }
+
+    // ── Protocol parsers ────────────────────────────────────────
+
+    private fun parseVmess(uri: String): Server? {
+        // vmess://base64(json)
+        val b64 = uri.substringAfter("://").trim()
+        if (b64.isEmpty()) return null
+        val jsonStr = try {
+            val decoded = base64DecodeToString(b64) ?: return null
+            decoded
+        } catch (_: Exception) { return null }
+
+        return try {
+            val o = JSONObject(jsonStr)
+            val host = o.optString("add", "").ifEmpty { return null }
+            val port = o.optString("port", "443").toIntOrNull() ?: 443
+            val rawTag = o.optString("ps", "$host:$port").ifEmpty { "$host:$port" }
+            val rawDecoded = if (rawTag.contains("%")) decodeTag(rawTag) else rawTag
+            val tag = sanitizeTag(rawDecoded, "$host:$port")
+            Server(
+                protocol = Server.PROTOCOL_VMESS,
+                name = tag,
+                host = host,
+                port = port,
+                uuid = o.optString("id", ""),
+                alterId = o.optString("aid", "0").toIntOrNull() ?: 0,
+                network = o.optString("net", "tcp").ifEmpty { "tcp" },
+                headerType = o.optString("type", "none"),
+                hostHeader = o.optString("host", "").ifEmpty { null },
+                path = o.optString("path", "").ifEmpty { null },
+                security = o.optString("tls", "").ifEmpty { "none" },
+                sni = o.optString("sni", "").ifEmpty { o.optString("host", "").ifEmpty { null } },
+                alpn = o.optString("alpn", "").ifEmpty { null },
+                fingerprint = o.optString("fp", "").ifEmpty { null },
+                publicKey = sanitizeRealityKey(o.optString("pbk", "")),
+                shortId = o.optString("sid", "").ifEmpty { null },
+                spiderX = o.optString("spx", "").ifEmpty { null },
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseVless(uri: String): Server? {
+        // vless://uuid@host:port?params#tag
+        return try {
+            val withoutScheme = uri.substringAfter("://")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
+            val beforeFragment = withoutScheme.substringBefore("#")
+            val queryPart = beforeFragment.substringAfter("?", "")
+            val authorityAndPath = beforeFragment.substringBefore("?")
+            // authority is uuid@host:port
+            val uuid = authorityAndPath.substringBefore("@")
+            val hostPort = authorityAndPath.substringAfter("@")
+            if (uuid.isEmpty() || hostPort.isEmpty()) return null
+            val host = hostPort.substringBefore(":")
+            val port = hostPort.substringAfter(":", "443").substringBefore("/").toIntOrNull() ?: 443
+            val params = parseQuery(queryPart)
+
+            Server(
+                protocol = Server.PROTOCOL_VLESS,
+                name = sanitizeTag(tag, "$host:$port"),
+                host = host,
+                port = port,
+                uuid = uuid,
+                network = params["type"],
+                security = params["security"],
+                sni = params["sni"],
+                fingerprint = params["fp"],
+                publicKey = sanitizeRealityKey(params["pbk"]),
+                shortId = params["sid"],
+                spiderX = params["spx"],
+                flow = params["flow"],
+                encryption = params["encryption"],
+                hostHeader = params["host"],
+                path = params["path"]?.let { URLDecoder.decode(it, "UTF-8") },
+                headerType = params["headerType"] ?: params["type"],
+                alpn = params["alpn"],
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseTrojan(uri: String): Server? {
+        // trojan://password@host:port?params#tag
+        return try {
+            val withoutScheme = uri.substringAfter("://")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
+            val beforeFragment = withoutScheme.substringBefore("#")
+            val queryPart = beforeFragment.substringAfter("?", "")
+            val authority = beforeFragment.substringBefore("?")
+            val password = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
+            val hostPort = authority.substringAfter("@")
+            if (password.isEmpty() || hostPort.isEmpty()) return null
+            val host = hostPort.substringBefore(":")
+            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val params = parseQuery(queryPart)
+
+            Server(
+                protocol = Server.PROTOCOL_TROJAN,
+                name = sanitizeTag(tag, "$host:$port"),
+                host = host,
+                port = port,
+                password = password,
+                uuid = password,
+                sni = params["sni"] ?: params["peer"],
+                network = params["type"],
+                hostHeader = params["host"],
+                path = params["path"]?.let { URLDecoder.decode(it, "UTF-8") },
+                security = params["security"],
+                alpn = params["alpn"],
+                fingerprint = params["fp"],
+                encryption = params["encryption"],
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseSs(uri: String): Server? {
+        // SIP002: ss://base64(method:password)@host:port/?plugin=...#tag
+        // SIP022 / plain: ss://method:password@host:port#tag (userInfo NOT base64)
+        return try {
+            val withoutScheme = uri.substringAfter("://")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
+            val beforeFragment = withoutScheme.substringBefore("#")
+            val queryPart = beforeFragment.substringAfter("?", "")
+            val params = parseQuery(queryPart)
+            val mainPart = beforeFragment.substringBefore("?")
+
+            // mainPart is either base64(method:password)@host:port or method:password@host:port (AEAD-2022)
+            val atIdx = mainPart.lastIndexOf('@')
+            if (atIdx == -1) {
+                // Old single-base64 form: ss://base64(method:password@host:port)
+                val decoded = base64DecodeToString(mainPart) ?: return null
+                // decoded is method:password@host:port
+                val dAt = decoded.lastIndexOf('@')
+                if (dAt == -1) return null
+                val methodPass = decoded.substring(0, dAt)
+                val hostPort = decoded.substring(dAt + 1)
+                val colonIdx = methodPass.indexOf(':')
+                if (colonIdx == -1) return null
+                val method = methodPass.substring(0, colonIdx)
+                val password = methodPass.substring(colonIdx + 1)
+                val host = hostPort.substringBefore(":")
+                val port = hostPort.substringAfter(":", "8388").toIntOrNull() ?: 8388
+                return Server(
+                    protocol = Server.PROTOCOL_SS,
+                    name = sanitizeTag(tag, "$host:$port"),
+                    host = host,
+                    port = port,
+                    method = method,
+                    password = password,
+                    plugin = params["plugin"]?.substringBefore(";"),
+                    pluginOpts = params["plugin"],
+                    rawUri = uri
+                )
+            }
+
+            val userInfo = mainPart.substring(0, atIdx)
+            val hostPort = mainPart.substring(atIdx + 1)
+
+            val host = hostPort.substringBefore(":").substringBefore("/")
+            val port = hostPort.substringAfter(":", "8388").substringBefore("/").toIntOrNull() ?: 8388
+
+            // Try SIP002 base64 decode; fallback to plain SIP022
+            val decoded = base64DecodeToString(userInfo)
+            val (method, password) = if (decoded != null && decoded.contains(":")) {
+                val c = decoded.indexOf(':')
+                decoded.substring(0, c) to decoded.substring(c + 1)
+            } else {
+                // Plain SIP022: URL-decode userInfo
+                val plain = URLDecoder.decode(userInfo, "UTF-8")
+                val c = plain.indexOf(':')
+                if (c == -1) return null
+                plain.substring(0, c) to plain.substring(c + 1)
+            }
+
+            Server(
+                protocol = Server.PROTOCOL_SS,
+                name = sanitizeTag(tag, "$host:$port"),
+                host = host,
+                port = port,
+                method = method,
+                password = password,
+                plugin = params["plugin"]?.substringBefore(";"),
+                pluginOpts = params["plugin"]?.let { URLDecoder.decode(it, "UTF-8") },
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseHysteria2(uri: String): Server? {
+        // hy2:// or hysteria2://auth@host:port?obfs=&obfs-password=&sni=&insecure=&pinSHA256=#tag
+        return try {
+            val withoutScheme = uri.substringAfter("://")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
+            val beforeFragment = withoutScheme.substringBefore("#")
+            val queryPart = beforeFragment.substringAfter("?", "")
+            val authority = beforeFragment.substringBefore("?")
+            val auth = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
+            val hostPort = authority.substringAfter("@")
+            if (hostPort.isEmpty()) return null
+            val host = hostPort.substringBefore(":")
+            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val params = parseQuery(queryPart)
+
+            Server(
+                protocol = if (uri.startsWith("hy2://", ignoreCase = true)) Server.PROTOCOL_HY2 else Server.PROTOCOL_HYSTERIA2,
+                name = sanitizeTag(tag, "$host:$port"),
+                host = host,
+                port = port,
+                password = auth,
+                uuid = auth,
+                obfs = params["obfs"],
+                obfsPassword = params["obfs-password"],
+                sni = params["sni"] ?: params["peer"],
+                insecure = params["insecure"] == "1" || params["insecure"] == "true",
+                pinSHA256 = params["pinSHA256"],
+                alpnOverride = params["alpn"],
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseTuic(uri: String): Server? {
+        // tuic://uuid:password@host:port?congestion_control=&alpn=&sni=&allow_insecure=&udp_relay_mode=#tag
+        return try {
+            val withoutScheme = uri.substringAfter("://")
+            val tag = decodeTag(withoutScheme.substringAfter("#", ""))
+            val beforeFragment = withoutScheme.substringBefore("#")
+            val queryPart = beforeFragment.substringAfter("?", "")
+            val authority = beforeFragment.substringBefore("?")
+            val userInfo = authority.substringBefore("@")
+            val hostPort = authority.substringAfter("@")
+            if (userInfo.isEmpty() || hostPort.isEmpty()) return null
+
+            val uuid: String
+            val password: String
+            val colonIdx = userInfo.indexOf(':')
+            if (colonIdx != -1) {
+                uuid = URLDecoder.decode(userInfo.substring(0, colonIdx), "UTF-8")
+                password = URLDecoder.decode(userInfo.substring(colonIdx + 1), "UTF-8")
+            } else {
+                uuid = URLDecoder.decode(userInfo, "UTF-8")
+                password = ""
+            }
+
+            val host = hostPort.substringBefore(":")
+            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val params = parseQuery(queryPart)
+
+            Server(
+                protocol = Server.PROTOCOL_TUIC,
+                name = sanitizeTag(tag, "$host:$port"),
+                host = host,
+                port = port,
+                uuid = uuid,
+                password = password,
+                congestionControl = params["congestion_control"] ?: params["congestion-control"],
+                alpnOverride = params["alpn"],
+                sni = params["sni"],
+                allowInsecure = params["allow_insecure"] == "1" || params["allow_insecure"] == "true",
+                udpRelayMode = params["udp_relay_mode"],
+                rawUri = uri
+            )
+        } catch (_: Exception) { null }
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────
+
+
+    private fun decodeTag(rawTag: String): String {
+        if (rawTag.isEmpty()) return ""
+        val escaped = rawTag.replace("+", "%2B")
+        return try {
+            URLDecoder.decode(escaped, "UTF-8")
+        } catch (_: Exception) {
+            rawTag
+        }
+    }
+
+    private fun isValidDisplayName(s: String): Boolean {
+        if (s.isEmpty()) return false
+        // Binary garbage like RBSV7FR... with &/&&/{ etc — never a human name
+        if (s.contains("&") || s.contains("{") || s.contains("}") ) return false
+        if (s.length > 16 && !s.contains(" ") && !s.contains("📊") && !s.contains("📅") && s.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$"))) return false
+        // If contains ANY replacement/block char → immediately invalid (binary tag)
+        if (s.contains("�") || s.contains("⬧") || s.contains("\uFFFD") || s.contains("\u25A7")) return false
+        for (ch in s) {
+            val code = ch.code
+            if (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') return false
+            if (code in 0x7F..0x9F) return false
+            if (code == 0x25A7) return false // ⬧
+            if (code == 0xFFFD) return false // �
+        }
+        // Also reject if looks like base64 garbage mixed with binary symbols
+        // Valid names are: letters/digits/Persian/emoji/spaces and -_.()[] etc.
+        // If string contains control-like mix, reject
+        return true
+    }
+
+    private fun sanitizeTag(rawDecoded: String, fallback: String): String {
+        var t = rawDecoded.trim()
+        if (t.isEmpty()) return fallback
+        // Mojibake repair: flag bytes F0 9F 87 xx mis-decoded as ð + control
+        // Try ISO_8859_1 -> UTF-8 first (for control-byte case), then strip ð for emoji case
+        if (t.contains("ð") || t.contains("Ã") || t.contains("Â")) {
+            try {
+                val repaired = String(t.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+                if (repaired.isNotEmpty() && isValidDisplayName(repaired) && repaired.length >= 2) return repaired
+            } catch (_: Exception) {}
+            val stripped = t.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+            if (stripped.length >= 2 && isValidDisplayName(stripped)) return stripped
+            // Fallback stripped even if isValid false but no control
+            val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+            if (cleanedStripped.length >= 2) return cleanedStripped
+        }
+        if (isValidDisplayName(t)) return t
+        // Try base64 decode of the tag (some providers base64 the remark)
+        try {
+            val b64 = t.filterNot { it.isWhitespace() }
+            if (b64.length >= 8 && b64.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                val decoded = try {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    String(bytes, Charsets.UTF_8).trim()
+                } catch (_: Exception) { null }
+                if (decoded != null && isValidDisplayName(decoded) && decoded.length in 2..64) return decoded
+            }
+        } catch (_: Exception) {}
+        // Try ISO-8859-1 -> UTF-8 repair (mojibake like Ã  Ø)
+        try {
+            val repaired = String(t.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+            if (isValidDisplayName(repaired) && repaired.length >= 2) return repaired
+        } catch (_: Exception) {}
+        // Last resort: strip binary chars but keep readable part (Persian/emoji/spaces)
+        val cleaned = t.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+        if (cleaned.length >= 2 && cleaned.any { it.code > 0x20 }) return cleaned
+        // Only if nothing readable remains, fallback to host:port
+        return fallback
+    }
+
+    private fun parseQuery(query: String): Map<String, String> {
+        if (query.isEmpty()) return emptyMap()
+        return query.split("&")
+            .mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq == -1) part to "" else {
+                    val k = URLDecoder.decode(part.substring(0, eq), "UTF-8")
+                    val v = URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                    k to v
+                }
+            }.toMap()
+    }
+
+    private fun base64DecodeToString(b64: String): String? {
+        val s = b64.trim().filterNot { it.isWhitespace() }
+        if (s.isEmpty()) return null
+        // ROOT FIX: android.util.Base64 SKIPS characters outside the selected
+        // alphabet instead of failing, so decoding standard base64 ('+' '/')
+        // with URL_SAFE silently drops them and shifts every following byte —
+        // corrupting the whole subscription (122 lines -> ~34 mangled ones).
+        // Decode with the alphabet the input actually uses; when ambiguous,
+        // decode both ways and keep the result containing the most share links.
+        val hasStd = s.any { it == '+' || it == '/' }
+        val hasUrl = s.any { it == '-' || it == '_' }
+        val flags = ArrayList<Int>(6)
+        if (hasStd) flags.add(Base64.DEFAULT)
+        if (hasUrl) flags.add(Base64.URL_SAFE)
+        flags.add(Base64.DEFAULT)
+        flags.add(Base64.URL_SAFE)
+        flags.add(Base64.DEFAULT or Base64.NO_PADDING or Base64.NO_WRAP)
+        flags.add(Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+        val linkRegex = Regex("(?i)\\b(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic)://")
+        var best: String? = null
+        var bestScore = Float.MIN_VALUE
+        for (f in flags) {
+            try {
+                val text = String(Base64.decode(padBase64(s), f), Charsets.UTF_8)
+                if (text.isEmpty()) continue
+                val links = linkRegex.findAll(text).count()
+                var printable = 0
+                for (ch in text) { val c = ch.code; if ((c in 0x20..0x7E) || c >= 0xA0) printable++ }
+                val score = links * 1000f + printable.toFloat() / text.length
+                if (score > bestScore) { bestScore = score; best = text }
+            } catch (_: Exception) {}
+        }
+        return best
+    }
+
+    private fun padBase64(s: String): String {
+        // Add missing padding; also strip whitespace/newlines
+        val clean = s.filterNot { it.isWhitespace() }
+        val rem = clean.length % 4
+        return if (rem == 0) clean else clean + "=".repeat(4 - rem)
+    }
+
+    private fun tryBase64Decode(s: String): String? {
+        // Heuristic: if string looks like base64 and decodes to text with share links, accept it
+        val trimmed = s.trim()
+        if (trimmed.length < 20) return null
+        // Must be plausible base64 chars only (allow whitespace/newlines)
+        val stripped = trimmed.filterNot { it.isWhitespace() }
+        if (!stripped.matches(Regex("^[A-Za-z0-9+/_-]+=*\$"))) return null
+        return base64DecodeToString(stripped)
+    }
+
+    private fun containsShareLink(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("vmess://") || lower.contains("vless://") ||
+            lower.contains("trojan://") || lower.contains("ss://") ||
+            lower.contains("hysteria2://") || lower.contains("hy2://") ||
+            lower.contains("tuic://")
+    }
+
+    private fun sanitizeRealityKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val v = raw.trim()
+        if (v.length < 20) return null
+        if (v.equals("enabled", ignoreCase = true) || v.equals("true", ignoreCase = true) || v == "1") return null
+        return v
+    }
+}
