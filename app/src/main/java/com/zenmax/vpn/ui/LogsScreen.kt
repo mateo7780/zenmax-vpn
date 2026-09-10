@@ -7,10 +7,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
@@ -106,6 +108,11 @@ fun LogsScreen() {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        "نمای لحظه‌ای — برای به‌روزرسانی Refresh بزنید",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Refresh
@@ -193,16 +200,18 @@ fun LogsScreen() {
                 Text("No logs yet.\nConnect to VPN to see logs.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0D1117))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(entries) { entry ->
-                    LogLine(entry)
+            SelectionContainer {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0D1117))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(entries) { entry ->
+                        LogLine(entry)
+                    }
                 }
             }
         }
@@ -211,6 +220,7 @@ fun LogsScreen() {
 
 @Composable
 private fun LogLine(entry: LogCollector.Entry) {
+    var expanded by remember { mutableStateOf(false) }
     val color = when (entry.level) {
         "E" -> Color(0xFFFF6B6B)
         "W" -> Color(0xFFFFD93D)
@@ -223,8 +233,8 @@ private fun LogLine(entry: LogCollector.Entry) {
         fontSize = 11.sp,
         fontFamily = FontFamily.Monospace,
         lineHeight = 14.sp,
-        maxLines = 4,
+        maxLines = if (expanded) Int.MAX_VALUE else 4,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(vertical = 1.dp)
+        modifier = Modifier.padding(vertical = 1.dp).clickable { expanded = !expanded }
     )
 }

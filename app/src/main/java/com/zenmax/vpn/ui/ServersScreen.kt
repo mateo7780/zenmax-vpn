@@ -27,7 +27,7 @@ import com.zenmax.vpn.viewmodel.VpnViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel()) {
+fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel(), onNavigateToProfiles: () -> Unit = {}) {
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
@@ -84,6 +84,8 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                     Text("No servers imported.", style = MaterialTheme.typography.titleMedium)
                     Text("Add a subscription profile first.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onNavigateToProfiles) { Text("افزودن پروفایل") }
                 }
             }
         } else {
@@ -99,7 +101,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("⚡ Auto — Best Server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("ON") }
                                 }
                                 Text(
@@ -133,7 +135,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("مرتب‌سازی بر اساس پینگ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("Sort by ping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     if (sortByPing) "Lowest ping first • Untested last" else "Default order",
                                     style = MaterialTheme.typography.bodySmall,
@@ -154,7 +156,11 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
         }
     }
     confirmDelete?.let { s ->
-        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?") },
+        // isSelected also marks the connected server: Home publishes every
+        // connect (manual + auto) via selectServer(), so selected ⟺ current.
+        // UI-only guard: same dialog, same delete call, extended text.
+        val hitsCurrent = s.isSelected
+        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?" + if (hitsCurrent) "\nاتصال فعلی قطع می‌شود." else "") },
             confirmButton = { TextButton(onClick = { vm.deleteServer(s); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }

@@ -109,6 +109,9 @@ fun HomeScreen(
     // Permission-grant signal: launcher can't call checkAndConnect directly
     // (local forward refs), so it bumps this and the effect below runs it.
     var permissionGrantNonce by remember { mutableStateOf(0) }
+    // Manual-tap guard: dead (latencyMs==0) / never-tested (latencyMs==-1)
+    // target asks first via dialog below; connect logic itself unchanged.
+    var pendingManualTarget by remember { mutableStateOf<com.zenmax.vpn.data.Server?>(null) }
 
     // Declared before openVpnOrPermission (local vals can't forward-ref).
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -314,6 +317,10 @@ fun HomeScreen(
                 routeNoServer()
                 return
             }
+            if (target.latencyMs == 0 || target.latencyMs == -1) {
+                pendingManualTarget = target
+                return
+            }
             startVpnService(target)
             return
         }
@@ -423,15 +430,15 @@ fun HomeScreen(
         Text("ZenMax VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         val statusText = when (vpnState) {
             is VpnViewModel.VpnState.Connected -> "Connected"
-            is VpnViewModel.VpnState.Switching -> "Connected"
+            is VpnViewModel.VpnState.Switching -> "در حال جابه‌جایی…"
             is VpnViewModel.VpnState.Connecting -> "Connecting..."
             is VpnViewModel.VpnState.Disconnecting -> "Disconnecting..."
-            is VpnViewModel.VpnState.Failed -> "Failed"
+            is VpnViewModel.VpnState.Failed -> "ناموفق بود: ${vpnState.msg}"
             else -> "Disconnected"
         }
         val statusColor = when (vpnState) {
             is VpnViewModel.VpnState.Connected -> MaterialTheme.colorScheme.primary
-            is VpnViewModel.VpnState.Switching -> MaterialTheme.colorScheme.primary
+            is VpnViewModel.VpnState.Switching -> MaterialTheme.colorScheme.tertiary
             is VpnViewModel.VpnState.Connecting, is VpnViewModel.VpnState.Disconnecting -> MaterialTheme.colorScheme.secondary
             is VpnViewModel.VpnState.Failed -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -453,9 +460,9 @@ fun HomeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
                         Column {
-                            Text("Auto-Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { fastestName(it) + " • ${it.latencyMs}ms" } ?: "Fastest server will be selected")
+                                if (autoEnabled) (fastestReachable?.let { fastestName(it) + " • " + latencyLabel(it.latencyMs) } ?: "سرور سالمی نیست — Connect بزن تا دوباره تست شود")
                                 else "Off — manual selection",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -484,6 +491,21 @@ fun HomeScreen(
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(effectiveName ?: "") }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
+                pendingManualTarget?.let { pending ->
+                    val fastest = fastestReachable
+                    AlertDialog(
+                        onDismissRequest = { pendingManualTarget = null },
+                        title = { Text("اتصال به این سرور؟") },
+                        text = { Text("این سرور تست نشده/مرده است، وصل بشم؟") },
+                        confirmButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (fastest != null) TextButton(onClick = { pendingManualTarget = null; startVpnService(fastest) }) { Text("به‌جای آن سریع‌ترین سالم") }
+                                TextButton(onClick = { pendingManualTarget = null; startVpnService(pending) }) { Text("وصل شو") }
+                            }
+                        },
+                        dismissButton = { TextButton(onClick = { pendingManualTarget = null }) { Text("لغو") } }
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
                     Text(
@@ -495,18 +517,11 @@ fun HomeScreen(
                 // (address line stays clean). Value is live: servers flow
                 // updates whenever the core re-pings (free signal, no cost).
                 val livePing = servers.firstOrNull { it.id == effectiveServer?.id }?.latencyMs
-                if (effectiveServer != null && livePing != null && livePing > 0) {
+                // Unified legend (labels only): untested "—", dead "failed" —
+                // never hidden silently.
+                if (effectiveServer != null && livePing != null) {
                     Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AssistChip(
-                            onClick = {},
-                            enabled = false,
-                            label = { Text("${livePing}ms", style = MaterialTheme.typography.labelSmall) },
-                            colors = AssistChipDefaults.assistChipColors(
-                                disabledLabelColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                    }
+                    Badge(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) { Text(latencyLabel(livePing), style = MaterialTheme.typography.labelSmall) }
                 }
                 Text(
                     if (autoEnabled && untested) "Tap Connect to test & auto-connect"
@@ -566,6 +581,6 @@ fun HomeScreen(
         Spacer(Modifier.height(16.dp))
         OutlinedButton(onClick = onNavigateToProfiles, modifier = Modifier.fillMaxWidth()) { Text("Manage Profiles & Servers") }
         Spacer(Modifier.weight(1f))
-        Text("Build ${com.zenmax.vpn.BuildConfig.VERSION_NAME} (${com.zenmax.vpn.BuildConfig.VERSION_CODE}) • gvisor MTU 1280", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Build ${com.zenmax.vpn.BuildConfig.VERSION_NAME} (${com.zenmax.vpn.BuildConfig.VERSION_CODE}) • gvisor MTU ${AppSettings.getMtu(ctx)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

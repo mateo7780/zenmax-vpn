@@ -46,7 +46,7 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
     data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Logs, Screen.Settings)
+val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen.Logs, Screen.Settings)
 
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
@@ -278,7 +278,7 @@ fun AppNavHost(
             )
         }
         composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm, onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
-        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm) }
+        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm, onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }) }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }
     }

@@ -187,7 +187,7 @@ fun SettingsScreen() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Auto-Connect — fastest server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
                             "When enabled, Connect automatically picks the fastest server (lowest ping). Updated after each test.",
                             style = MaterialTheme.typography.bodySmall,
@@ -242,7 +242,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Aggressive mode (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Turn on only during heavy censorship — each connection is 50-200ms slower but bypasses strong DPI. Leave off in normal conditions.",
+                                "فقط وقتی اختلال شدید است روشن کنید: هر اتصال را کمی کندتر (۵۰ تا ۲۰۰ میلی‌ثانیه) ولی مقاوم‌تر می‌کند. در حالت عادی خاموش بماند. با گزینه‌های ضدفیلتر دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -264,7 +264,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("DPI Bypass (Cloudflare trick)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Raw TLS (no uTLS fingerprint) + common cipher list, no fragment at all, applied to ALL servers. Overrides per-link fp. Reality untouched.",
+                                "اتصال را شبیه اتصال‌های معمولی نشان می‌دهد تا فیلترینگ متوجه آن نشود؛ روی همه سرورها اعمال می‌شود. با گزینه‌های دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -286,7 +286,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Clean handshake (diagnosis)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Pure-Go ClientHello: no uTLS, no extra ciphers, no fragment. For networks that kill evasion signatures (test profile, default off).",
+                                "ساده‌ترین شکل اتصال بدون هیچ ترفندی، فقط برای تست و عیب‌یابی؛ وقتی روشن کنید که شبکه ترفندهای دیگر را خراب می‌کند. تغییر آن از اتصال بعدی اعمال می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -308,7 +308,7 @@ fun SettingsScreen() {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Record fragment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Splits the TLS handshake into records — hides SNI from cheap DPI, costs a little speed. Off by default since 1.1.22 (some carriers RST-kill fragmented handshakes).",
+                                "پیام اول اتصال را تکه‌تکه می‌فرستد تا فیلترهای ساده متوجه نشوند؛ کمی سرعت کم می‌شود و بعضی اپراتورها چنین اتصالی را قطع می‌کنند. با گزینه‌های دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -323,13 +323,13 @@ fun SettingsScreen() {
                     }
                     Divider()
                     Text(
-                        "Defaults: all off (plain fast handshake). Turn on only what your network forces: aggressive for heavy censorship, bypass for TLS-mimicking resistance, clean for networks that kill evasion signatures.",
+                        "پیش‌فرض: همه خاموش (سریع‌ترین حالت). فقط چیزی را روشن کنید که شبکه شما لازم دارد؛ این گزینه‌ها با هم هم‌پوشانی دارند و تغییر آن‌ها از اتصال بعدی اعمال می‌شود.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (aggressive) {
                         Text(
-                            "Active — first connection will be slower",
+                            "فعال — اتصال بعدی کمی کندتر وصل می‌شود",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -351,10 +351,10 @@ fun SettingsScreen() {
                     )
                     Slider(
                         value = mtu.toFloat(),
-                        onValueChange = { mtu = it.toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX) },
+                        onValueChange = { mtu = it.toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX); AppSettings.setMtu(ctx, mtu) },
                         onValueChangeFinished = { AppSettings.setMtu(ctx, mtu) },
                         valueRange = SingBoxManager.MTU_MIN.toFloat()..SingBoxManager.MTU_MAX.toFloat(),
-                        steps = 21
+                        steps = 219
                     )
                 }
             }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -108,6 +111,7 @@ fun ProfilesScreen(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
+                    IconButton(onClick = onNavigateToServers) { Icon(Icons.Filled.List, contentDescription = "سرورها") }
                     if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
                         IconButton(onClick = {
                             val sel = servers.firstOrNull { it.isSelected } ?: return@IconButton
@@ -117,7 +121,7 @@ fun ProfilesScreen(
                                 kotlinx.coroutines.delay(200) // let expansion recompose
                                 flatIndexOfSelected(expanded)?.let { listState.animateScrollToItem(it) }
                             }
-                        }) { Text("🎯") }
+                        }) { Text("🎯", modifier = Modifier.semantics { contentDescription = "پرش به سرور فعال" }) }
                     }
                     if (isProbing) {
                         FilledTonalButton(onClick = { profilesVm.cancelProbe() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("× لغو") }
@@ -249,19 +253,18 @@ fun ProfilesScreen(
         EditProfileDialog(profile = p, onDismiss = { editTarget = null }, onConfirm = { n, u -> profilesVm.updateProfile(p, newName = n, newUrl = u); editTarget = null })
     }
     confirmDelete?.let { p ->
-        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
+        // UI-only guard: same dialog, same delete call — warn only when the
+        // profile holds the selected (= connected, see ServersScreen) server.
+        val holdsCurrent = servers.any { it.profileId == p.id && it.isSelected }
+        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?" + if (holdsCurrent) "\nاتصال فعلی قطع می‌شود." else "") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }
 }
 
 @Composable
 private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
-    val latencyStr = when {
-        isTesting -> "…"
-        server.latencyMs > 0 -> "${server.latencyMs}ms"
-        server.latencyMs == 0 -> "failed"
-        else -> "—"
-    }
+    // Unified legend (labels only): testing "…", untested "—", dead "failed".
+    val latencyStr = if (isTesting) "…" else latencyLabel(server.latencyMs)
     ElevatedCard(
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface

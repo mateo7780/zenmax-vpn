@@ -151,6 +151,6 @@ fun latencyColor(latencyMs: Int): Color = when {
 
 fun latencyLabel(latencyMs: Int): String = when {
     latencyMs < 0 -> "—"
-    latencyMs == 0 -> "timeout"
+    latencyMs == 0 -> "failed"
     else -> "${latencyMs}ms"
 }
