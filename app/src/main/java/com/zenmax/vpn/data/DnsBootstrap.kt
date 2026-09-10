@@ -93,10 +93,11 @@ object DnsBootstrap {
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
     private fun clientFor(p: Provider): OkHttpClient = clients.getOrPut(p.id) {
         OkHttpClient.Builder()
-            .dns { hn: String ->
-                if (hn == p.host && p.pinIp != p.host) listOf(InetAddress.getByName(p.pinIp))
-                else Dns.SYSTEM.lookup(hn)
-            }
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname == p.host && p.pinIp != p.host) listOf(InetAddress.getByName(p.pinIp))
+                    else Dns.SYSTEM.lookup(hostname)
+            })
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
             .readTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
