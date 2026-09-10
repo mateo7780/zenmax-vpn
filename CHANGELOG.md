@@ -3,6 +3,12 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.26] - 2026-09-10
+
+### Changed — استثنای QUIC برای یوتیوب
+
+- QUIC همچنان همه‌جا بسته است، به‌جز دامنه‌های ویدیوی گوگل (googlevideo/youtube/ytimg/ggpht) که به proxy می‌روند. جایی که UDP سالمه پرواز می‌کند، جایی که نیست خودِ اپ یوتیوب برمی‌گردد روی TCP.
+
 ## [1.1.25] - 2026-09-09
 
 ### Changed — آیکون ZENMAX + امضای release واقعی

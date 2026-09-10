@@ -392,6 +392,16 @@ class SingBoxManager(private val context: Context) {
                     put("protocol", "dns")
                     put("action", "hijack-dns")
                 })
+                // YouTube exception: QUIC allowed ONLY for Google video domains.
+                // Where UDP works it flies (QUIC); where it doesn't, YouTube
+                // apps race/fall back to TCP by themselves. Everything else
+                // stays TCP-forced below.
+                put(JSONObject().apply {
+                    put("domain_suffix", JSONArray(listOf("googlevideo.com", "youtube.com", "ytimg.com", "ggpht.com")))
+                    put("protocol", "quic")
+                    put("action", "route")
+                    put("outbound", "proxy")
+                })
                 // Block QUIC (UDP 443) — forces browsers onto TCP where tunnel
                 // throughput is much better (Karing does the same).
                 put(JSONObject().apply {
