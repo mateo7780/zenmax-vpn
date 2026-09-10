@@ -52,14 +52,18 @@ object DnsBootstrap {
     val ADGUARD = Provider(PROVIDER_ADGUARD, "dns.adguard-dns.com", "94.140.14.14")
     val KNOWN: Map<String, Provider> = listOf(CLOUDFLARE, GOOGLE, QUAD9, ADGUARD).associateBy { it.id }
 
-    fun custom(url: String): Provider? = try {
-        val u = url.trim().toHttpUrlOrNull() ?: return null
-        if (u.scheme != "https") return null
-        val p = u.encodedPath.ifEmpty { "/dns-query" }
-        // Custom has no pinned IP (unknown) — provider hostname itself goes
-        // through system DNS. Documented limitation, still better than UDP/53.
-        Provider(PROVIDER_CUSTOM, u.host, u.host, p)
-    } catch (_: Exception) { null }
+    fun custom(url: String): Provider? {
+        return try {
+            val u = url.trim().toHttpUrlOrNull() ?: return null
+            if (u.scheme != "https") return null
+            val p = u.encodedPath.ifEmpty { "/dns-query" }
+            // Custom has no pinned IP (unknown) — provider hostname itself goes
+            // through system DNS. Documented limitation, still better than UDP/53.
+            Provider(PROVIDER_CUSTOM, u.host, u.host, p)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun getProviderId(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -89,7 +93,7 @@ object DnsBootstrap {
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
     private fun clientFor(p: Provider): OkHttpClient = clients.getOrPut(p.id) {
         OkHttpClient.Builder()
-            .dns { hn ->
+            .dns { hn: String ->
                 if (hn == p.host && p.pinIp != p.host) listOf(InetAddress.getByName(p.pinIp))
                 else Dns.SYSTEM.lookup(hn)
             }
