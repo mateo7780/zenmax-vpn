@@ -463,7 +463,7 @@ fun HomeScreen(
                         Column {
                             Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { fastestName(it) + " • " + latencyLabel(it.latencyMs) } ?: "سرور سالمی نیست — Connect بزن تا دوباره تست شود")
+                                if (autoEnabled) (fastestReachable?.let { fastestName(it) + " • " + latencyLabel(it.latencyMs) } ?: "سرور سالمی نیست — «وصل شو» را بزن تا دوباره تست شود")
                                 else "Off — manual selection",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -499,12 +499,19 @@ fun HomeScreen(
                         title = { Text("اتصال به این سرور؟") },
                         text = { Text("این سرور تست نشده/مرده است، وصل بشم؟") },
                         confirmButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // All actions in ONE slot: AlertDialog lays confirm +
+                            // dismiss side-by-side, so a full-width Column here
+                            // would starve a separate dismiss button.
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.End
+                            ) {
                                 if (fastest != null) TextButton(onClick = { pendingManualTarget = null; startVpnService(fastest) }) { Text("به‌جای آن سریع‌ترین سالم") }
                                 TextButton(onClick = { pendingManualTarget = null; startVpnService(pending) }) { Text("وصل شو") }
+                                TextButton(onClick = { pendingManualTarget = null }) { Text("لغو") }
                             }
                         },
-                        dismissButton = { TextButton(onClick = { pendingManualTarget = null }) { Text("لغو") } }
+                        dismissButton = null
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -542,7 +549,7 @@ fun HomeScreen(
                     }
                 }
                 Text(
-                    if (autoEnabled && untested) "برای تست و اتصال خودکار Connect بزن"
+                    if (autoEnabled && untested) "برای تست و اتصال خودکار، «وصل شو» را بزن"
                     else effectiveServer?.let { it.address + " (" + it.protocol + ")" } ?: "Add a subscription profile to get servers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -98,18 +98,15 @@ fun LogsScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                // Weighted: the 5 action buttons always keep their space, even
+                // on narrow screens (unweighted, the long texts pushed Delete off).
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Logs (${entries.size})",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
                         "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "نمای لحظه‌ای — برای به‌روزرسانی Refresh بزنید",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -194,6 +191,17 @@ fun LogsScreen() {
                 }
             }
         }
+        // Snapshot notice as its own thin strip (kept OUT of the header so the
+        // 5 action buttons always fit on narrow screens) — pure Persian, no
+        // mid-sentence Latin (bidi scramble).
+        Text(
+            "نمای لحظه‌ای — دکمه تازه‌سازی بالا را بزنید",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+        )
 
         if (entries.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

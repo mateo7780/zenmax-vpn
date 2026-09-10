@@ -241,7 +241,7 @@ private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDele
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (s.isFakeInfo()) Text("Info — not connectable", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                if (s.isFakeInfo()) Text("Info", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -105,7 +105,7 @@ class Repository(
         if (result.isFailure) return@withContext Result.failure(result.exceptionOrNull()!!)
 
         val rawServers = result.getOrNull() ?: emptyList()
-        val servers = rawServers.filterNot { it.isFakeInfo() }
+        val servers = rawServers
 
         // Empty fetch must NOT wipe existing servers + syncMeta.
         if (servers.isEmpty()) return@withContext Result.failure(
@@ -149,7 +149,7 @@ class Repository(
         content: String,
         profileId: Long = 0
     ): List<Server> = withContext(Dispatchers.IO) {
-        val parsed = parser.parseContent(content).filterNot { it.isFakeInfo() }
+        val parsed = parser.parseContent(content)
         if (parsed.isEmpty()) return@withContext emptyList()
         val toInsert = parsed.map { it.copy(profileId = profileId) }
         serverDao.insertAll(toInsert)
