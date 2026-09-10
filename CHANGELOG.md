@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.34] - 2026-09-10
+
+### Added — دستور تک‌سروره، این بار gated (فقط لینک دستور‌دار)
+
+- ساب‌های تقویت‌شده (PattNG-style: `fp=unsafe|none` + `fm=` + `cs=`) حالا دستور خودشان را می‌گیرند: Raw تک‌سروره، فرگمنت force، cipher از لینک. سوییچ‌ها لازم نیست.
+- لینک‌های ساده دقیقاً مثل قبل می‌مانند (تغییر صفر) — سرعت 1.1.17 حفظ می‌شود. Reality دست‌نخورده.
+
 ## [1.1.33] - 2026-09-10
 
 ### Added — سوییچ QUIC + انتخاب DNS + بوت‌استرپ DoH

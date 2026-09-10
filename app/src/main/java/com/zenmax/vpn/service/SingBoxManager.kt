@@ -602,6 +602,68 @@ class SingBoxManager(private val context: Context) {
         return f
     }
 
+    /**
+     * Go-known TLS 1.2 cipher names accepted from a link's `cs=` param.
+     * DPI_CIPHERS plus the SHA256-CBC pair from the proxy-builder recipe and
+     * the RSA GCM pair. TLS 1.3 names are NOT configurable in Go/sing-box
+     * (always on) and are dropped.
+     */
+    private val GO_TLS12_CIPHERS: Set<String> = (DPI_CIPHERS + listOf(
+        "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
+        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+        "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        "TLS_RSA_WITH_AES_256_GCM_SHA384"
+    )).toSet()
+
+    /** Per-link enhancement recipe (proxy-builder `cs`/`fm`/`fp` params). */
+    data class TlsRecipe(
+        val forceRaw: Boolean = false,
+        val forceFragment: Boolean = false,
+        val ciphers: List<String>? = null,
+    )
+
+    fun hasRecipe(rawUri: String, fp: String): Boolean {
+        val r = recipeOf(rawUri, fp)
+        return r.forceRaw || r.forceFragment || r.ciphers != null
+    }
+
+    /**
+     * Derive the enhancement recipe from the original link: `fp=unsafe|none`
+     * means Raw (no uTLS — same intent as the recipe), `fm=` present forces
+     * fragment (closest sing-box translation of the Xray mask), `cs=`
+     * supplies cipher_suites (TLS 1.2 subset only). No migration needed —
+     * rawUri is already stored on every server.
+     */
+    private fun recipeOf(rawUri: String, fp: String): TlsRecipe {
+        val forceRaw = fp.equals("unsafe", ignoreCase = true) || fp.equals("none", ignoreCase = true)
+        if (rawUri.isEmpty()) return TlsRecipe(forceRaw = forceRaw)
+        var forceFragment = false
+        var ciphers: List<String>? = null
+        try {
+            val q = rawUri.substringAfter("?", "").substringBefore("#", "")
+            if (q.contains("=")) {
+                for (part in q.split("&")) {
+                    val eq = part.indexOf("=")
+                    if (eq <= 0) continue
+                    val value = try {
+                        java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                    } catch (_: Exception) { part.substring(eq + 1) }
+                    when (part.substring(0, eq).lowercase()) {
+                        "fm" -> if (value.isNotBlank()) forceFragment = true
+                        "cs" -> {
+                            val picked = value.split(":").map { it.trim() }
+                                .filter { it in GO_TLS12_CIPHERS }.distinct()
+                            if (picked.isNotEmpty()) ciphers = picked
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            LogCollector.w(TAG, "recipe parse failed: ${e.message}")
+        }
+        return TlsRecipe(forceRaw, forceFragment, ciphers)
+    }
+
     private fun JSONObject.addTls(s: VpnServer, force: Boolean, defaultAlpn: String? = null, enableFragment: Boolean = false, enableDpiBypass: Boolean = false) {
         val rawPk = s.publicKey.trim()
         val isValidPk = rawPk.length >= 20 && !rawPk.equals("enabled", ignoreCase = true) && !rawPk.equals("true", ignoreCase = true) && !rawPk.equals("1", ignoreCase = true)
@@ -633,24 +695,39 @@ class SingBoxManager(private val context: Context) {
                     // RST-kill evasion artifacts pass a clean Raw handshake.
                     put("cipher_suites", JSONArray(DPI_CIPHERS))
                 } else {
+                    // Link's own recipe (PattNG-style enhanced subs: fp=unsafe|none,
+                    // fm=, cs=): applies even with all switches OFF. Plain links
+                    // without a recipe behave EXACTLY as before (zero change).
+                    val recipe = recipeOf(s.rawUri, s.fingerprint)
+                    val linkRecipe = recipe.forceRaw || recipe.forceFragment || recipe.ciphers != null
                     // Sanitized — an unknown fp (e.g. Xray `unsafe`) fails
                     // checkConfig for the whole config, not just this server.
                     val fp = sanitizeFp(s.fingerprint, "android")
-                    put("utls", JSONObject().apply {
-                        put("enabled", true)
-                        put("fingerprint", fp)
-                    })
-                    // record_fragment is opt-in (standalone toggle, aggressive,
-                    // or bypass). Splitting helps against SNI-classification
-                    // throttling, but evasion artifacts got RST-killed on some
-                    // carriers — default is a plain fast handshake.
-                    val recFrag = try {
-                        isRecordFragmentEnabled(context)
-                    } catch (_: Exception) { false }
-                    if (enableFragment || recFrag) {
-                        put("record_fragment", true)
+                    if (linkRecipe && recipe.forceRaw) {
+                        // fp=unsafe|none on this link: Raw for exactly this server.
+                        put("cipher_suites", JSONArray(recipe.ciphers ?: DPI_CIPHERS))
+                        if (recipe.forceFragment) {
+                            put("record_fragment", true)
+                            put("fragment", true)
+                        }
+                    } else {
+                        put("utls", JSONObject().apply {
+                            put("enabled", true)
+                            put("fingerprint", fp)
+                        })
+                        if (linkRecipe && recipe.ciphers != null) put("cipher_suites", JSONArray(recipe.ciphers))
+                        // record_fragment is opt-in (standalone toggle, aggressive,
+                        // bypass) — or forced by this link's own fm= mask.
+                        // Splitting helps against SNI-classification throttling,
+                        // but evasion artifacts got RST-killed on some carriers.
+                        val recFrag = try {
+                            isRecordFragmentEnabled(context)
+                        } catch (_: Exception) { false }
+                        if (enableFragment || recFrag || (linkRecipe && recipe.forceFragment)) {
+                            put("record_fragment", true)
+                        }
+                        if (enableFragment || (linkRecipe && recipe.forceFragment)) put("fragment", true)
                     }
-                    if (enableFragment) put("fragment", true)
                 }
             }
             if (reality) {
