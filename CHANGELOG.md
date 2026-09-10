@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.35] - 2026-09-11
+
+### Fixed — cipherهای ناشناس sing-box کل تکه را می‌کشت
+
+- لاگ میدانی: `cs=` لینک اسم‌هایی داشت که sing-box نمی‌شناسد (SHA256-CBC) و یک مقدار بد کل کانفیگ تکه را می‌انداخت (0/47). حالا فقط اسم‌های تست‌شده قبول می‌شوند.
+- sanitize بی‌خود برای سرورهای Raw لاگ نمی‌ریزد.
+
 ## [1.1.34] - 2026-09-10
 
 ### Added — دستور تک‌سروره، این بار gated (فقط لینک دستور‌دار)

@@ -603,17 +603,13 @@ class SingBoxManager(private val context: Context) {
     }
 
     /**
-     * Go-known TLS 1.2 cipher names accepted from a link's `cs=` param.
-     * DPI_CIPHERS plus the SHA256-CBC pair from the proxy-builder recipe and
-     * the RSA GCM pair. TLS 1.3 names are NOT configurable in Go/sing-box
-     * (always on) and are dropped.
+     * Cipher names accepted from a link's `cs=` param. ONLY names proven
+     * against sing-box checkConfig (DPI_CIPHERS) — sing-box rejects several
+     * Go-valid names (e.g. the SHA256-CBC pair), and ONE bad value kills the
+     * WHOLE multi-outbound chunk (seen in field log 1.1.34). TLS 1.3 names
+     * are NOT configurable in Go/sing-box (always on) and are dropped.
      */
-    private val GO_TLS12_CIPHERS: Set<String> = (DPI_CIPHERS + listOf(
-        "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
-        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
-        "TLS_RSA_WITH_AES_128_GCM_SHA256",
-        "TLS_RSA_WITH_AES_256_GCM_SHA384"
-    )).toSet()
+    private val GO_TLS12_CIPHERS: Set<String> = DPI_CIPHERS.toSet()
 
     /** Per-link enhancement recipe (proxy-builder `cs`/`fm`/`fp` params). */
     data class TlsRecipe(
@@ -702,7 +698,8 @@ class SingBoxManager(private val context: Context) {
                     val linkRecipe = recipe.forceRaw || recipe.forceFragment || recipe.ciphers != null
                     // Sanitized — an unknown fp (e.g. Xray `unsafe`) fails
                     // checkConfig for the whole config, not just this server.
-                    val fp = sanitizeFp(s.fingerprint, "android")
+                    // (Only evaluated when utls is actually used below —
+                    // Raw-recipe servers never reach sanitizeFp, no log spam.)
                     if (linkRecipe && recipe.forceRaw) {
                         // fp=unsafe|none on this link: Raw for exactly this server.
                         put("cipher_suites", JSONArray(recipe.ciphers ?: DPI_CIPHERS))
@@ -711,6 +708,7 @@ class SingBoxManager(private val context: Context) {
                             put("fragment", true)
                         }
                     } else {
+                        val fp = sanitizeFp(s.fingerprint, "android")
                         put("utls", JSONObject().apply {
                             put("enabled", true)
                             put("fingerprint", fp)
