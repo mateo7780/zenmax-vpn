@@ -79,7 +79,7 @@ class Repository(
     private suspend fun dialProviders(): List<DnsBootstrap.Provider> = try {
         val c = context
         if (c != null) DnsBootstrap.dialProviders(c) else listOf(DnsBootstrap.CLOUDFLARE)
-    } catch (_: Exception) { listOf(DnsBootstrap.CLOUDFLARE) }─
+    } catch (_: Exception) { listOf(DnsBootstrap.CLOUDFLARE) }
 
     suspend fun getServer(id: Long): Server? = withContext(Dispatchers.IO) { serverDao.getById(id) }
     suspend fun getAllServers(): List<Server> = withContext(Dispatchers.IO) { serverDao.getAll() }
