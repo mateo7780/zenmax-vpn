@@ -611,6 +611,13 @@ class ProbeCoreRunner(private val context: Context) {
         return json
     }
     /** Probe input — decoupled from the DB layer. */
+    /** Verify outcome: liveness + proof bytes + error + latency sample (ms) for cards. */
+    data class VerifyOutcome(
+        val ok: Boolean,
+        val bytes: Long,
+        val error: String?,
+        val delayMs: Int,
+    )
     data class ProbeTarget(
         val serverId: Long,
         val name: String,
@@ -891,7 +898,7 @@ class ProbeCoreRunner(private val context: Context) {
         target: ProbeTarget,
         url: String = "https://speed.cloudflare.com/__down?bytes=32768",
         maxBytes: Int = 32 * 1024,
-    ): Quadruple<Boolean, Long, String?, Int> = withContext(Dispatchers.IO) {
+    ): VerifyOutcome = withContext(Dispatchers.IO) {
         val socksPort = allocatePort()
         val config = buildProbeConfig(listOf(target), socksPort)
         val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
@@ -928,7 +935,7 @@ class ProbeCoreRunner(private val context: Context) {
                 }
                 if (!verified) {
                     if (verr == null) verr = "timeout/RST"
-                    return@useVerify Quadruple(false, 0L, verr, 0)
+                    return@useVerify VerifyOutcome(false, 0L, verr, 0)
                 }
                 // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
                 val t0 = System.currentTimeMillis()
@@ -936,7 +943,7 @@ class ProbeCoreRunner(private val context: Context) {
                 try {
                     val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
                     okClient.newCall(req).execute().use { resp ->
-                        val body = resp.body ?: return@useVerify Quadruple(true, 0L, null, verifyMs)
+                        val body = resp.body ?: return@useVerify VerifyOutcome(true, 0L, null, verifyMs)
                         val buf = ByteArray(16 * 1024)
                         while (read < maxBytes) {
                             ensureActive()
@@ -947,9 +954,9 @@ class ProbeCoreRunner(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
-                    return@useVerify Quadruple(true, 0L, null, verifyMs)
+                    return@useVerify VerifyOutcome(true, 0L, null, verifyMs)
                 }
-                Quadruple(true, read, null, verifyMs)
+                VerifyOutcome(true, read, null, verifyMs)
             }
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
