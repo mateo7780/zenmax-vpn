@@ -49,7 +49,17 @@ jobs:
           echo "libbox.aar size: $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") bytes"
           if [ $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") -lt 10000000 ]; then echo "libbox.aar too small, download failed"; exit 1; fi
 
-      - name: Build release APK (shrunk, debug-signed)
+      - name: Restore release keystore (or fall back to debug key)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/app/zenmax-release.keystore"; echo "release keystore restored"; else echo "no keystore secret — debug signing fallback"; fi
+
+      - name: Build release APK (release-signed when keystore present)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload APK artifact

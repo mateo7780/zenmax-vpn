@@ -13,8 +13,8 @@ android {
         applicationId = "com.zenmax.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 130
-        versionName = "1.1.24"
+        versionCode = 131
+        versionName = "1.1.25"
         // Build identity: short git SHA baked at build time so exported logs
         // are attributable to the exact build under test.
         buildConfigField("String", "GIT_SHA", "\"" + providers.exec {
@@ -49,14 +49,36 @@ android {
         }
     }
 
+    signingConfigs {
+        // Real release key (removes the Play Protect "unknown developer/debug"
+        // stigma of debug-signed APKs). CI restores app/zenmax-release.keystore
+        // from the KEYSTORE_BASE64 secret; passwords come from env. Without the
+        // file/passwords the build falls back to the debug key (local dev).
+        // NOTE: switching debug→release signature forces ONE clean reinstall
+        // for existing users (Android rejects signature changes as updates).
+        create("releaseKey") {
+            storeFile = file(System.getenv("KEYSTORE_PATH") ?: "zenmax-release.keystore")
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS") ?: "zenmax"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
-            // Shrunk + compressed, but signed with the debug key so it installs
-            // exactly like the old debug APKs (no reinstall, same signature).
+            // Shrunk + compressed. Signed with the release key when present
+            // (CI), otherwise debug key (local dev — same as before).
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            val ksFile = file(System.getenv("KEYSTORE_PATH") ?: "zenmax-release.keystore")
+            signingConfig = if (ksFile.exists() && !System.getenv("KEYSTORE_PASSWORD").isNullOrEmpty()) {
+                println("Signing release with RELEASE key")
+                signingConfigs.getByName("releaseKey")
+            } else {
+                println("Signing release with DEBUG key (no keystore configured)")
+                signingConfigs.getByName("debug")
+            }
         }
         debug { isDebuggable = true }
     }

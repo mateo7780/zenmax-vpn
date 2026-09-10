@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.25] - 2026-09-09
+
+### Changed — آیکون ZENMAX + امضای release واقعی
+
+- آیکون لانچر از لوگوی ZENMAX (سپر، ۱۱۳KB) — جایگزین آیکون پیش‌فرض سیستم.
+- بیلد release حالا با کلید release امضا می‌شود (قبلاً debug) — هشدار Play Protect کم می‌شود. توجه: چون امضا عوض شده، کاربران فعلی **یک بار reinstall تمیز** لازم دارند (آپدیت مستقیم رد می‌شود).
+
 ## [1.1.24] - 2026-09-09
 
 ### Changed — bypass بدون هیچ فرگمنتی
