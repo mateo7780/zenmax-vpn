@@ -3,6 +3,13 @@
 All notable changes to ZenMax VPN are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.31] - 2026-09-10
+
+### Fixed — کارت پینگ کوچک + آپدیت بعد تست تکی
+
+- کارت پینگ هوم کوچک شد: فقط عدد (قبلاً کارت بزرگ بود).
+- تست تکی حالا عدد کارت را عوض می‌کند (هوم و پروفایلز): نمونه verify در DB نوشته می‌شود (بدون دوباره‌شماری امتیاز). علت باگ: مسیر موفق latency نمی‌نوشت، فقط fail می‌نوشت.
+
 ## [1.1.30] - 2026-09-10
 
 ### Changed — برگرداندن سرورهای اطلاعاتی + فیکس به‌هم‌ریختگی UI

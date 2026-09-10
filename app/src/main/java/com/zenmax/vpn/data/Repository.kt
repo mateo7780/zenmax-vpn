@@ -666,7 +666,7 @@ class Repository(
         try {
             val s = serverDao.getById(serverId) ?: return@withContext false to 0L
             val nowV = System.currentTimeMillis()
-            val (verified, bytes, verr) = ProbeCoreRunner(ctx).verifyAndProof(targetOf(s))
+            val (verified, bytes, verr, delayMs) = ProbeCoreRunner(ctx).verifyAndProof(targetOf(s))
             if (!verified) {
                 if (verr != null && isTimeoutish(verr)) {
                     LogCollector.i("Repository", "verifyAndProof $serverId timeout-only — neutral, rate untouched")
@@ -678,9 +678,14 @@ class Repository(
                 }
                 return@withContext false to 0L
             }
-            // Single win: this path measures no fresh latency sample (no delayMs),
-            // so the stale s.latencyMs stamp is left untouched.
+            // Single win: write the verify sample to the card (touchLatency does
+            // NOT touch success-rate counters — recordOutcome below already scored,
+            // updateProbeResult here would double-count). Only with proof bytes:
+            // reachable-but-no-traffic must not look alive-fresh.
             try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
+            if (bytes > 0 && delayMs > 0) {
+                try { serverDao.touchLatency(serverId, delayMs, nowV, "verify-single") } catch (_: Exception) {}
+            }
             LogCollector.i("Repository", "verifyAndProof $serverId: verified + $bytes proof bytes on one core")
             true to bytes
         } catch (e: CancellationException) { throw e } catch (e: Exception) {

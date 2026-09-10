@@ -520,8 +520,8 @@ fun HomeScreen(
                         effectiveName ?: "No server selected",
                         style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
                 }
-                // Selected-server latency: big tappable card. Tap = manual
-                // single test (result flows back via DB, same as Servers rows).
+                // Selected-server latency: compact number only, tap to re-ping
+                // (result flows back via DB touchLatency, same as rows).
                 // Value is live: servers flow updates on every re-ping.
                 val livePing = servers.firstOrNull { it.id == effectiveServer?.id }?.latencyMs
                 val manualTesting = effectiveServer?.id?.let { singleTestingIds.contains(it) } == true
@@ -529,24 +529,15 @@ fun HomeScreen(
                 // never hidden silently.
                 if (effectiveServer != null && livePing != null) {
                     Spacer(Modifier.height(4.dp))
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth().clickable {
+                    Text(
+                        if (manualTesting) "در حال تست…"
+                        else latencyLabel(livePing),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable {
                             if (!manualTesting) serversVm.testSingleServer(effectiveServer.id)
                         }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("پینگ", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                if (manualTesting) "در حال تست…"
-                                else latencyLabel(livePing),
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                        }
-                    }
+                    )
                 }
                 Text(
                     if (autoEnabled && untested) "برای تست و اتصال خودکار، «وصل شو» را بزن"

@@ -891,7 +891,7 @@ class ProbeCoreRunner(private val context: Context) {
         target: ProbeTarget,
         url: String = "https://speed.cloudflare.com/__down?bytes=32768",
         maxBytes: Int = 32 * 1024,
-    ): Triple<Boolean, Long, String?> = withContext(Dispatchers.IO) {
+    ): Quadruple<Boolean, Long, String?, Int> = withContext(Dispatchers.IO) {
         val socksPort = allocatePort()
         val config = buildProbeConfig(listOf(target), socksPort)
         val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
@@ -907,14 +907,18 @@ class ProbeCoreRunner(private val context: Context) {
             useVerify(context, config) {
                 delay(300) // let core settle
                 // Step 1 (verify): single quick sample, same as deepInspect sec-1.
+                // Timed: doubles as the latency sample for single-test cards.
                 val (_, durl, expect) = DEEP_URLS[0]
                 var verified = false
                 var verr: String? = null
+                var verifyMs = 0
                 try {
+                    val tV = System.currentTimeMillis()
                     val req = okhttp3.Request.Builder().url(durl).header("User-Agent", "Mozilla/5.0").build()
                     val resp = okClient.newCall(req).execute()
                     val code = resp.code
                     resp.close()
+                    verifyMs = (System.currentTimeMillis() - tV).toInt()
                     if (code == expect) verified = true else verr = "http $code"
                 } catch (e: Exception) {
                     var err = e.message?.take(120) ?: e.toString().take(120)
@@ -924,7 +928,7 @@ class ProbeCoreRunner(private val context: Context) {
                 }
                 if (!verified) {
                     if (verr == null) verr = "timeout/RST"
-                    return@useVerify Triple(false, 0L, verr)
+                    return@useVerify Quadruple(false, 0L, verr, 0)
                 }
                 // Step 2 (proof): same download as fetchViaProxy, same SOCKS core.
                 val t0 = System.currentTimeMillis()
@@ -932,7 +936,7 @@ class ProbeCoreRunner(private val context: Context) {
                 try {
                     val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").header("Range", "bytes=0-${maxBytes - 1}").build()
                     okClient.newCall(req).execute().use { resp ->
-                        val body = resp.body ?: return@useVerify Triple(true, 0L, null)
+                        val body = resp.body ?: return@useVerify Quadruple(true, 0L, null, verifyMs)
                         val buf = ByteArray(16 * 1024)
                         while (read < maxBytes) {
                             ensureActive()
@@ -943,9 +947,9 @@ class ProbeCoreRunner(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     LogCollector.e(TAG, "verifyAndProof proof failed: ${e.message}")
-                    return@useVerify Triple(true, 0L, null)
+                    return@useVerify Quadruple(true, 0L, null, verifyMs)
                 }
-                Triple(true, read, null)
+                Quadruple(true, read, null, verifyMs)
             }
         } finally {
             try { okClient.dispatcher.executorService.shutdown() } catch (_: Exception) {}
