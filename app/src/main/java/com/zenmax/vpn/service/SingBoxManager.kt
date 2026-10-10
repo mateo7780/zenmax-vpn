@@ -41,10 +41,7 @@ class SingBoxManager(private val context: Context) {
 
     enum class Protocol { VMESS, VLESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD }
 
-    /**
-     * Full server descriptor — every field needed to build a complete outbound.
-     * Serialized as JSON into the service Intent so nothing is lost en route.
-     */
+    /** Full server descriptor — every field needed to build a complete outbound. */
     data class VpnServer(
         val name: String,
         val address: String,
@@ -77,54 +74,7 @@ class SingBoxManager(private val context: Context) {
         // tuic
         val congestionControl: String = "",
         val udpRelayMode: String = "",
-        val rawUri: String = ""
-    ) {
-        fun toJson(): JSONObject = JSONObject().apply {
-            put("name", name); put("address", address); put("port", port)
-            put("protocol", protocol.name)
-            put("uuid", uuid); put("password", password); put("method", method)
-            put("network", network); put("headerType", headerType)
-            put("hostHeader", hostHeader); put("path", path)
-            put("tls", tls); put("sni", sni); put("insecure", insecure)
-            put("alpn", alpn); put("fingerprint", fingerprint)
-            put("publicKey", publicKey); put("shortId", shortId); put("flow", flow)
-            put("alterId", alterId); put("security", security)
-            put("obfs", obfs); put("obfsPassword", obfsPassword)
-            put("congestionControl", congestionControl); put("udpRelayMode", udpRelayMode)
-            put("rawUri", rawUri)
-        }
-
-        companion object {
-            fun fromJson(o: JSONObject): VpnServer = VpnServer(
-                name = o.optString("name", "server"),
-                address = o.optString("address", ""),
-                port = o.optInt("port", 443),
-                protocol = try { Protocol.valueOf(o.optString("protocol", "VMESS")) } catch (_: Exception) { Protocol.VMESS },
-                uuid = o.optString("uuid", ""),
-                password = o.optString("password", ""),
-                method = o.optString("method", ""),
-                network = o.optString("network", "tcp"),
-                headerType = o.optString("headerType", ""),
-                hostHeader = o.optString("hostHeader", ""),
-                path = o.optString("path", ""),
-                tls = o.optBoolean("tls", false),
-                sni = o.optString("sni", ""),
-                insecure = o.optBoolean("insecure", false),
-                alpn = o.optString("alpn", ""),
-                fingerprint = o.optString("fingerprint", ""),
-                publicKey = o.optString("publicKey", ""),
-                shortId = o.optString("shortId", ""),
-                flow = o.optString("flow", ""),
-                alterId = o.optInt("alterId", 0),
-                security = o.optString("security", "auto"),
-                obfs = o.optString("obfs", ""),
-                obfsPassword = o.optString("obfsPassword", ""),
-                congestionControl = o.optString("congestionControl", ""),
-                udpRelayMode = o.optString("udpRelayMode", ""),
-                rawUri = o.optString("rawUri", "")
-            )
-        }
-    }
+    )
 
     /**
      * Build sing-box config JSON for the given server.

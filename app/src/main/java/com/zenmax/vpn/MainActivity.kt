@@ -13,11 +13,10 @@ import com.zenmax.vpn.ui.ZenMaxTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as ZenMaxApplication
         setContent {
             ZenMaxTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    NavigationRoot(app)
+                    NavigationRoot()
                 }
             }
         }

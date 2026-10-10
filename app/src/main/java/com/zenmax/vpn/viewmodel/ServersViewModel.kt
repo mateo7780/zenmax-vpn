@@ -9,28 +9,21 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 class ServersViewModel(app: Application) : AndroidViewModel(app) {
-    private val db = (app as ZenMaxApplication).database
-    private val serverDao = db.serverDao()
+    private val repository = (app as ZenMaxApplication).repository
 
     // فقط سرورهای پروفایل‌های فعال — غیرفعال‌ها از لیست حذف می‌شوند
-    val servers: StateFlow<List<Server>> = serverDao.observeAllEnabled()
+    val servers: StateFlow<List<Server>> = repository.observeEnabledServers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun deleteServer(server: Server) {
-        viewModelScope.launch { serverDao.delete(server) }
+        viewModelScope.launch { repository.deleteServer(server.id) }
     }
 
     fun selectServer(server: Server) {
-        viewModelScope.launch {
-            serverDao.clearSelection()
-            serverDao.selectById(server.id)
-        }
+        viewModelScope.launch { repository.selectServer(server.id) }
     }
 
     fun testLatency(server: Server) {
-        viewModelScope.launch {
-            val fake = (50..600).random()
-            serverDao.updateLatency(server.id, fake, System.currentTimeMillis())
-        }
+        viewModelScope.launch { repository.testLatency(server.id) }
     }
 }

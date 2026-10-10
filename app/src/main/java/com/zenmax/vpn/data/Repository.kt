@@ -1,6 +1,7 @@
 package com.zenmax.vpn.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.parser.SubscriptionParser
@@ -28,6 +29,7 @@ class Repository(
 
     fun observeProfiles(): Flow<List<Profile>> = profileDao.observeAll()
     fun observeServers(): Flow<List<Server>> = serverDao.observeAll()
+    fun observeEnabledServers(): Flow<List<Server>> = serverDao.observeAllEnabled()
     fun observeServersByProfile(profileId: Long): Flow<List<Server>> = serverDao.observeByProfile(profileId)
     fun observeSelected(): Flow<Server?> = serverDao.observeSelected()
 
@@ -41,6 +43,10 @@ class Repository(
     }
 
     suspend fun updateProfile(profile: Profile) = withContext(Dispatchers.IO) { profileDao.update(profile) }
+
+    suspend fun setProfileEnabled(profileId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
+        profileDao.setEnabled(profileId, enabled)
+    }
 
     suspend fun deleteProfile(profileId: Long) = withContext(Dispatchers.IO) {
         // Room CASCADE handles servers, but also delete explicitly for clarity.
@@ -56,15 +62,38 @@ class Repository(
     suspend fun getAllServers(): List<Server> = withContext(Dispatchers.IO) { serverDao.getAll() }
     suspend fun getServersByProfile(profileId: Long): List<Server> = withContext(Dispatchers.IO) { serverDao.getByProfile(profileId) }
 
-    suspend fun addServer(server: Server): Long = withContext(Dispatchers.IO) { serverDao.insert(server) }
-
-    suspend fun deleteServer(serverId: Long) = withContext(Dispatchers.IO) {
-        serverDao.getById(serverId)?.let { serverDao.delete(it) }
+    suspend fun addServer(server: Server): Long = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val profileId = server.profileId.takeIf { it > 0 } ?: manualProfileId()
+            val id = serverDao.insert(server.copy(profileId = profileId))
+            profileDao.updateServerCount(profileId, serverDao.countByProfile(profileId))
+            id
+        }
     }
 
-    suspend fun selectServer(serverId: Long) = withContext(Dispatchers.IO) { serverDao.selectById(serverId) }
+    suspend fun deleteServer(serverId: Long) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val server = serverDao.getById(serverId) ?: return@withTransaction
+            serverDao.delete(server)
+            profileDao.updateServerCount(server.profileId, serverDao.countByProfile(server.profileId))
+        }
+    }
+
+    suspend fun selectServer(serverId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (serverDao.getById(serverId) == null) false
+        else {
+            serverDao.selectById(serverId)
+            true
+        }
+    }
     suspend fun getSelectedServer(): Server? = withContext(Dispatchers.IO) { serverDao.getSelected() }
     suspend fun getFastestServer(): Server? = withContext(Dispatchers.IO) { serverDao.getFastestReachable() ?: serverDao.getFastest() }
+
+    suspend fun selectFastestReachableForProfile(profileId: Long): Server? = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            serverDao.getFastestReachableByProfile(profileId)?.also { serverDao.selectById(it.id) }
+        }
+    }
 
     // ── Subscription sync ───────────────────────────────────────
 
@@ -78,14 +107,16 @@ class Repository(
         profileId: Long? = null,
         profileName: String? = null
     ): Result<List<Server>> = withContext(Dispatchers.IO) {
-        val result = parser.fetchAndParse(url)
-        if (result.isFailure) return@withContext Result.failure(result.exceptionOrNull()!!)
-
-        val servers = result.getOrNull() ?: emptyList()
+        val servers = parser.fetchAndParse(url).getOrElse { error ->
+            return@withContext Result.failure(error)
+        }
 
         // Resolve or create profile
         val pid: Long = when {
-            profileId != null -> profileId
+            profileId != null -> profileDao.getById(profileId)?.id
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Profile $profileId does not exist")
+                )
             else -> {
                 val existing = profileDao.getByUrl(url)
                 if (existing != null) existing.id else profileDao.insert(
@@ -115,13 +146,17 @@ class Repository(
      */
     suspend fun importRawContent(
         content: String,
-        profileId: Long = 0
+        profileId: Long? = null
     ): List<Server> = withContext(Dispatchers.IO) {
         val parsed = parser.parseContent(content)
         if (parsed.isEmpty()) return@withContext emptyList()
-        val toInsert = parsed.map { it.copy(profileId = profileId) }
-        serverDao.insertAll(toInsert)
-        serverDao.getByProfile(profileId).ifEmpty { toInsert }
+        db.withTransaction {
+            val targetProfileId = profileId ?: manualProfileId()
+            val toInsert = parsed.map { it.copy(profileId = targetProfileId) }
+            serverDao.insertAll(toInsert)
+            profileDao.updateServerCount(targetProfileId, serverDao.countByProfile(targetProfileId))
+            serverDao.getByProfile(targetProfileId)
+        }
     }
 
     // ── Latency (tunnel-only urlTest — no cold TCP fallback) ───────────
@@ -221,37 +256,8 @@ class Repository(
             for (chunk in servers.chunked(CHUNK)) {
                 // per-chunk spinner — never mark 2000 servers as testing at once
                 serverDao.setTesting(chunk.map { it.id })
-                val targets = chunk.map { s ->
-                    ProbeCoreRunner.ProbeTarget(
-                        serverId = s.id,
-                        name = s.name,
-                        host = s.host,
-                        port = s.port,
-                        protocol = s.normalizedProtocol,
-                        uuid = s.uuid ?: "",
-                        password = s.password ?: s.uuid ?: "",
-                        method = s.method ?: "",
-                        network = s.network ?: "tcp",
-                        headerType = s.headerType ?: "",
-                        hostHeader = s.hostHeader ?: "",
-                        path = s.path ?: "",
-                        tls = (s.security?.lowercase() == "tls" || s.security?.lowercase() == "reality"),
-                        sni = s.sni ?: "",
-                        insecure = s.insecure || s.allowInsecure,
-                        alpn = s.alpnOverride ?: s.alpn ?: "",
-                        fingerprint = s.fingerprint ?: "",
-                        publicKey = s.publicKey ?: "",
-                        shortId = s.shortId ?: "",
-                        flow = s.flow ?: "",
-                        alterId = s.alterId,
-                        security = s.method?.takeIf { it.isNotEmpty() } ?: "auto",
-                        obfs = s.obfs ?: "",
-                        obfsPassword = s.obfsPassword ?: "",
-                        congestionControl = s.congestionControl ?: "",
-                        udpRelayMode = s.udpRelayMode ?: "",
-                    )
-                }
-                val outcomes = runner.probe(targets)
+                val targets = chunk.map(ProbeCoreRunner.ProbeTarget::fromServer)
+                val outcomes = runner.probe(targets, timeoutMs)
                 for (o in outcomes) {
                     serverDao.updateProbeResult(
                         o.serverId, o.delayMs, System.currentTimeMillis(), "probe-core"
@@ -285,20 +291,16 @@ class Repository(
     private fun extractHost(url: String): String =
         try { url.toHttpUrlOrNull()?.host ?: url } catch (_: Exception) { url }
 
-    companion object {
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
-    }
-}
+    /** Every persisted server needs a valid foreign-key owner, including pasted links. */
+    private suspend fun manualProfileId(): Long =
+        profileDao.getByUrl(MANUAL_PROFILE_URL)?.id ?: profileDao.insert(
+            Profile(name = MANUAL_PROFILE_NAME, url = MANUAL_PROFILE_URL)
+        )
 
-// Extension to allow Room withTransaction without extra dependency
-private suspend fun AppDatabase.withTransaction(block: suspend () -> Unit) {
-    // Use Room's transaction via runInTransaction; wrap suspend by blocking.
-    val db = openHelper.writableDatabase
-    db.beginTransaction()
-    try {
-        block()
-        db.setTransactionSuccessful()
-    } finally {
-        db.endTransaction()
+    companion object {
+        private const val MANUAL_PROFILE_NAME = "Manual servers"
+        private const val MANUAL_PROFILE_URL = "manual://local"
+
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
     }
 }

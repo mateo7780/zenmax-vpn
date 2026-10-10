@@ -21,58 +21,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.log.LogCollector
-import java.net.URLDecoder
-import com.zenmax.vpn.service.SingBoxManager
+import com.zenmax.vpn.service.VpnConnectionPhase
+import com.zenmax.vpn.service.VpnConnectionState
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ServersViewModel
 
-private fun displayNameHome(s: com.zenmax.vpn.data.Server): String {
-    val n = s.name.trim()
-    if (n.isEmpty()) return s.address
-    val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
-        n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
-        n.any { it.code in 0x7F..0x9F } || (n.length > 16 && !n.contains(" ") && n.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$")))
-    if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
-        try {
-            val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧") && repaired.all { it.code >= 0x20 && it.code !in 0x7F..0x9F }) return repaired
-        } catch (_: Exception) {}
-        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
-        val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
-        if (cleanedStripped.length >= 2) return cleanedStripped
-        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
-    }
-    if (!looksGarbled) return n
-    val raw = s.rawUri
-    if (raw.contains("#")) {
-        val rawTag = raw.substringAfter("#")
-        if (rawTag.isNotEmpty()) {
-            try {
-                val escaped = rawTag.replace("+", "%2B")
-                val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
-                if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧")) {
-                    if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
-                        try {
-                            val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
-                            val asStr = String(b, Charsets.UTF_8).trim()
-                            if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
-                        } catch (_: Exception) {}
-                    }
-                    if (decoded.contains("Ã") || decoded.contains("Â")) {
-                        try {
-                            val repaired = String(decoded.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
-                            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
-                        } catch (_: Exception) {}
-                    }
-                    return decoded
-                }
-            } catch (_: Exception) {}
-        }
-    }
-    val cleaned = n.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
-    if (cleaned.length >= 2) return cleaned
-    return s.address
-}
 @Composable
 fun HomeScreen(
     onNavigateToServers: () -> Unit = {},
@@ -80,7 +33,9 @@ fun HomeScreen(
 ) {
     var showFullName by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
-    var isConnected by remember { mutableStateOf(false) }
+    val vpnStatus by VpnConnectionState.status.collectAsState()
+    val isConnected = vpnStatus.phase == VpnConnectionPhase.CONNECTING ||
+        vpnStatus.phase == VpnConnectionPhase.CONNECTED
     val servers by serversVm.servers.collectAsState()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
@@ -89,69 +44,19 @@ fun HomeScreen(
     val fastestAny = remember(servers) { servers.minByOrNull { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs } }
     val effectiveServer = if (autoEnabled) (fastestReachable ?: fastestAny ?: selected) else selected
 
-    fun toVpnServer(s: com.zenmax.vpn.data.Server): SingBoxManager.VpnServer {
-        val proto = when (s.normalizedProtocol.lowercase()) {
-            "vless" -> SingBoxManager.Protocol.VLESS
-            "vmess" -> SingBoxManager.Protocol.VMESS
-            "trojan" -> SingBoxManager.Protocol.TROJAN
-            "ss", "shadowsocks" -> SingBoxManager.Protocol.SHADOWSOCKS
-            "hysteria2" -> SingBoxManager.Protocol.HYSTERIA2
-            "tuic" -> SingBoxManager.Protocol.TUIC
-            "wireguard", "wg" -> SingBoxManager.Protocol.WIREGUARD
-            else -> SingBoxManager.Protocol.VMESS
-        }
-        val security = s.security?.lowercase().orEmpty()
-        val isTls = security == "tls" || security == "reality" ||
-            s.publicKey?.isNotEmpty() == true ||
-            proto == SingBoxManager.Protocol.TROJAN ||
-            proto == SingBoxManager.Protocol.HYSTERIA2 ||
-            proto == SingBoxManager.Protocol.TUIC
-        return SingBoxManager.VpnServer(
-            name = s.name,
-            address = s.host,
-            port = s.port,
-            protocol = proto,
-            uuid = s.uuid ?: "",
-            password = s.password ?: "",
-            method = s.method ?: "",
-            network = s.network ?: "tcp",
-            headerType = s.headerType ?: "",
-            hostHeader = s.hostHeader ?: "",
-            path = s.path ?: "",
-            tls = isTls,
-            sni = s.sni ?: s.hostHeader ?: "",
-            insecure = s.insecure || s.allowInsecure,
-            alpn = s.alpnOverride ?: s.alpn ?: "",
-            fingerprint = s.fingerprint ?: "",
-            publicKey = s.publicKey ?: "",
-            shortId = s.shortId ?: "",
-            flow = s.flow ?: "",
-            alterId = s.alterId,
-            security = s.method?.takeIf { proto == SingBoxManager.Protocol.VMESS && it.isNotEmpty() } ?: "auto",
-            obfs = s.obfs ?: "",
-            obfsPassword = s.obfsPassword ?: "",
-            congestionControl = s.congestionControl ?: "",
-            udpRelayMode = s.udpRelayMode ?: "",
-            rawUri = s.rawUri
-        )
-    }
-
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
         LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
-        val vpnServer = toVpnServer(server)
-        val intent = ZenVpnService.connectIntent(ctx, vpnServer)
+        val intent = ZenVpnService.connectIntent(ctx, server.id)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(ctx, intent)
             } else {
                 ctx.startService(intent)
             }
-            isConnected = true
             LogCollector.i("HomeScreen", "VPN service started successfully")
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
             Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
-            isConnected = false
         }
     }
 
@@ -171,7 +76,6 @@ fun HomeScreen(
         } else {
             LogCollector.w("HomeScreen", "VPN permission DENIED by user")
             Toast.makeText(ctx, "VPN permission denied", Toast.LENGTH_SHORT).show()
-            isConnected = false
         }
     }
 
@@ -184,7 +88,6 @@ fun HomeScreen(
             LogCollector.e("HomeScreen", "disconnect startService failed: ${e.message}")
             ctx.stopService(ZenVpnService.disconnectIntent(ctx))
         }
-        isConnected = false
     }
 
     fun checkAndConnect() {
@@ -224,7 +127,12 @@ fun HomeScreen(
         Spacer(Modifier.height(12.dp))
         Text("ZenMax VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Text(
-            if (isConnected) "Connected" else "Disconnected",
+            when (vpnStatus.phase) {
+                VpnConnectionPhase.CONNECTING -> "Connecting"
+                VpnConnectionPhase.CONNECTED -> "Connected"
+                VpnConnectionPhase.FAILED -> "Connection failed"
+                VpnConnectionPhase.DISCONNECTED -> "Disconnected"
+            },
             style = MaterialTheme.typography.titleMedium,
             color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -247,7 +155,7 @@ fun HomeScreen(
                         Column {
                             Text("⚡ اتوکانکت", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                if (autoEnabled) (fastestReachable?.let { displayNameHome(it) + " • ${it.latencyMs}ms" } ?: "سریع‌ترین سرور انتخاب می‌شود")
+                                if (autoEnabled) (fastestReachable?.let { it.displayName() + " • ${it.latencyMs}ms" } ?: "سریع‌ترین سرور انتخاب می‌شود")
                                 else "خاموش — سرور انتخابی دستی",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -269,10 +177,10 @@ fun HomeScreen(
         }
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(displayNameHome(effectiveServer)) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
+                if (showFullName && effectiveServer != null) AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(effectiveServer.displayName()) }, confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("AUTO") }
-                    Text(effectiveServer?.let { displayNameHome(it) } ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
+                    Text(effectiveServer?.displayName() ?: "No server selected", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { if (effectiveServer != null) showFullName = true })
                 }
                 Text(
                     effectiveServer?.let { it.address + " (" + it.protocol + ")" + (if (it.latencyMs >= 0) " • ${it.latencyMs}ms" else "") } ?: "Add a subscription profile to get servers",

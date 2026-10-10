@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import androidx.annotation.RequiresApi
 import com.zenmax.vpn.log.LogCollector
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -18,7 +19,6 @@ import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefixIterator
-import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
@@ -52,7 +52,6 @@ class LibboxRunner(
 
     companion object {
         private const val TAG = "LibboxRunner"
-        private const val CONFIG_FILE = "sing-box-config.json"
     }
 
     private var commandServer: CommandServer? = null
@@ -60,7 +59,6 @@ class LibboxRunner(
     private var commandClientConnected = false
     private var tunPfd: android.os.ParcelFileDescriptor? = null
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var libboxInitialized = false
 
     /** Live snapshot of outbound delays, updated by the core via writeOutbounds. */
     private val _outbounds = kotlinx.coroutines.flow.MutableStateFlow<List<OutboundInfo>>(emptyList())
@@ -153,9 +151,6 @@ class LibboxRunner(
             LogCollector.w(TAG, "Already running")
             return
         }
-        val configFile = java.io.File(context.filesDir, CONFIG_FILE)
-        configFile.writeText(configJson)
-        LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} bytes)")
         try {
             ensureInitialized()
             // Validate config before native start — prevents SIGSEGV on bad uuid/json
@@ -164,7 +159,7 @@ class LibboxRunner(
                 LogCollector.d(TAG, "checkConfig OK")
             } catch (e: Exception) {
                 LogCollector.e(TAG, "checkConfig FAILED: ${e.message}", e)
-                LogCollector.e(TAG, "Bad config: ${configJson.take(2000)}")
+                LogCollector.e(TAG, "Invalid sing-box config (${configJson.length} bytes); content redacted")
                 throw e
             }
             if (commandServer == null) {
@@ -200,26 +195,7 @@ class LibboxRunner(
     fun isRunning(): Boolean = running.get()
 
     private fun ensureInitialized() {
-        if (libboxInitialized) return
-        val basePath = context.filesDir.absolutePath
-        val workingPath = context.getExternalFilesDir(null)?.absolutePath ?: basePath
-        try { java.io.File(workingPath).mkdirs() } catch (_: Exception) {}
-        val tempPath = context.cacheDir.absolutePath
-        try {
-            val options = SetupOptions().apply {
-                setBasePath(basePath)
-                setWorkingPath(workingPath)
-                setTempPath(tempPath)
-                setFixAndroidStack(true)
-                setDebug(true)
-            }
-            Libbox.setup(options)
-            libboxInitialized = true
-            LogCollector.i(TAG, "libbox initialized: basePath=$basePath version=${Libbox.version()}")
-        } catch (e: Exception) {
-            LogCollector.e(TAG, "libbox setup FAILED: ${e.message}", e)
-            throw e
-        }
+        LibboxRuntime.ensureInitialized(context)
     }
 
     private fun cleanup() {
@@ -274,14 +250,16 @@ class LibboxRunner(
                     LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
                 }
 
-                forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
-                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                        LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
+                        try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                            LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
+                        }
                     }
-                }
-                forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
-                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                        LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
+                    forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
+                        try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                            LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
+                        }
                     }
                 }
             }
@@ -309,6 +287,7 @@ class LibboxRunner(
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun toIpPrefix(address: String, prefixLen: Int): IpPrefix {
         return IpPrefix(InetAddress.getByName(address), prefixLen)
     }
@@ -359,6 +338,11 @@ class LibboxRunner(
         destinationAddress: String,
         destinationPort: Int
     ): io.nekohasekai.libbox.ConnectionOwner {
+        // getConnectionOwnerUid and Process.INVALID_UID were added in Android 10.
+        // Always return a non-null owner: libbox dereferences this result.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return io.nekohasekai.libbox.ConnectionOwner().apply { userId = -1 }
+        }
         return try {
             val uid = connectivityManager.getConnectionOwnerUid(
                 ipProtocol,

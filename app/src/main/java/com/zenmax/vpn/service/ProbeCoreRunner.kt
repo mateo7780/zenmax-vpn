@@ -1,11 +1,14 @@
 package com.zenmax.vpn.service
 
 import android.content.Context
+import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.log.LogCollector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +48,9 @@ class ProbeCoreRunner(private val context: Context) {
         private const val MAX_SERVERS_PER_RUN = 60
         /** How many urlTests run in parallel inside one core instance. */
         private const val PARALLEL_URLTEST = 8
+
+        /** libbox is process-global, so only one temporary probe core may run. */
+        private val processProbeMutex = Mutex()
     }
 
     data class ProbeOutcome(
@@ -53,7 +59,6 @@ class ProbeCoreRunner(private val context: Context) {
         val error: String? = null,
     )
 
-    private val mutex = Mutex()
     private var commandServer: io.nekohasekai.libbox.CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private val clientConnected = AtomicBoolean(false)
@@ -68,19 +73,25 @@ class ProbeCoreRunner(private val context: Context) {
      * Inside each chunk urlTests run with PARALLEL_URLTEST concurrency.
      * Returns results in the same order as input.
      */
-    suspend fun probe(servers: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+    suspend fun probe(
+        servers: List<ProbeTarget>,
+        timeoutMs: Long = URLTEST_TIMEOUT_MS,
+    ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         if (servers.isEmpty()) return@withContext emptyList()
-        mutex.withLock {
+        processProbeMutex.withLock {
             val allResults = mutableListOf<ProbeOutcome>()
             for (chunk in servers.chunked(MAX_SERVERS_PER_RUN)) {
-                val chunkResults = probeChunk(chunk)
+                val chunkResults = probeChunk(chunk, timeoutMs)
                 allResults.addAll(chunkResults)
             }
             allResults
         }
     }
 
-    private suspend fun probeChunk(chunk: List<ProbeTarget>): List<ProbeOutcome> = withContext(Dispatchers.IO) {
+    private suspend fun probeChunk(
+        chunk: List<ProbeTarget>,
+        timeoutMs: Long,
+    ): List<ProbeOutcome> = withContext(Dispatchers.IO) {
         try {
             delayMap.clear()
             outboundsSnapshot.set(emptyList())
@@ -91,7 +102,7 @@ class ProbeCoreRunner(private val context: Context) {
                 val deferred = chunk.map { t ->
                     async {
                         semaphore.acquire()
-                        try { urlTestOne(t) } finally { semaphore.release() }
+                        try { urlTestOne(t, timeoutMs) } finally { semaphore.release() }
                     }
                 }
                 deferred.awaitAll()
@@ -101,9 +112,9 @@ class ProbeCoreRunner(private val context: Context) {
         }
     }
 
-    private fun startCore(targets: List<ProbeTarget>) {
-        // Ensure libbox is initialized (Libbox.setup may or may not have run
-        // depending on whether the VPN service has ever started this process).
+    private suspend fun startCore(targets: List<ProbeTarget>) {
+        // Ensure libbox is initialized regardless of whether a VPN or a probe
+        // is the first libbox user in this process.
         ensureLibboxSetup()
 
         val config = buildProbeConfig(targets)
@@ -134,7 +145,7 @@ class ProbeCoreRunner(private val context: Context) {
         // Wait for client connection — bounded
         val waitStart = System.currentTimeMillis()
         while (!clientConnected.get() && System.currentTimeMillis() - waitStart < 3000) {
-            Thread.sleep(50)
+            delay(50)
         }
         if (!clientConnected.get()) {
             stopCore()
@@ -143,42 +154,10 @@ class ProbeCoreRunner(private val context: Context) {
     }
 
     private fun ensureLibboxSetup() {
-        // Libbox.setup is idempotent-ish but throws if called twice with different
-        // paths — use the same paths as LibboxRunner so a single call per process.
-        if (libboxSetupDone) return
-        synchronized(this) {
-            if (libboxSetupDone) return
-            try {
-                val basePath = context.filesDir.absolutePath
-                val workingPath = context.getExternalFilesDir(null)?.absolutePath ?: basePath
-                java.io.File(workingPath).mkdirs()
-                val options = io.nekohasekai.libbox.SetupOptions().apply {
-                    setBasePath(basePath)
-                    setWorkingPath(workingPath)
-                    setTempPath(context.cacheDir.absolutePath)
-                    setFixAndroidStack(true)
-                    setDebug(false)
-                }
-                io.nekohasekai.libbox.Libbox.setup(options)
-                libboxSetupDone = true
-                LogCollector.i(TAG, "libbox setup OK for probe core")
-            } catch (e: Exception) {
-                // Already set up by LibboxRunner (VPN ran earlier) — treat as done.
-                val msg = e.message ?: ""
-                if (msg.contains("already", ignoreCase = true)) {
-                    libboxSetupDone = true
-                    LogCollector.i(TAG, "libbox already set up (VPN path)")
-                } else {
-                    LogCollector.e(TAG, "libbox setup FAILED: ${e.message}", e)
-                    throw e
-                }
-            }
-        }
+        LibboxRuntime.ensureInitialized(context)
     }
-    @Volatile
-    private var libboxSetupDone = false
 
-    private fun urlTestOne(t: ProbeTarget): ProbeOutcome {
+    private suspend fun urlTestOne(t: ProbeTarget, timeoutMs: Long): ProbeOutcome {
         val tag = "p${t.serverId}"
         // Do NOT clear delayMap here — concurrent tests share it; each polls for its own tag key
         return try {
@@ -186,7 +165,7 @@ class ProbeCoreRunner(private val context: Context) {
             client.urlTest(tag)
             // urlTest is async — core pushes updated outbound list via writeOutbounds.
             // Poll delayMap (ConcurrentHashMap) until the tag appears or timeout.
-            val deadline = System.currentTimeMillis() + URLTEST_TIMEOUT_MS
+            val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1)
             while (System.currentTimeMillis() < deadline) {
                 val d = delayMap[tag]
                 if (d != null) {
@@ -201,9 +180,11 @@ class ProbeCoreRunner(private val context: Context) {
                     return if (hit.second > 0) ProbeOutcome(t.serverId, hit.second)
                     else ProbeOutcome(t.serverId, 0, "delay=0")
                 }
-                Thread.sleep(100)
+                delay(100)
             }
             ProbeOutcome(t.serverId, 0, "urlTest timeout")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ProbeOutcome(t.serverId, 0, e.message ?: e.toString())
         }
@@ -314,78 +295,18 @@ class ProbeCoreRunner(private val context: Context) {
         return json
     }
 
-    /** Probe input — decoupled from the DB layer. */
+    /** Probe input is the same engine descriptor used for a real VPN connection. */
     data class ProbeTarget(
         val serverId: Long,
-        val name: String,
-        val host: String,
-        val port: Int,
-        val protocol: String,   // vless | vmess | trojan | ss | hysteria2 | tuic | wireguard
-        val uuid: String = "",
-        val password: String = "",
-        val method: String = "",
-        val network: String = "tcp",
-        val headerType: String = "",
-        val hostHeader: String = "",
-        val path: String = "",
-        val tls: Boolean = false,
-        val sni: String = "",
-        val insecure: Boolean = false,
-        val alpn: String = "",
-        val fingerprint: String = "",
-        val publicKey: String = "",
-        val shortId: String = "",
-        val flow: String = "",
-        val alterId: Int = 0,
-        val security: String = "auto",
-        val obfs: String = "",
-        val obfsPassword: String = "",
-        val congestionControl: String = "",
-        val udpRelayMode: String = "",
+        private val vpnServer: SingBoxManager.VpnServer,
     ) {
-        fun toVpnServer(): SingBoxManager.VpnServer {
-            val proto = when (protocol.lowercase()) {
-                "vless" -> SingBoxManager.Protocol.VLESS
-                "vmess" -> SingBoxManager.Protocol.VMESS
-                "trojan" -> SingBoxManager.Protocol.TROJAN
-                "ss", "shadowsocks" -> SingBoxManager.Protocol.SHADOWSOCKS
-                "hysteria2", "hy2" -> SingBoxManager.Protocol.HYSTERIA2
-                "tuic" -> SingBoxManager.Protocol.TUIC
-                "wireguard", "wg" -> SingBoxManager.Protocol.WIREGUARD
-                else -> SingBoxManager.Protocol.VMESS
-            }
-            val isTls = tls ||
-                publicKey.isNotEmpty() ||
-                proto == SingBoxManager.Protocol.TROJAN ||
-                proto == SingBoxManager.Protocol.HYSTERIA2 ||
-                proto == SingBoxManager.Protocol.TUIC
-            return SingBoxManager.VpnServer(
-                name = name,
-                address = host,
-                port = port,
-                protocol = proto,
-                uuid = uuid,
-                password = password,
-                method = method,
-                network = network,
-                headerType = headerType,
-                hostHeader = hostHeader,
-                path = path,
-                tls = isTls,
-                sni = sni.ifEmpty { hostHeader },
-                insecure = insecure,
-                alpn = alpn,
-                fingerprint = fingerprint,
-                publicKey = publicKey,
-                shortId = shortId,
-                flow = flow,
-                alterId = alterId,
-                security = security,
-                obfs = obfs,
-                obfsPassword = obfsPassword,
-                congestionControl = congestionControl,
-                udpRelayMode = udpRelayMode,
+        companion object {
+            fun fromServer(server: Server): ProbeTarget = ProbeTarget(
+                serverId = server.id,
+                vpnServer = server.toVpnServer(),
             )
         }
+
+        fun toVpnServer(): SingBoxManager.VpnServer = vpnServer
     }
 }

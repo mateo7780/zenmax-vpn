@@ -5,11 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Profile
-import com.zenmax.vpn.data.Repository
-import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.engine.LatencyProbeService
 import com.zenmax.vpn.engine.LatencyProbeService.ProbeResult
-import com.zenmax.vpn.parser.SubscriptionParser
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -23,11 +20,9 @@ object ProbeScope {
 }
 
 class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
-    private val db = (app as ZenMaxApplication).database
-    private val profileDao = db.profileDao()
-    private val serverDao = db.serverDao()
+    private val repository = (app as ZenMaxApplication).repository
 
-    val profiles: StateFlow<List<Profile>> = profileDao.observeAll()
+    val profiles: StateFlow<List<Profile>> = repository.observeProfiles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isLoading = MutableStateFlow(false)
@@ -44,20 +39,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 val trimmedUrl = url.trim()
                 require(trimmedUrl.startsWith("http")) { "URL must start with http(s)" }
                 require(name.isNotBlank()) { "Name required" }
-                val id = profileDao.insert(Profile(name = name.trim(), url = trimmedUrl))
-                try {
-                    val parser = SubscriptionParser()
-                    val result = parser.fetchAndParse(trimmedUrl)
-                    if (result.isSuccess) {
-                        val servers = result.getOrNull().orEmpty().map { it.copy(profileId = id) }
-                        serverDao.deleteByProfile(id)
-                        if (servers.isNotEmpty()) serverDao.insertAll(servers)
-                        profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
-                    } else {
-                        _error.value = "Added but fetch failed: " + (result.exceptionOrNull()?.message ?: "unknown")
-                    }
-                } catch (e: Exception) {
-                    _error.value = "Added but fetch failed: " + (e.message ?: "unknown")
+                // Create first so a failed initial fetch remains visible and can
+                // be retried from the profile screen.
+                val id = repository.addProfile(name.trim(), trimmedUrl)
+                val result = repository.syncSubscription(trimmedUrl, profileId = id)
+                if (result.isFailure) {
+                    _error.value = "Added but fetch failed: " +
+                        (result.exceptionOrNull()?.message ?: "unknown")
                 }
             } catch (e: Exception) {
                 _error.value = e.message
@@ -71,22 +59,21 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 require(newName.isNotBlank()) { "Name required" }
                 require(newUrl.trim().startsWith("http")) { "Invalid URL" }
-                profileDao.update(profile.copy(name = newName.trim(), url = newUrl.trim()))
+                repository.updateProfile(profile.copy(name = newName.trim(), url = newUrl.trim()))
             } catch (e: Exception) { _error.value = e.message }
         }
     }
 
     fun deleteProfile(profile: Profile) {
         viewModelScope.launch {
-            serverDao.deleteByProfile(profile.id)
-            profileDao.delete(profile)
+            repository.deleteProfile(profile.id)
         }
     }
 
     fun toggleProfileEnabled(profile: Profile) {
         viewModelScope.launch {
             val newVal = !profile.isEnabled
-            profileDao.setEnabled(profile.id, newVal)
+            repository.setProfileEnabled(profile.id, newVal)
         }
     }
 
@@ -95,14 +82,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             _error.value = null
             try {
-                val parser = SubscriptionParser()
-                val result = parser.fetchAndParse(profile.url)
-                if (result.isSuccess) {
-                    val servers = result.getOrNull().orEmpty().map { it.copy(profileId = profile.id) }
-                    serverDao.deleteByProfile(profile.id)
-                    if (servers.isNotEmpty()) serverDao.insertAll(servers)
-                    profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
-                } else {
+                val result = repository.syncSubscription(profile.url, profile.id)
+                if (result.isFailure) {
                     _error.value = "Refresh failed: " + (result.exceptionOrNull()?.message ?: "unknown")
                 }
             } catch (e: Exception) {
@@ -112,6 +93,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearError() { _error.value = null }
+    fun clearProbeError() { _probeError.value = null }
 
     // ── Real latency probe (⚡ button) — runs on Application scope ────────
 
@@ -136,14 +118,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (_isProbing.value) return
         // Use Application scope so probe survives navigation / ViewModel clearing
+        _isProbing.value = true
         activeProbeJob = ProbeScope.scope.launch {
-            _isProbing.value = true
             _probeError.value = null
-            val repo = Repository(db)
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
-                repo.testAllLatenciesReal(
+                repository.testAllLatenciesReal(
                     vpnRunning = vpnRunning,
                     coreAccess = coreAccess,
                     coreTags = coreTags,
@@ -173,14 +154,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         timeoutMs: Long = 3_000,
         autoSelectFastest: Boolean = false,
     ) {
-        if (_probingProfileIds.value.contains(profileId)) return
-        // Use Application scope so probe survives navigation / ViewModel clearing
+        // The libbox probe core is process-wide. One sweep at a time makes
+        // cancellation and UI state unambiguous.
+        if (_isProbing.value || _probingProfileIds.value.contains(profileId)) return
+        // Use Application scope so probe survives navigation / ViewModel clearing.
+        _probingProfileIds.value = _probingProfileIds.value + profileId
+        _isProbing.value = true
         activeProbeJob = ProbeScope.scope.launch {
-            _probingProfileIds.value = _probingProfileIds.value + profileId
-            _isProbing.value = true
             _probeError.value = null
-            val app = getApplication<Application>() as ZenMaxApplication
-            val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             try {
@@ -190,19 +171,21 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // When VPN is running, probeViaCore (urlTest via active tunnel)
                 // is used elsewhere — both paths are tunnel/real-protocol only.
                 try {
-                    repo.testLatenciesForProfileReal(
+                    repository.testLatenciesForProfileReal(
                         profileId = profileId,
                         timeoutMs = timeoutMs,
                     ) { res ->
                         results.add(0, res)
                         probeResults.value = results.toList()
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // ProbeCoreRunner failed — no cold fallback. Surface error.
                     // If caller provided active tunnel access, try tunnel urlTest
                     // as alternative before giving up.
                     if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
-                        repo.testLatenciesForProfile(
+                        repository.testLatenciesForProfile(
                             profileId = profileId,
                             vpnRunning = true,
                             coreAccess = coreAccess,
@@ -220,13 +203,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (autoSelectFastest) {
-                    val fastest = repo.getServersByProfile(profileId)
-                        .filter { it.latencyMs > 0 }
-                        .minByOrNull { it.latencyMs }
-                    if (fastest != null) {
-                        serverDao.clearSelection()
-                        serverDao.selectById(fastest.id)
-                    }
+                    repository.selectFastestReachableForProfile(profileId)
                 }
             } catch (e: CancellationException) {
                 // Probe was cancelled — don't treat as error

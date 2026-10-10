@@ -39,16 +39,10 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Download libbox.aar (sing-box Android library)
-        run: |
-          echo "Fetching libbox.aar from singbox-android/libbox..."
-          mkdir -p "$GITHUB_WORKSPACE/app/libs"
-          curl -L --fail -o "$GITHUB_WORKSPACE/app/libs/libbox.aar" \
-            "https://github.com/singbox-android/libbox/releases/download/1.14.0/libbox.aar"
-          echo "libbox.aar size: $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") bytes"
-          if [ $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") -lt 10000000 ]; then echo "libbox.aar too small, download failed"; exit 1; fi
+        run: ./scripts/fetch-libbox.sh
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Test, lint, and build debug APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
 
       - name: Upload APK artifact
         if: success()

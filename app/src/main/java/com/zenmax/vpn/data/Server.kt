@@ -32,7 +32,11 @@ data class Server(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
 
-    /** FK to [Profile.id]; 0 = manually added / not from subscription. */
+    /**
+     * FK to [Profile.id]. A value of 0 is only an in-memory placeholder while
+     * parsing; [Repository] assigns pasted/manual servers to a real profile
+     * before they are persisted.
+     */
     val profileId: Long = 0,
 
     /** Supported protocol identifier. */

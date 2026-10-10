@@ -20,6 +20,11 @@ import kotlinx.coroutines.sync.Semaphore
  */
 class LatencyProbeService {
 
+    private companion object {
+        const val MAX_CONCURRENT_PROBES = 10
+        const val PROBE_BATCH_SIZE = 60
+    }
+
     data class ProbeResult(
         val serverId: Long,
         val latencyMs: Int,
@@ -45,7 +50,7 @@ class LatencyProbeService {
     ) {
         if (servers.isEmpty()) return
         if (vpnRunning && coreAccess != null && coreTags.isNotEmpty()) {
-            probeViaCore(servers, coreAccess, coreTags, onResult)
+            probeViaCore(servers, coreAccess, coreTags, timeoutMs, onSetTesting, onResult)
         } else {
             // Tunnel required — no cold fallback. Emit error for every server.
             for (srv in servers) {
@@ -61,28 +66,36 @@ class LatencyProbeService {
         servers: List<Server>,
         core: CoreAccess,
         coreTags: Map<Long, String>,
+        timeoutMs: Long,
+        onSetTesting: suspend (List<Long>) -> Unit,
         onResult: suspend (ProbeResult) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val sem = Semaphore(10)
-        val jobs = servers.map { srv ->
-            val tag = coreTags[srv.id] ?: srv.address
-            async(Dispatchers.IO + CoroutineName("urltest:${srv.id}")) {
-                sem.withPermit {
-                    probeOneViaCore(core, srv, tag, onResult)
+        for (batch in servers.chunked(PROBE_BATCH_SIZE)) {
+            onSetTesting(batch.map { it.id })
+            val sem = Semaphore(MAX_CONCURRENT_PROBES)
+            coroutineScope {
+                val jobs = batch.map { srv ->
+                    val tag = coreTags[srv.id] ?: srv.address
+                    async(Dispatchers.IO + CoroutineName("urltest:${srv.id}")) {
+                        sem.withPermit {
+                            probeOneViaCore(core, srv, tag, timeoutMs, onResult)
+                        }
+                    }
                 }
+                jobs.awaitAll()
             }
         }
-        jobs.awaitAll()
     }
 
     private suspend fun probeOneViaCore(
         core: CoreAccess,
         srv: Server,
         tag: String,
+        timeoutMs: Long,
         onResult: suspend (ProbeResult) -> Unit,
     ) {
         try {
-            val res = withTimeoutOrNull(8_000L) { core.urlTest(tag) }
+            val res = withTimeoutOrNull(timeoutMs) { core.urlTest(tag) }
             if (res == null) {
                 onResult(ProbeResult(srv.id, 0, true, error = "urlTest timeout"))
                 return
@@ -94,6 +107,8 @@ class LatencyProbeService {
                 val err = res.exceptionOrNull()
                 onResult(ProbeResult(srv.id, 0, true, error = err?.message ?: err.toString()))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             onResult(ProbeResult(srv.id, 0, true, error = e.message ?: e.toString()))
         }

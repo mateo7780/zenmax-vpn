@@ -1,5 +1,6 @@
 package com.zenmax.vpn.service
 import com.zenmax.vpn.BuildConfig
+import com.zenmax.vpn.ZenMaxApplication
 
 import android.Manifest
 import android.app.Notification
@@ -26,7 +27,7 @@ import kotlinx.coroutines.launch
  * Flow:
  *  1. UI calls [startVpn] via Intent action [ACTION_CONNECT]
  *  2. Service establishes TUN via [VpnService.Builder]
- *  3. Delegates packet forwarding to [SingBoxManager] (libbox stub)
+ *  3. Delegates packet forwarding to [SingBoxManager] and libbox
  *  4. Teardown on [ACTION_DISCONNECT] or [onRevoke]
  */
 class ZenVpnService : VpnService() {
@@ -37,7 +38,8 @@ class ZenVpnService : VpnService() {
         const val ACTION_CONNECT = "com.zenmax.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.zenmax.vpn.DISCONNECT"
 
-        const val EXTRA_SERVER_JSON = "extra_server_json"
+        private const val EXTRA_SERVER_ID = "extra_server_id"
+        private const val NO_SERVER_ID = -1L
 
         const val BROADCAST_STATUS = "com.zenmax.vpn.STATUS"
         const val EXTRA_STATUS = "extra_status"
@@ -55,13 +57,11 @@ class ZenVpnService : VpnService() {
             null
         }
 
-        fun connectIntent(
-            context: android.content.Context,
-            server: SingBoxManager.VpnServer
-        ): Intent = Intent(context, ZenVpnService::class.java).apply {
+        /** Intents are observable by system diagnostics: pass only a database ID, never proxy credentials. */
+        fun connectIntent(context: android.content.Context, serverId: Long): Intent =
+            Intent(context, ZenVpnService::class.java).apply {
             action = ACTION_CONNECT
-            // Full server descriptor as JSON — no field (TLS/SNI/transport/reality…) is lost en route
-            putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
+            putExtra(EXTRA_SERVER_ID, serverId)
         }
 
         fun disconnectIntent(context: android.content.Context): Intent =
@@ -71,6 +71,7 @@ class ZenVpnService : VpnService() {
     private var singBoxManager: SingBoxManager? = null
     private var vpnJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val repository get() = (application as ZenMaxApplication).repository
 
     override fun onCreate() {
         super.onCreate()
@@ -86,9 +87,10 @@ class ZenVpnService : VpnService() {
         LogCollector.i(TAG, "onStartCommand action=$action")
         when (action) {
             ACTION_CONNECT -> {
-                val server = intentToServer(intent)
-                LogCollector.i(TAG, "CONNECT: server=${server?.name ?: "null"} address=${server?.address ?: "null"}")
-                startVpn(server)
+                val serverId = intent.getLongExtra(EXTRA_SERVER_ID, NO_SERVER_ID)
+                    .takeIf { it != NO_SERVER_ID }
+                LogCollector.i(TAG, "CONNECT: serverId=${serverId ?: "missing"}")
+                startVpn(serverId)
             }
             ACTION_DISCONNECT -> {
                 LogCollector.i(TAG, "DISCONNECT requested")
@@ -113,6 +115,7 @@ class ZenVpnService : VpnService() {
         Log.i(TAG, "onDestroy")
         LogCollector.i(TAG, "Service destroyed")
         stopVpnSync()
+        VpnConnectionState.publish(VpnConnectionPhase.DISCONNECTED, "Disconnected")
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -121,28 +124,33 @@ class ZenVpnService : VpnService() {
     // TUN + sing-box
     // ------------------------------------------------------------------
 
-    private fun startVpn(server: SingBoxManager.VpnServer?) {
+    private fun startVpn(serverId: Long?) {
         if (vpnJob?.isActive == true) {
             LogCollector.w(TAG, "VPN already running — ignoring")
             return
         }
+        if (serverId == null) {
+            broadcastStatus("failed", "No server was selected")
+            stopSelf()
+            return
+        }
 
-        LogCollector.i(TAG, "Starting VPN for ${server?.name ?: "unknown"}...")
-        startForegroundWithNotification("Connecting to ${server?.name ?: "server"}...")
-        broadcastStatus("connecting", server?.name ?: "Connecting")
+        LogCollector.i(TAG, "Starting VPN for server ID $serverId...")
+        startForegroundWithNotification("Connecting...")
+        broadcastStatus("connecting", "Connecting")
 
         vpnJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                // sing-box TUN is created via libbox PlatformInterface.openTun()
-                val targetServer = server ?: SingBoxManager.VpnServer(
-                    name = "Demo",
-                    address = "127.0.0.1",
-                    port = 1080,
-                    protocol = SingBoxManager.Protocol.VMESS
-                )
+                // Resolve credentials only inside the app process; service Intents
+                // carry only the database ID.
+                val targetServer = repository.getServer(serverId)?.toVpnServer()
+                    ?: error("The selected server no longer exists")
 
                 val enableFragment = AppSettings.isAggressiveFragmentEnabled(this@ZenVpnService)
                 if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
+                launch(Dispatchers.Main) {
+                    updateNotification("Connecting to ${targetServer.name}...")
+                }
                 LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment)...")
                 val config = singBoxManager!!.generateConfig(targetServer, enableFragment)
 
@@ -204,18 +212,14 @@ class ZenVpnService : VpnService() {
     // Helpers
     // ------------------------------------------------------------------
 
-    private fun intentToServer(intent: Intent): SingBoxManager.VpnServer? {
-        val json = intent.getStringExtra(EXTRA_SERVER_JSON) ?: return null
-        return try {
-            val s = SingBoxManager.VpnServer.fromJson(org.json.JSONObject(json))
-            if (s.address.isEmpty()) null else s
-        } catch (e: Exception) {
-            LogCollector.e(TAG, "Failed to parse server JSON: ${e.message}")
-            null
-        }
-    }
-
     private fun broadcastStatus(status: String, message: String) {
+        val phase = when (status) {
+            "connecting" -> VpnConnectionPhase.CONNECTING
+            "connected" -> VpnConnectionPhase.CONNECTED
+            "failed" -> VpnConnectionPhase.FAILED
+            else -> VpnConnectionPhase.DISCONNECTED
+        }
+        VpnConnectionState.publish(phase, message)
         sendBroadcast(Intent(BROADCAST_STATUS).apply {
             putExtra(EXTRA_STATUS, status)
             putExtra(EXTRA_MESSAGE, message)
@@ -262,9 +266,6 @@ class ZenVpnService : VpnService() {
         val notification = buildNotification(text)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {

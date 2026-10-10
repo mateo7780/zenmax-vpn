@@ -21,7 +21,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.zenmax.vpn.ZenMaxApplication
 
 sealed class Screen(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
@@ -34,7 +33,7 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
 val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Servers, Screen.Logs, Screen.Settings)
 
 @Composable
-fun NavigationRoot(app: ZenMaxApplication) {
+fun NavigationRoot() {
     val navController = rememberNavController()
     Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {

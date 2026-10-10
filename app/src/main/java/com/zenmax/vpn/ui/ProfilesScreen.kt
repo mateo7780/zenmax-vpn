@@ -85,7 +85,7 @@ fun ProfilesScreen(
                     Snackbar(action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text(it) }
                 }
                 probeError?.let {
-                    Snackbar(action = { TextButton(onClick = { vm.clearError() }) { Text("Dismiss") } }) { Text("Probe: $it") }
+                    Snackbar(action = { TextButton(onClick = { vm.clearProbeError() }) { Text("Dismiss") } }) { Text("Probe: $it") }
                 }
             }
         }
