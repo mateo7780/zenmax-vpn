@@ -182,7 +182,6 @@ fun HomeScreen(
         // effectiveServer (a guess) desynced Home + notification.
         if (!isConnected) connectedServerId = null
     }
-
     fun startVpnService(server: com.zenmax.vpn.data.Server) {
         if (!vpnVm.canAct()) {
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()

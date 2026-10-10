@@ -95,13 +95,14 @@ class SubscriptionParser(
                 .header("Accept", "*/*")
                 .get()
                 .build()
-            val resp = client.newCall(request).execute()
-            if (!resp.isSuccessful) {
-                return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${response.code}: ${response.message}"))
+                }
+                val body = response.body?.string()
+                    ?: return@withContext Result.failure(Exception("Empty response"))
+                Result.success(parseContent(body))
             }
-            val body = resp.body?.string() ?: return@withContext Result.failure(Exception("Empty response"))
-            resp.close()
-            Result.success(parseContent(body))
         } catch (e: Exception) {
             Result.failure(e)
         }

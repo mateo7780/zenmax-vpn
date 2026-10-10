@@ -16,9 +16,6 @@ interface ServerDao {
     @Query("SELECT * FROM servers ORDER BY latencyMs ASC, name ASC")
     fun observeAll(): Flow<List<Server>>
 
-    @Query("SELECT * FROM servers ORDER BY id ASC")
-    fun observeAllUnsorted(): Flow<List<Server>>
-
     @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE p.isEnabled = 1 ORDER BY s.id ASC")
     fun observeAllEnabled(): Flow<List<Server>>
 
@@ -65,16 +62,10 @@ interface ServerDao {
     @Query("DELETE FROM servers")
     suspend fun clearAll()
 
-    @Query("DELETE FROM servers WHERE profileId = :profileId")
-    suspend fun deleteByProfileId(profileId: Long)
-
     // ── Latency / selection ─────────────────────────────────────
 
     @Query("UPDATE servers SET latencyMs = :latency, latencyTestedAt = :testedAt WHERE id = :id")
     suspend fun updateLatency(id: Long, latency: Int, testedAt: Long)
-
-    @Query("UPDATE servers SET isSelected = 0")
-    suspend fun clearSelection()
 
     @Query("UPDATE servers SET isSelected = CASE WHEN id = :id THEN 1 ELSE 0 END")
     suspend fun selectById(id: Long)
@@ -88,13 +79,7 @@ interface ServerDao {
     @Query("SELECT * FROM servers WHERE profileId = :profileId AND latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastestReachableByProfile(profileId: Long): Server?
 
-    @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC LIMIT 1")
-    suspend fun getFastestByProfile(profileId: Long): Server?
-
     // ── Live probe state ────────────────────────────────────────────
-
-    @Query("SELECT * FROM servers ORDER BY latencyMs ASC, name ASC")
-    fun observeAllByLatency(): kotlinx.coroutines.flow.Flow<List<Server>>
 
     @Query(
         "UPDATE servers SET " +
@@ -145,9 +130,6 @@ interface ServerDao {
 
     @Query("UPDATE servers SET isTesting = 0 WHERE isTesting = 1")
     suspend fun clearAllTesting()
-
-    @Query("UPDATE servers SET latencyDirty = 1 WHERE id IN (:ids)")
-    suspend fun markDirty(ids: List<Long>)
 
     @Query("UPDATE servers SET latencyMs = -1, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)

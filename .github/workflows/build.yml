@@ -41,13 +41,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Download libbox.aar (sing-box Android library)
-        run: |
-          echo "Fetching libbox.aar from singbox-android/libbox..."
-          mkdir -p "$GITHUB_WORKSPACE/app/libs"
-          curl -L --fail -o "$GITHUB_WORKSPACE/app/libs/libbox.aar" \
-            "https://github.com/singbox-android/libbox/releases/download/1.14.0/libbox.aar"
-          echo "libbox.aar size: $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") bytes"
-          if [ $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") -lt 10000000 ]; then echo "libbox.aar too small, download failed"; exit 1; fi
+        run: ./scripts/fetch-libbox.sh
 
       - name: Restore release keystore (or fall back to debug key)
         env:
@@ -55,12 +49,12 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/app/zenmax-release.keystore"; echo "release keystore restored"; else echo "no keystore secret — debug signing fallback"; fi
 
-      - name: Build release APK (release-signed when keystore present)
+      - name: Test, lint, and build release APK (release-signed when keystore present)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --stacktrace
 
       - name: Upload APK artifact
         if: success()

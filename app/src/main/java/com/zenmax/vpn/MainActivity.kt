@@ -21,7 +21,6 @@ import com.zenmax.vpn.ui.ZenMaxTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as ZenMaxApplication
         setContent {
             val ctx = LocalContext.current
             // Atomic themeMode — hold listener strongly via DisposableEffect (SharedPreferences keeps weak ref)
@@ -45,7 +44,7 @@ class MainActivity : ComponentActivity() {
             }
             ZenMaxTheme(darkTheme = darkTheme) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    NavigationRoot(app)
+                    NavigationRoot()
                 }
             }
         }

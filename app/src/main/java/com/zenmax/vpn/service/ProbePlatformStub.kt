@@ -32,6 +32,19 @@ class ProbePlatformStub(private val context: Context) : PlatformInterface, io.ne
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
     }
 
+    init {
+        // A probe can be the first libbox user in the process, before the VPN
+        // runner has installed its network callback. Give local DNS a real
+        // underlying network up front instead of failing every lookup.
+        ZenLocalResolver.defaultNetwork = connectivityManager.allNetworks.firstOrNull { network ->
+            val capabilities = connectivityManager.getNetworkCapabilities(network)
+            capabilities?.let {
+                it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            } == true
+        } ?: connectivityManager.activeNetwork
+    }
+
     // ── PlatformInterface ────────────────────────────────────────────
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -52,6 +65,9 @@ class ProbePlatformStub(private val context: Context) : PlatformInterface, io.ne
         destinationAddress: String,
         destinationPort: Int
     ): ConnectionOwner {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            return ConnectionOwner().apply { userId = -1 }
+        }
         return try {
             val uid = connectivityManager.getConnectionOwnerUid(
                 ipProtocol,
