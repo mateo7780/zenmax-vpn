@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object LogCollector {
 
-    private const val MAX_ENTRIES = 500
+    private const val MAX_ENTRIES = 5000
     private const val LOG_FILE = "zenmax.log"
 
     data class Entry(
@@ -65,22 +65,54 @@ object LogCollector {
         if (t != null) add("E", tag, t.stackTraceToString().take(4000))
     }
 
+    private val fileLock = Any()
+
+    /** D-level noise that must never consume the buffer (chunk summaries and
+     * errors stay; these repeat per connection/member and drown real signal). */
+    private fun isLogSpam(level: String, msg: String): Boolean {
+        if (level != "D") return false
+        return SPAM_SUBSTRINGS.any { msg.contains(it) }
+    }
+
+    private val SPAM_SUBSTRINGS = listOf(
+        "connection download closed",
+        "connection upload finished",
+        "close http-client",
+        "XtlsPadding",
+        "Xtls Unpadding",
+        "XtlsFilterTls",
+        "XtlsRead",
+        "pre-match",
+        "found user id",
+        "found package name",
+        "found fakeip domain",
+        "inbound connection from",
+        "inbound connection to",
+        "unavailable:",
+        "dns: exchanged",
+        "dns: lookup domain",
+        "dns: lookup succeed",
+        "strategy rejected",
+        "dns: match",
+    )
+
     private fun add(level: String, tag: String, msg: String) {
         val entry = Entry(time = sdf.format(Date()), tag = tag, level = level, message = msg)
+        try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
+        if (level == "D" && (msg.startsWith("findConnectionOwner:") || isLogSpam(level, msg))) return
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)
-        // Also log to logcat + file (best-effort, never crash here)
-        try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
-        try {
-            val f = filesDir?.let { File(it, LOG_FILE) } ?: return
-            val line = entry.format() + "\n"
-            // Append, rotate if > 500KB
-            if (f.exists() && f.length() > 500 * 1024) {
-                val lines = f.readLines().takeLast(300)
-                f.writeText(lines.joinToString("\n") + "\n")
-            }
-            f.appendText(line)
-        } catch (_: Exception) {}
+        synchronized(fileLock) {
+            try {
+                val f = filesDir?.let { File(it, LOG_FILE) } ?: return
+                val line = entry.format() + "\n"
+                if (f.exists() && f.length() > 500 * 1024) {
+                    val lines = f.readLines().takeLast(2000)
+                    f.writeText(lines.joinToString("\n") + "\n")
+                }
+                f.appendText(line)
+            } catch (_: Exception) {}
+        }
     }
 
     private fun flushSync() {

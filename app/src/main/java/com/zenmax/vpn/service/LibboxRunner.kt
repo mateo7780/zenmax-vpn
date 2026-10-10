@@ -8,7 +8,6 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
-import androidx.annotation.RequiresApi
 import com.zenmax.vpn.log.LogCollector
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -19,6 +18,7 @@ import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefixIterator
+import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
@@ -37,7 +37,7 @@ class LibboxRunner(
 ) : PlatformInterface, CommandServerHandler {
 
     /**
-     * Abstraction exposed to [com.zenmax.vpn.engine.LatencyProbeService] so the
+     * Tunnel urlTest abstraction (used by VPN core CommandClient) so the
      * probe layer can read live outbound delay snapshots pushed by the sing-box
      * core, without coupling to the libbox CommandClient internals.
      */
@@ -52,6 +52,7 @@ class LibboxRunner(
 
     companion object {
         private const val TAG = "LibboxRunner"
+        private const val CONFIG_FILE = "sing-box-config.json"
     }
 
     private var commandServer: CommandServer? = null
@@ -59,10 +60,27 @@ class LibboxRunner(
     private var commandClientConnected = false
     private var tunPfd: android.os.ParcelFileDescriptor? = null
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var libboxInitialized = false
 
     /** Live snapshot of outbound delays, updated by the core via writeOutbounds. */
     private val _outbounds = kotlinx.coroutines.flow.MutableStateFlow<List<OutboundInfo>>(emptyList())
     val outbounds: kotlinx.coroutines.flow.StateFlow<List<OutboundInfo>> = _outbounds
+
+    /** Live tunnel traffic snapshot (copied primitives — never hold the gobind proxy). */
+    data class TunnelStatus(
+        val atMs: Long,
+        val upTotal: Long,
+        val downTotal: Long,
+        val connIn: Int,
+        val connOut: Int,
+        val trafficAvailable: Boolean,
+    )
+    private val _status = kotlinx.coroutines.flow.MutableStateFlow<TunnelStatus?>(null)
+    val status: kotlinx.coroutines.flow.StateFlow<TunnelStatus?> = _status
+
+    /** Currently selected tag inside the `proxy` selector group (hot-swap state, from writeGroups). */
+    private val _selectedTag = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val selectedTag: kotlinx.coroutines.flow.StateFlow<String?> = _selectedTag
 
     private val interfaceListeners = java.util.concurrent.CopyOnWriteArraySet<InterfaceUpdateListener>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -70,6 +88,26 @@ class LibboxRunner(
     private val connectivityManager by lazy {
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
+
+    /** Cumulative per-connection counters (copied primitives). failedFast =
+     * closed connections that carried <2KB total (handshake deaths, resets —
+     * the death-wave signal). Healthy closes carry real bytes. */
+    data class ConnStats(
+        val atMs: Long,
+        val opened: Long,
+        val closed: Long,
+        val failedFast: Long,
+        val bytes: Long,
+    )
+    private val _connStats = kotlinx.coroutines.flow.MutableStateFlow<ConnStats?>(null)
+    val connStats: kotlinx.coroutines.flow.StateFlow<ConnStats?> = _connStats
+    private var connOpened = 0L
+    private var connClosed = 0L
+    private var connFailedFast = 0L
+    private var connBytes = 0L
+
+    /** Last outbound delays — writeOutbounds spam guard (log diffs only). */
+    private val lastOutboundDelays = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /** Lazily-attach a CommandClient (connected in start(), disconnected in stop()). */
     private fun attachCommandClient(onConnected: () -> Unit) {
@@ -94,21 +132,91 @@ class LibboxRunner(
                         } catch (_: Exception) { break }
                     }
                     _outbounds.value = list
+                    // Spam guard: polls repeat the full member list — log only
+                    // what actually changed (new tag or new delay).
+                    val changed = list.filter { lastOutboundDelays.put(it.tag, it.delayMs) != it.delayMs }
+                    if (changed.isNotEmpty()) {
+                        val summary = changed.take(8).joinToString { "${it.tag}->${it.delayMs}ms" }
+                        LogCollector.d(TAG, "writeOutbounds: ${changed.size} changed ($summary${if (changed.size > 8) ", …" else ""})")
+                    }
                     list.forEach { probeListeners.forEach { l -> l.onProbeProgress(it.tag, it.delayMs) } }
                 }
                 override fun writeGroups(iterator: io.nekohasekai.libbox.OutboundGroupIterator) {
-                    // groups carry nested OutboundGroupItem; we only need delay snapshots,
-                    // which arrive via writeOutbounds. No-op here.
+                    // Track selector state so the UI/service knows which pool member is live.
+                    while (iterator.hasNext()) {
+                        try {
+                            val g = iterator.next()
+                            if (g.tag == "proxy") _selectedTag.value = g.selected
+                        } catch (_: Exception) { break }
+                    }
                 }
-                override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {}
+                override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {
+                    // Copy primitives out — the proxy object is native-owned.
+                    try {
+                        _status.value = TunnelStatus(
+                            atMs = System.currentTimeMillis(),
+                            upTotal = status.uplinkTotal,
+                            downTotal = status.downlinkTotal,
+                            connIn = status.connectionsIn,
+                            connOut = status.connectionsOut,
+                            trafficAvailable = status.trafficAvailable,
+                        )
+                    } catch (_: Exception) {}
+                }
                 override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator) {}
                 override fun clearLogs() {}
                 override fun setDefaultLogLevel(level: Int) {}
                 override fun initializeClashMode(m: io.nekohasekai.libbox.StringIterator, mode: String) {}
                 override fun updateClashMode(mode: String) {}
-                override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {}
+                override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents) {
+                    // Copy primitives out — proxies are native-owned. Closed
+                    // with ~0 bytes = died fast (error/reset), not a real close.
+                    try {
+                        val it = events.iterator()
+                        var opened = 0L
+                        var closed = 0L
+                        var failed = 0L
+                        var bytes = 0L
+                        while (it.hasNext()) {
+                            val ev = try { it.next() } catch (_: Exception) { break }
+                            val upD = try { ev.uplinkDelta } catch (_: Exception) { 0L }
+                            val downD = try { ev.downlinkDelta } catch (_: Exception) { 0L }
+                            val closedAt = try { ev.closedAt } catch (_: Exception) { 0L }
+                            bytes += upD + downD
+                            if (closedAt > 0) {
+                                closed++
+                                try {
+                                    val c = ev.connection
+                                    val total = (try { c.uplinkTotal } catch (_: Exception) { 0L }) +
+                                        (try { c.downlinkTotal } catch (_: Exception) { 0L })
+                                    if (total < 2048) failed++
+                                } catch (_: Exception) {
+                                    failed++
+                                }
+                            } else {
+                                opened++
+                            }
+                        }
+                        if (opened + closed > 0) {
+                            connOpened += opened
+                            connClosed += closed
+                            connFailedFast += failed
+                            connBytes += bytes
+                            _connStats.value = ConnStats(
+                                System.currentTimeMillis(), connOpened, connClosed, connFailedFast, connBytes
+                            )
+                        }
+                    } catch (_: Exception) {}
+                }
             }
             val opts = io.nekohasekai.libbox.CommandClientOptions()
+            // Subscribe to Group (selector state → writeGroups), Outbounds
+            // (delays → writeOutbounds), Status (traffic totals → watchdog)
+            // and Connections (per-connection death wave → watchdog).
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandGroup)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandOutbounds)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandStatus)
+            opts.addCommand(io.nekohasekai.libbox.Libbox.CommandConnections)
             val client = io.nekohasekai.libbox.CommandClient(handler, opts)
             client.connect()
             commandClient = client
@@ -146,11 +254,35 @@ class LibboxRunner(
         Result.failure(e)
     }
 
+    /**
+     * Hot-swap: switch the selected member of a selector group WITHOUT
+     * restarting the tunnel (Karing-style node switch). No-op failure when
+     * the CommandClient is not connected (e.g. engine stopped mid-call).
+     */
+    fun selectOutbound(group: String, tag: String): Result<Unit> = try {
+        val client = commandClient
+        if (client == null || !commandClientConnected) {
+            Result.failure(IllegalStateException("CommandClient not connected"))
+        } else {
+            client.selectOutbound(group, tag)
+            _selectedTag.value = tag
+            Result.success(Unit)
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** True when [tag] names a member of the `proxy` selector pool (i.e. config was built with a pool). */
+    fun isPoolTag(tag: String): Boolean = tag.matches(Regex("s[0-9a-f]{8}"))
+
     fun start(configJson: String) {
         if (running.get()) {
             LogCollector.w(TAG, "Already running")
             return
         }
+        val configFile = java.io.File(context.filesDir, CONFIG_FILE)
+        configFile.writeText(configJson)
+        LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} bytes)")
         try {
             ensureInitialized()
             // Validate config before native start — prevents SIGSEGV on bad uuid/json
@@ -159,7 +291,7 @@ class LibboxRunner(
                 LogCollector.d(TAG, "checkConfig OK")
             } catch (e: Exception) {
                 LogCollector.e(TAG, "checkConfig FAILED: ${e.message}", e)
-                LogCollector.e(TAG, "Invalid sing-box config (${configJson.length} bytes); content redacted")
+                LogCollector.e(TAG, "Bad config: ${configJson.take(2000)}")
                 throw e
             }
             if (commandServer == null) {
@@ -192,10 +324,63 @@ class LibboxRunner(
         LogCollector.i(TAG, "libbox sing-box STOPPED ✓")
     }
 
+    /**
+     * Reload the LIVE engine with a new config WITHOUT stopping (no TUN
+     * teardown, no VPN icon drop). Used for cross-pool switches (sub to
+     * sub): same TUN fd, new outbounds; old connections die, new ones flow.
+     * checkConfig runs FIRST so a bad config never kills a working engine.
+     */
+    fun reload(configJson: String): Result<Unit> {
+        val cs = commandServer ?: return Result.failure(IllegalStateException("No command server"))
+        if (!running.get()) return Result.failure(IllegalStateException("Engine not running"))
+        try {
+            Libbox.checkConfig(configJson)
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "reload refused — bad config: ${e.message}")
+            return Result.failure(e)
+        }
+        return try {
+            cs.startOrReloadService(configJson, OverrideOptions())
+            LogCollector.i(TAG, "Engine reloaded in place (${configJson.length} bytes)")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "reload FAILED: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     fun isRunning(): Boolean = running.get()
 
     private fun ensureInitialized() {
-        LibboxRuntime.ensureInitialized(context)
+        if (libboxInitialized) return
+        val basePath = context.filesDir.absolutePath
+        val workingPath = context.getExternalFilesDir(null)?.absolutePath ?: basePath
+        try { java.io.File(workingPath).mkdirs() } catch (_: Exception) {}
+        val tempPath = context.cacheDir.absolutePath
+        try {
+            val options = SetupOptions().apply {
+                setBasePath(basePath)
+                setWorkingPath(workingPath)
+                setTempPath(tempPath)
+                setFixAndroidStack(true)
+                setDebug(true)
+            }
+            Libbox.setup(options)
+            libboxInitialized = true
+            LogCollector.i(TAG, "libbox initialized: basePath=$basePath version=${Libbox.version()}")
+        } catch (e: Exception) {
+            // Probe core (ProbeCoreRunner) may have set up libbox earlier in this
+            // process (user tested BEFORE connecting). setup() then fails with
+            // "already" — that's fine, the engine is ready either way.
+            val msg = e.message ?: ""
+            if (msg.contains("already", ignoreCase = true)) {
+                libboxInitialized = true
+                LogCollector.i(TAG, "libbox already set up (probe path)")
+            } else {
+                LogCollector.e(TAG, "libbox setup FAILED: ${e.message}", e)
+                throw e
+            }
+        }
     }
 
     private fun cleanup() {
@@ -250,16 +435,14 @@ class LibboxRunner(
                     LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
-                        try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                            LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
-                        }
+                forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
+                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                        LogCollector.w(TAG, "excludeRoute v4 failed: ${e.message}")
                     }
-                    forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
-                        try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
-                            LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
-                        }
+                }
+                forEachPrefix(options.getInet6RouteExcludeAddress()) { prefix ->
+                    try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {
+                        LogCollector.w(TAG, "excludeRoute v6 failed: ${e.message}")
                     }
                 }
             }
@@ -287,7 +470,6 @@ class LibboxRunner(
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun toIpPrefix(address: String, prefixLen: Int): IpPrefix {
         return IpPrefix(InetAddress.getByName(address), prefixLen)
     }
@@ -338,11 +520,6 @@ class LibboxRunner(
         destinationAddress: String,
         destinationPort: Int
     ): io.nekohasekai.libbox.ConnectionOwner {
-        // getConnectionOwnerUid and Process.INVALID_UID were added in Android 10.
-        // Always return a non-null owner: libbox dereferences this result.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return io.nekohasekai.libbox.ConnectionOwner().apply { userId = -1 }
-        }
         return try {
             val uid = connectivityManager.getConnectionOwnerUid(
                 ipProtocol,

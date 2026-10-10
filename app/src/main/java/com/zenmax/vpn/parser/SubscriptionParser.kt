@@ -44,9 +44,9 @@ class SubscriptionParser(
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
 
-        // Try base64 decode detection: decode entire body; if result contains known schemes, use it.
+        // Try base64 decode detection: only use decoded if it looks like a real subscription (contains :// and has multiple lines or is longer)
         val decoded = tryBase64Decode(text)
-        val candidate = if (decoded != null && containsShareLink(decoded)) decoded else text
+        val candidate = if (decoded != null && containsShareLink(decoded) && decoded.length > 50 && decoded.contains("://")) decoded else text
 
         // Split into lines, parse each
         val lines = candidate.lines()
@@ -55,10 +55,15 @@ class SubscriptionParser(
 
         // If only one line but contains no scheme separator, maybe it's still a single link
         if (lines.isEmpty() && candidate.contains("://")) {
+            // Info nodes (127.0.0.1 usage/expiry) stay visible/selectable by user request.
             return listOfNotNull(parseLine(candidate.trim()))
         }
 
-        return lines.mapNotNull { parseLine(it) }
+        val parsed = lines.mapNotNull { parseLine(it) }
+        // NOTE: fake/info nodes (127.0.0.1 usage/expiry rows) are intentionally
+        // kept visible, testable and selectable by user request. Auto modes
+        // (fastest/basket/winner) ignore them downstream; only manual picks them.
+        return parsed
     }
 
     /**
@@ -106,7 +111,7 @@ class SubscriptionParser(
     // ── Latency ─────────────────────────────────────────────────
 
     /**
-     * Latency probe via http://www.gstatic.com/generate_204
+     * Latency probe via https://www.gstatic.com/generate_204
      * Returns latency in ms, or -1 on failure. Uses a lightweight GET.
      */
     suspend fun testGenerate204(
@@ -119,7 +124,7 @@ class SubscriptionParser(
             .callTimeout(timeoutMs + 1000, TimeUnit.MILLISECONDS)
             .build()
         val req = Request.Builder()
-            .url("http://www.gstatic.com/generate_204")
+            .url("https://www.gstatic.com/generate_204")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
@@ -136,9 +141,12 @@ class SubscriptionParser(
     }
 
     /**
-     * TCP connect latency to the server's host:port.
-     * Returns ms, 0 = unreachable/timeout.
+     * @deprecated Fake-positive path — raw TCP connect without protocol handshake.
+     * Produces low ping for dead Reality/VLESS servers (positive fake). DO NOT USE
+     * for auto-connect or successRate. Use Repository.verifyAndProof / ProbeCoreRunner.
+     * Kept only for legacy import path, will be removed in 1.1.0.
      */
+    @Deprecated("Tunnel-only probe required — use ProbeCoreRunner", level = DeprecationLevel.WARNING)
     suspend fun testLatency(host: String, port: Int, timeoutMs: Long = 3000): Int =
         withContext(Dispatchers.IO) {
             val start = System.nanoTime()
@@ -153,9 +161,9 @@ class SubscriptionParser(
         }
 
     /**
-     * Batch latency test: TCP ping per server concurrently. Also supports optional generate_204 probe.
-     * Updates are returned as map serverId → latencyMs (0 = failed).
+     * @deprecated Fake-positive batch — see testLatency deprecation.
      */
+    @Deprecated("Tunnel-only probe required", level = DeprecationLevel.WARNING)
     suspend fun testLatencies(
         servers: List<Server>,
         timeoutMs: Long = 3000
@@ -221,8 +229,7 @@ class SubscriptionParser(
             val uuid = authorityAndPath.substringBefore("@")
             val hostPort = authorityAndPath.substringAfter("@")
             if (uuid.isEmpty() || hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").substringBefore("/").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -260,8 +267,7 @@ class SubscriptionParser(
             val password = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
             val hostPort = authority.substringAfter("@")
             if (password.isEmpty() || hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -309,8 +315,7 @@ class SubscriptionParser(
                 if (colonIdx == -1) return null
                 val method = methodPass.substring(0, colonIdx)
                 val password = methodPass.substring(colonIdx + 1)
-                val host = hostPort.substringBefore(":")
-                val port = hostPort.substringAfter(":", "8388").toIntOrNull() ?: 8388
+                val (host, port) = splitHostPort(hostPort, 8388) ?: return null
                 return Server(
                     protocol = Server.PROTOCOL_SS,
                     name = sanitizeTag(tag, "$host:$port"),
@@ -327,8 +332,7 @@ class SubscriptionParser(
             val userInfo = mainPart.substring(0, atIdx)
             val hostPort = mainPart.substring(atIdx + 1)
 
-            val host = hostPort.substringBefore(":").substringBefore("/")
-            val port = hostPort.substringAfter(":", "8388").substringBefore("/").toIntOrNull() ?: 8388
+            val (host, port) = splitHostPort(hostPort, 8388) ?: return null
 
             // Try SIP002 base64 decode; fallback to plain SIP022
             val decoded = base64DecodeToString(userInfo)
@@ -368,8 +372,7 @@ class SubscriptionParser(
             val auth = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
             val hostPort = authority.substringAfter("@")
             if (hostPort.isEmpty()) return null
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -413,8 +416,7 @@ class SubscriptionParser(
                 password = ""
             }
 
-            val host = hostPort.substringBefore(":")
-            val port = hostPort.substringAfter(":", "443").toIntOrNull() ?: 443
+            val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
 
             Server(
@@ -436,6 +438,27 @@ class SubscriptionParser(
 
     // ── Helpers ─────────────────────────────────────────────────
 
+    /**
+     * Split a `host:port` authority tail, handling bracketed IPv6 (`[::1]:443`).
+     * Returns null when the host is empty/unparseable — callers map that to null (skip line).
+     */
+    private fun splitHostPort(hostPort: String, defaultPort: Int): Pair<String, Int>? {
+        if (hostPort.isEmpty()) return null
+        if (hostPort.startsWith("[")) {
+            val end = hostPort.indexOf(']')
+            if (end == -1) return null
+            val host = hostPort.substring(1, end)
+            if (host.isEmpty()) return null
+            val port = hostPort.substring(end + 1).substringAfter(":", "").substringBefore("/").toIntOrNull() ?: defaultPort
+            return host to port
+        }
+        // Unbracketed bare IPv6 (multiple colons) is ambiguous — skip instead of truncating.
+        if (hostPort.count { it == ':' } > 1) return null
+        val host = hostPort.substringBefore(":").substringBefore("/").trim()
+        if (host.isEmpty()) return null
+        val port = hostPort.substringAfter(":", defaultPort.toString()).substringBefore("/").toIntOrNull() ?: defaultPort
+        return host to port
+    }
 
     private fun decodeTag(rawTag: String): String {
         if (rawTag.isEmpty()) return ""

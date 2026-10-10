@@ -4,11 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
@@ -38,6 +42,41 @@ fun LogsScreen() {
     var refreshTrigger by remember { mutableStateOf(0) }
     val entries = remember(refreshTrigger) { LogCollector.getAll() }
     val listState = rememberLazyListState()
+    // Save-As state: body staged on tap, written when the system picker returns.
+    // Launcher lives unconditionally in composition (never launch after leave).
+    var pendingSaveBody by remember { mutableStateOf<String?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        try {
+            if (uri == null) return@rememberLauncherForActivityResult
+            val body = pendingSaveBody ?: return@rememberLauncherForActivityResult
+            context.contentResolver.openOutputStream(uri)?.use { it.write(body.toByteArray()) }
+                ?: throw IllegalStateException("no stream")
+            Toast.makeText(context, "Logs saved", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+        } finally {
+            pendingSaveBody = null
+        }
+    }
+    fun buildLogFile(): Pair<String, String>? {
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
+            .format(java.util.Date())
+        val header = buildString {
+            appendLine("ZenMax VPN logs — $now")
+            appendLine("App v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("Device ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("Entries: ${entries.size}")
+            appendLine("─".repeat(40))
+        }
+        val body = header + LogCollector.getAllFormatted()
+        if (body.isBlank()) {
+            Toast.makeText(context, "No logs to save", Toast.LENGTH_SHORT).show()
+            return null
+        }
+        return "zenmax-logs-$now.txt" to body
+    }
 
     // Auto-scroll to bottom when new entries appear
     LaunchedEffect(entries.size) {
@@ -59,7 +98,9 @@ fun LogsScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                // Weighted: the 5 action buttons always keep their space, even
+                // on narrow screens (unweighted, the long texts pushed Delete off).
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Logs (${entries.size})",
                         style = MaterialTheme.typography.titleMedium
@@ -75,8 +116,8 @@ fun LogsScreen() {
                     IconButton(onClick = { refreshTrigger++ }) {
                         Icon(Icons.Default.Refresh, "Refresh")
                     }
-                    // Copy all
-                    IconButton(onClick = {
+                    // Copy all (text button — Share icon belongs to share sheet now)
+                    TextButton(onClick = {
                         val allText = LogCollector.getAllFormatted()
                         if (allText.isBlank()) {
                             Toast.makeText(context, "No logs to copy", Toast.LENGTH_SHORT).show()
@@ -87,7 +128,58 @@ fun LogsScreen() {
                             Toast.makeText(context, "Logs copied (${entries.size} entries)", Toast.LENGTH_SHORT).show()
                         }
                     }) {
-                        Icon(Icons.Default.Share, "Copy all logs")
+                        Text("Copy", style = MaterialTheme.typography.labelLarge)
+                    }
+                    // Save to file (system Save As — guaranteed on any ROM,
+                    // unlike the share sheet which skips MIUI Files).
+                    TextButton(onClick = {
+                        val file = buildLogFile() ?: return@TextButton
+                        pendingSaveBody = file.second
+                        try { saveLauncher.launch(file.first) } catch (e: Exception) {
+                            Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }) {
+                        Text("Save", style = MaterialTheme.typography.labelLarge)
+                    }
+                    // Share sheet: header (date/version/device) + .txt file.
+                    IconButton(onClick = {
+                        try {
+                            val now = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
+                                .format(java.util.Date())
+                            val header = buildString {
+                                appendLine("ZenMax VPN logs — $now")
+                                appendLine("App v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                appendLine("Device ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+                                appendLine("Entries: ${entries.size}")
+                                appendLine("─".repeat(40))
+                            }
+                            val body = header + LogCollector.getAllFormatted()
+                            if (body.isBlank()) {
+                                Toast.makeText(context, "No logs to share", Toast.LENGTH_SHORT).show()
+                                return@IconButton
+                            }
+                            val dir = java.io.File(context.cacheDir, "logs").apply { mkdirs() }
+                            // Keep only the latest few files.
+                            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(3)
+                                ?.forEach { try { it.delete() } catch (_: Exception) {} }
+                            val file = java.io.File(dir, "zenmax-logs-$now.txt")
+                            file.writeText(body)
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context, "${context.packageName}.fileprovider", file
+                            )
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "ZenMax logs v${BuildConfig.VERSION_NAME}")
+                                putExtra(android.content.Intent.EXTRA_TEXT, body.take(100 * 1024))
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(send, "Share logs"))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Share failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, "Share logs")
                     }
                     // Clear
                     IconButton(onClick = {
@@ -99,22 +191,35 @@ fun LogsScreen() {
                 }
             }
         }
+        // Snapshot notice as its own thin strip (kept OUT of the header so the
+        // 5 action buttons always fit on narrow screens) — pure Persian, no
+        // mid-sentence Latin (bidi scramble).
+        Text(
+            "نمای لحظه‌ای — دکمه تازه‌سازی بالا را بزنید",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+        )
 
         if (entries.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No logs yet.\nConnect to VPN to see logs.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0D1117))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(entries) { entry ->
-                    LogLine(entry)
+            SelectionContainer {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0D1117))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(entries) { entry ->
+                        LogLine(entry)
+                    }
                 }
             }
         }
@@ -123,6 +228,7 @@ fun LogsScreen() {
 
 @Composable
 private fun LogLine(entry: LogCollector.Entry) {
+    var expanded by remember { mutableStateOf(false) }
     val color = when (entry.level) {
         "E" -> Color(0xFFFF6B6B)
         "W" -> Color(0xFFFFD93D)
@@ -135,8 +241,8 @@ private fun LogLine(entry: LogCollector.Entry) {
         fontSize = 11.sp,
         fontFamily = FontFamily.Monospace,
         lineHeight = 14.sp,
-        maxLines = 4,
+        maxLines = if (expanded) Int.MAX_VALUE else 4,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(vertical = 1.dp)
+        modifier = Modifier.padding(vertical = 1.dp).clickable { expanded = !expanded }
     )
 }

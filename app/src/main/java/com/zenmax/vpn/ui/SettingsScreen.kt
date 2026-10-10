@@ -2,6 +2,10 @@ package com.zenmax.vpn.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -10,16 +14,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zenmax.vpn.BuildConfig
+import com.zenmax.vpn.data.DnsBootstrap
+import com.zenmax.vpn.service.SingBoxManager
 
 object AppSettings {
     const val PREFS = "zenmax_settings"
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
+    const val KEY_DPI_BYPASS = "dpi_bypass"
     const val KEY_AUTO_CONNECT = "auto_connect"
     const val KEY_SORT_BY_PING = "sort_by_ping"
+    const val KEY_THEME_MODE = "theme_mode" // 0 = system, 1 = light, 2 = dark
 
     fun isSortByPingEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SORT_BY_PING, false)
+            .getBoolean(KEY_SORT_BY_PING, true)
 
     fun setSortByPingEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -35,6 +43,57 @@ object AppSettings {
             .edit().putBoolean(KEY_AGGRESSIVE_FRAGMENT, enabled).apply()
     }
 
+    fun isDpiBypassEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DPI_BYPASS, false)
+
+    fun setDpiBypassEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DPI_BYPASS, enabled).apply()
+    }
+
+    fun isCleanHandshakeEnabled(ctx: Context): Boolean =
+        SingBoxManager.isCleanHandshakeEnabled(ctx)
+
+    fun setCleanHandshakeEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_CLEAN_HANDSHAKE, enabled).apply()
+    }
+
+    fun getMtu(ctx: Context): Int = SingBoxManager.getMtu(ctx)
+
+    fun setMtu(ctx: Context, value: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(SingBoxManager.KEY_MTU, value.coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX)).apply()
+    }
+
+    fun isRecordFragmentEnabled(ctx: Context): Boolean =
+        SingBoxManager.isRecordFragmentEnabled(ctx)
+
+    fun setRecordFragmentEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_RECORD_FRAGMENT, enabled).apply()
+    }
+
+    fun isQuicAllowed(ctx: Context): Boolean = SingBoxManager.isQuicAllowed(ctx)
+
+    fun setQuicAllowed(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(SingBoxManager.KEY_QUIC_ALLOWED, enabled).apply()
+    }
+
+    fun getDnsProvider(ctx: Context): String = DnsBootstrap.getProviderId(ctx)
+    fun setDnsProvider(ctx: Context, id: String) = DnsBootstrap.setProviderId(ctx, id)
+    fun getDnsCustomUrl(ctx: Context): String = DnsBootstrap.getCustomUrl(ctx)
+    fun setDnsCustomUrl(ctx: Context, url: String) = DnsBootstrap.setCustomUrl(ctx, url)
+
+    /** Single source of truth for connection-affecting flags — used by both ZenVpnService and ProbeCoreRunner. */
+    data class ConnectionFlags(val enableFragment: Boolean, val enableDpiBypass: Boolean)
+    fun getConnectionFlags(ctx: Context) = ConnectionFlags(
+        enableFragment = isAggressiveFragmentEnabled(ctx),
+        enableDpiBypass = isDpiBypassEnabled(ctx)
+    )
+
     fun isAutoConnectEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_AUTO_CONNECT, false)
@@ -43,28 +102,62 @@ object AppSettings {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTO_CONNECT, enabled).apply()
     }
+
+    /** 0 = follow system, 1 = light, 2 = dark */
+    fun getThemeMode(ctx: Context): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_THEME_MODE, 0)
+
+    fun setThemeMode(ctx: Context, mode: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_THEME_MODE, mode).apply()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
-    var aggressive by remember {
-        mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx))
-    }
-    var autoConnect by remember {
-        mutableStateOf(AppSettings.isAutoConnectEnabled(ctx))
+    var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
+    var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
+    var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
+    var mtu by remember { mutableStateOf(AppSettings.getMtu(ctx)) }
+    var recordFragment by remember { mutableStateOf(AppSettings.isRecordFragmentEnabled(ctx)) }
+    var quicAllowed by remember { mutableStateOf(AppSettings.isQuicAllowed(ctx)) }
+    var dnsProvider by remember { mutableStateOf(AppSettings.getDnsProvider(ctx)) }
+    var dnsCustomUrl by remember { mutableStateOf(AppSettings.getDnsCustomUrl(ctx)) }
+    var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
+    var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
+
+    // Keep local states in sync if changed from another screen (e.g. Servers toggle)
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                AppSettings.KEY_THEME_MODE -> themeMode = AppSettings.getThemeMode(ctx)
+                AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
+                AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
+                AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
+                SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
+                SingBoxManager.KEY_MTU -> mtu = AppSettings.getMtu(ctx)
+                SingBoxManager.KEY_RECORD_FRAGMENT -> recordFragment = AppSettings.isRecordFragmentEnabled(ctx)
+                SingBoxManager.KEY_QUIC_ALLOWED -> quicAllowed = AppSettings.isQuicAllowed(ctx)
+                DnsBootstrap.KEY_DNS_PROVIDER -> { dnsProvider = AppSettings.getDnsProvider(ctx); dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx) }
+                DnsBootstrap.KEY_DNS_CUSTOM_URL -> dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     Scaffold(topBar = {
         TopAppBar(title = { Text("Settings", fontWeight = FontWeight.Bold) })
     }) { padding ->
         Column(
-            modifier = Modifier.padding(padding).padding(16.dp),
+            modifier = Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Auto-connect section
-            Text("اتصال هوشمند", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            // Appearance section
+            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -72,9 +165,49 @@ fun SettingsScreen() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("⚡ اتوکانکت — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "وقتی روشنه، دکمه Connect خودکار بهترین سرور (کمترین ping) رو انتخاب می‌کنه. بعد از هر تست ⚡ هم به‌روزرسانی میشه.",
+                            "Choose light, dark, or follow the system setting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Segmented button: System / Light / Dark — atomic apply()
+                    SingleChoiceSegmentedButtonRow {
+                        SegmentedButton(
+                            selected = themeMode == 0,
+                            onClick = { themeMode = 0; AppSettings.setThemeMode(ctx, 0) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                            label = { Text("Auto", style = MaterialTheme.typography.labelMedium) }
+                        )
+                        SegmentedButton(
+                            selected = themeMode == 1,
+                            onClick = { themeMode = 1; AppSettings.setThemeMode(ctx, 1) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                            label = { Text("Light", style = MaterialTheme.typography.labelMedium) }
+                        )
+                        SegmentedButton(
+                            selected = themeMode == 2,
+                            onClick = { themeMode = 2; AppSettings.setThemeMode(ctx, 2) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                            label = { Text("Dark", style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+            }
+
+            // Auto-connect section
+            Text("Smart Connect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "When enabled, Connect automatically picks the fastest server (lowest ping). Updated after each test.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -89,19 +222,19 @@ fun SettingsScreen() {
                 }
             }
 
-            // Anti-filter section
+            // Anti-filter section — fixed text wrapping + top alignment so descriptions fully visible
             Text("Anti-Filter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("حالت تهاجمی (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Aggressive mode (TCP Fragment)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "فقط در اختلال سراسری روشن کنید — هر اتصال ۵۰-۲۰۰ms کندتر ولی DPI قوی را دور می‌زند. در حالت عادی خاموش بگذارید.",
+                                "فقط وقتی اختلال شدید است روشن کنید: هر اتصال را کمی کندتر (۵۰ تا ۲۰۰ میلی‌ثانیه) ولی مقاوم‌تر می‌کند. در حالت عادی خاموش بماند. با گزینه‌های ضدفیلتر دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -115,16 +248,172 @@ fun SettingsScreen() {
                         )
                     }
                     Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("DPI Bypass (Cloudflare trick)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "اتصال را شبیه اتصال‌های معمولی نشان می‌دهد تا فیلترینگ متوجه آن نشود؛ روی همه سرورها اعمال می‌شود. با گزینه‌های دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = dpiBypass,
+                            onCheckedChange = {
+                                dpiBypass = it
+                                AppSettings.setDpiBypassEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Clean handshake (diagnosis)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "ساده‌ترین شکل اتصال بدون هیچ ترفندی، فقط برای تست و عیب‌یابی؛ وقتی روشن کنید که شبکه ترفندهای دیگر را خراب می‌کند. تغییر آن از اتصال بعدی اعمال می‌شود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = cleanHandshake,
+                            onCheckedChange = {
+                                cleanHandshake = it
+                                AppSettings.setCleanHandshakeEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Record fragment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "پیام اول اتصال را تکه‌تکه می‌فرستد تا فیلترهای ساده متوجه نشوند؛ کمی سرعت کم می‌شود و بعضی اپراتورها چنین اتصالی را قطع می‌کنند. با گزینه‌های دیگر هم‌پوشانی دارد و تغییر آن از اتصال بعدی اعمال می‌شود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = recordFragment,
+                            onCheckedChange = {
+                                recordFragment = it
+                                AppSettings.setRecordFragmentEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("QUIC (UDP)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "وقتی روشن است (پیش‌فرض) ترافیک UDP مثل یوتیوب و تماس سریع می‌رود؛ وقتی نت UDP را خراب می‌کند خاموش کنید تا همه‌چیز از TCP پایدار برود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = quicAllowed,
+                            onCheckedChange = {
+                                quicAllowed = it
+                                AppSettings.setQuicAllowed(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
                     Text(
-                        "پیش‌فرض: خاموش | record_fragment همیشه روشن است (سریع، برای SNI-throttle کافی)",
+                        "پیش‌فرض: فقط QUIC روشن؛ بقیه خاموش (سریع‌ترین حالت). فقط چیزی را روشن کنید که شبکه شما لازم دارد؛ این گزینه‌ها با هم هم‌پوشانی دارند و تغییر آن‌ها از اتصال بعدی اعمال می‌شود.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (aggressive) {
                         Text(
-                            "⚠️ فعال — اتصال اول کندتر خواهد بود",
+                            "فعال — اتصال بعدی کمی کندتر وصل می‌شود",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+
+            // MTU tuning (TUN interface): 1280 = safe everywhere (IPv6 minimum,
+            // fixes PMTUD black holes on carriers filtering ICMP). Higher
+            // (up to 1500) can help throughput on clean networks. Applies on
+            // next connect.
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("MTU: $mtu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Range 1280..1500 (default 1280). Raise only if 1280 is stable and you need more throughput.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = mtu.toFloat(),
+                        onValueChange = { mtu = (it + 0.5f).toInt().coerceIn(SingBoxManager.MTU_MIN, SingBoxManager.MTU_MAX); AppSettings.setMtu(ctx, mtu) },
+                        onValueChangeFinished = { AppSettings.setMtu(ctx, mtu) },
+                        valueRange = SingBoxManager.MTU_MIN.toFloat()..SingBoxManager.MTU_MAX.toFloat(),
+                        steps = 0
+                    )
+                }
+            }
+
+            // DNS provider: encrypted DNS inside the tunnel + DoH bootstrap.
+            // Auto races Cloudflare vs Google once per 10 minutes.
+            Text("DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val dnsOptions = listOf(
+                        DnsBootstrap.PROVIDER_AUTO to "خودکار (سریع‌ترین)",
+                        DnsBootstrap.PROVIDER_CLOUDFLARE to "Cloudflare",
+                        DnsBootstrap.PROVIDER_GOOGLE to "Google",
+                        DnsBootstrap.PROVIDER_QUAD9 to "Quad9",
+                        DnsBootstrap.PROVIDER_ADGUARD to "AdGuard",
+                        DnsBootstrap.PROVIDER_CUSTOM to "دلخواه"
+                    )
+                    dnsOptions.forEach { (id, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                dnsProvider = id
+                                AppSettings.setDnsProvider(ctx, id)
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = dnsProvider == id,
+                                onClick = {
+                                    dnsProvider = id
+                                    AppSettings.setDnsProvider(ctx, id)
+                                }
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (dnsProvider == DnsBootstrap.PROVIDER_CUSTOM) {
+                        OutlinedTextField(
+                            value = dnsCustomUrl,
+                            onValueChange = {
+                                dnsCustomUrl = it
+                                AppSettings.setDnsCustomUrl(ctx, it)
+                            },
+                            label = { Text("https://.../dns-query") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -140,7 +429,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "gvisor + MTU 1280 | record_fragment: on | fragment: ${if (aggressive) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
+                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || recordFragment) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -134,7 +134,7 @@ object SupabaseClient {
         //   val supabase = client as SupabaseClient
         //   return supabase.from("servers").select().decodeList<Map<String, Any>>()
         Log.w(TAG, "[STUB] fetchServersInternal — no backend")
-        return emptyList()
+        return null
     }
 
     private suspend fun fetchFeatureFlagsInternal(): Map<String, Any>? {

@@ -50,14 +50,34 @@ object FeatureFlags {
      */
     fun applyRemoteFlags(flags: Map<String, Any>) {
         Log.i(TAG, "Applying remote flags: $flags")
-        flags["enable_remote_servers"]?.let { enableRemoteServers = it as? Boolean ?: enableRemoteServers }
-        flags["enable_analytics"]?.let { enableAnalytics = it as? Boolean ?: enableAnalytics }
-        flags["enable_crash_reporting"]?.let { enableCrashReporting = it as? Boolean ?: enableCrashReporting }
-        flags["enable_paywall"]?.let { enablePaywall = it as? Boolean ?: enablePaywall }
-        flags["enable_geo_selection"]?.let { enableGeoSelection = it as? Boolean ?: enableGeoSelection }
-        flags["maintenance_mode"]?.let { maintenanceMode = it as? Boolean ?: maintenanceMode }
+        flags["enable_remote_servers"]?.let { coerceBoolean(it)?.let { v -> enableRemoteServers = v } }
+        flags["enable_analytics"]?.let { coerceBoolean(it)?.let { v -> enableAnalytics = v } }
+        flags["enable_crash_reporting"]?.let { coerceBoolean(it)?.let { v -> enableCrashReporting = v } }
+        flags["enable_paywall"]?.let { coerceBoolean(it)?.let { v -> enablePaywall = v } }
+        flags["enable_geo_selection"]?.let { coerceBoolean(it)?.let { v -> enableGeoSelection = v } }
+        flags["maintenance_mode"]?.let { coerceBoolean(it)?.let { v -> maintenanceMode = v } }
         flags["min_supported_version"]?.let { minSupportedVersion = it as? String ?: minSupportedVersion }
-        flags["enable_supabase"]?.let { enableSupabase = it as? Boolean ?: enableSupabase }
+        flags["enable_supabase"]?.let { coerceBoolean(it)?.let { v -> enableSupabase = v } }
+    }
+
+    /**
+     * Coerce a remote flag value to Boolean. Accepts Boolean, Number (1/0)
+     * and String (true/false/1/0/yes/no, case-insensitive, trimmed).
+     * Returns null when the value is unrecognized — caller keeps the old value.
+     */
+    private fun coerceBoolean(v: Any?): Boolean? = when (v) {
+        is Boolean -> v
+        is Number -> when (v.toInt()) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+        is String -> when (v.trim().lowercase()) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> null
+        }
+        else -> null
     }
 
     /** Reset to compile-time defaults (useful in tests / logout). */

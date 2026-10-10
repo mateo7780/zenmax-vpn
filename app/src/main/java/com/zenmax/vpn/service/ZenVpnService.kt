@@ -1,6 +1,5 @@
 package com.zenmax.vpn.service
 import com.zenmax.vpn.BuildConfig
-import com.zenmax.vpn.ZenMaxApplication
 
 import android.Manifest
 import android.app.Notification
@@ -12,13 +11,19 @@ import android.net.VpnService
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -27,7 +32,7 @@ import kotlinx.coroutines.launch
  * Flow:
  *  1. UI calls [startVpn] via Intent action [ACTION_CONNECT]
  *  2. Service establishes TUN via [VpnService.Builder]
- *  3. Delegates packet forwarding to [SingBoxManager] and libbox
+ *  3. Delegates packet forwarding to [SingBoxManager] (libbox stub)
  *  4. Teardown on [ACTION_DISCONNECT] or [onRevoke]
  */
 class ZenVpnService : VpnService() {
@@ -37,9 +42,11 @@ class ZenVpnService : VpnService() {
 
         const val ACTION_CONNECT = "com.zenmax.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.zenmax.vpn.DISCONNECT"
+        const val ACTION_SWITCH_SERVER = "com.zenmax.vpn.SWITCH_SERVER"
 
-        private const val EXTRA_SERVER_ID = "extra_server_id"
-        private const val NO_SERVER_ID = -1L
+        const val EXTRA_SERVER_JSON = "extra_server_json"
+        /** JSON array of pool servers (VpnServer.toJson) for selector-based hot-swap config. */
+        const val EXTRA_SERVERS_POOL_JSON = "extra_servers_pool_json"
 
         const val BROADCAST_STATUS = "com.zenmax.vpn.STATUS"
         const val EXTRA_STATUS = "extra_status"
@@ -57,21 +64,62 @@ class ZenVpnService : VpnService() {
             null
         }
 
-        /** Intents are observable by system diagnostics: pass only a database ID, never proxy credentials. */
-        fun connectIntent(context: android.content.Context, serverId: Long): Intent =
-            Intent(context, ZenVpnService::class.java).apply {
+        fun connectIntent(
+            context: android.content.Context,
+            server: SingBoxManager.VpnServer,
+            pool: List<SingBoxManager.VpnServer> = emptyList()
+        ): Intent = Intent(context, ZenVpnService::class.java).apply {
             action = ACTION_CONNECT
-            putExtra(EXTRA_SERVER_ID, serverId)
+            // Full server descriptor as JSON — no field (TLS/SNI/transport/reality…) is lost en route
+            putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
+            if (pool.size > 1) {
+                putExtra(EXTRA_SERVERS_POOL_JSON, org.json.JSONArray().apply {
+                    pool.forEach { put(it.toJson()) }
+                }.toString())
+            }
         }
 
         fun disconnectIntent(context: android.content.Context): Intent =
             Intent(context, ZenVpnService::class.java).apply { action = ACTION_DISCONNECT }
+
+        /** True while our tunnel service process is alive (any state). */
+        fun isRunning(context: android.content.Context): Boolean = try {
+            val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            @Suppress("DEPRECATION")
+            am.getRunningServices(Int.MAX_VALUE).any { it.service.className == ZenVpnService::class.java.name }
+        } catch (_: Exception) {
+            false
+        }
+
+        /** Hot-swap intent: switch the LIVE tunnel to [server] without disconnecting. */
+        fun switchServerIntent(
+            context: android.content.Context,
+            server: SingBoxManager.VpnServer,
+            pool: List<SingBoxManager.VpnServer>
+        ): Intent = Intent(context, ZenVpnService::class.java).apply {
+            action = ACTION_SWITCH_SERVER
+            putExtra(EXTRA_SERVER_JSON, server.toJson().toString())
+            putExtra(EXTRA_SERVERS_POOL_JSON, org.json.JSONArray().apply {
+                pool.forEach { put(it.toJson()) }
+            }.toString())
+        }
     }
 
     private var singBoxManager: SingBoxManager? = null
-    private var vpnJob: Job? = null
+    /** Pool the current config was built from (for switchServer tag resolution). */
+    @Volatile private var currentPool: List<SingBoxManager.VpnServer> = emptyList()
+    @Volatile private var vpnJob: Job? = null
+    /** Debounced notification rewrite (kills flap lag — rapid core picks coalesce). */
+    @Volatile private var notifyDebounce: Job? = null
+    /** One label for Home + notification: pre-cleaned at intent build time. */
+    private fun notifyLabel(s: SingBoxManager.VpnServer): String =
+        s.displayName.ifEmpty { s.name.ifEmpty { s.address } }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val repository get() = (application as ZenMaxApplication).repository
+    // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
+    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vpnLock = Any()
+    @Volatile private var lastStartMs = 0L
+    @Volatile private var switchJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -87,14 +135,22 @@ class ZenVpnService : VpnService() {
         LogCollector.i(TAG, "onStartCommand action=$action")
         when (action) {
             ACTION_CONNECT -> {
-                val serverId = intent.getLongExtra(EXTRA_SERVER_ID, NO_SERVER_ID)
-                    .takeIf { it != NO_SERVER_ID }
-                LogCollector.i(TAG, "CONNECT: serverId=${serverId ?: "missing"}")
-                startVpn(serverId)
+                val server = intentToServer(intent)
+                LogCollector.i(TAG, "CONNECT: server=${server?.name ?: "null"} address=${server?.address ?: "null"}")
+                // Pool travels with the intent — remember it for config generation
+                val pool = intentToPool(intent)
+                if (pool.isNotEmpty()) currentPool = pool
+                startVpn(server)
             }
             ACTION_DISCONNECT -> {
                 LogCollector.i(TAG, "DISCONNECT requested")
                 stopVpn()
+            }
+            ACTION_SWITCH_SERVER -> {
+                val server = intentToServer(intent)
+                val pool = intentToPool(intent)
+                LogCollector.i(TAG, "SWITCH_SERVER: ${server?.name ?: "null"} (pool=${pool.size})")
+                switchServer(server, pool)
             }
             else -> {
                 LogCollector.w(TAG, "Unknown action=$action — stopping service")
@@ -115,8 +171,8 @@ class ZenVpnService : VpnService() {
         Log.i(TAG, "onDestroy")
         LogCollector.i(TAG, "Service destroyed")
         stopVpnSync()
-        VpnConnectionState.publish(VpnConnectionPhase.DISCONNECTED, "Disconnected")
         serviceScope.cancel()
+        teardownScope.cancel()
         super.onDestroy()
     }
 
@@ -124,44 +180,83 @@ class ZenVpnService : VpnService() {
     // TUN + sing-box
     // ------------------------------------------------------------------
 
-    private fun startVpn(serverId: Long?) {
-        if (vpnJob?.isActive == true) {
-            LogCollector.w(TAG, "VPN already running — ignoring")
-            return
-        }
-        if (serverId == null) {
-            broadcastStatus("failed", "No server was selected")
-            stopSelf()
-            return
+    private fun startVpn(server: SingBoxManager.VpnServer?) {
+        synchronized(vpnLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastStartMs < 800) {
+                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
+                return
+            }
+            lastStartMs = now
+            if (vpnJob?.isActive == true) {
+                LogCollector.w(TAG, "VPN already running — ignoring")
+                return
+            }
         }
 
-        LogCollector.i(TAG, "Starting VPN for server ID $serverId...")
-        startForegroundWithNotification("Connecting...")
-        broadcastStatus("connecting", "Connecting")
+        LogCollector.i(TAG, "Starting VPN for ${server?.let { notifyLabel(it) } ?: "unknown"}...")
+        startForegroundWithNotification("Connecting to ${server?.let { notifyLabel(it) } ?: "server"}...")
+        broadcastStatus("connecting", server?.let { notifyLabel(it) } ?: "Connecting")
 
         vpnJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                // Resolve credentials only inside the app process; service Intents
-                // carry only the database ID.
-                val targetServer = repository.getServer(serverId)?.toVpnServer()
-                    ?: error("The selected server no longer exists")
+                // sing-box TUN is created via libbox PlatformInterface.openTun()
+                val targetServer = server ?: SingBoxManager.VpnServer(
+                    name = "Demo",
+                    address = "127.0.0.1",
+                    port = 1080,
+                    protocol = SingBoxManager.Protocol.VMESS
+                )
 
-                val enableFragment = AppSettings.isAggressiveFragmentEnabled(this@ZenVpnService)
+                val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
+                val enableFragment = flags.enableFragment
                 if (enableFragment) LogCollector.i(TAG, "Aggressive fragment ENABLED — adding tls.fragment")
-                launch(Dispatchers.Main) {
-                    updateNotification("Connecting to ${targetServer.name}...")
+                if (flags.enableDpiBypass) LogCollector.i(TAG, "DPI Bypass ENABLED — raw TLS + ciphers + fragment")
+                val pool = currentPool
+                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment, dpiBypass=${flags.enableDpiBypass}, pool=${pool.size})...")
+                // DoH bootstrap + tunnel DNS provider (fail-open; cached).
+                val dnsProv = DnsBootstrap.tunnelProvider(this@ZenVpnService)
+                val dialProvs = listOf(dnsProv)
+                suspend fun resolveVpn(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
+                    if (DnsBootstrap.isIpLiteral(s.address)) s
+                    else s.copy(address = DnsBootstrap.resolveHost(s.address, dialProvs))
+                val resolvedTarget = resolveVpn(targetServer)
+                val resolvedPool = coroutineScope {
+                    pool.map { s -> async { resolveVpn(s) } }.awaitAll()
                 }
-                LogCollector.i(TAG, "Generating sing-box config for ${targetServer.name} (fragment=$enableFragment)...")
-                val config = singBoxManager!!.generateConfig(targetServer, enableFragment)
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, resolvedPool, flags.enableDpiBypass, dnsProv)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
 
                 launch(Dispatchers.Main) {
-                    updateNotification("Connected — ${targetServer.name}")
+                    updateNotification("Connected — ${notifyLabel(targetServer)}")
                 }
-                broadcastStatus("connected", targetServer.name)
-                LogCollector.i(TAG, "VPN CONNECTED: ${targetServer.name}")
+                broadcastStatus("connected", notifyLabel(targetServer))
+                LogCollector.i(TAG, "VPN CONNECTED: ${notifyLabel(targetServer)}")
+                startWatchdog()
+                // Notification sync with the CORE's live pick: the urltest pool
+                // hot-switches inside the tunnel. Tags are stableTag hashes
+                // (NOT p<id>), so match EXACTLY against the pool — the old
+                // fuzzy match printed raw hashes. Rapid picks are debounced
+                // (1.5s) so the notification never flaps/lags.
+                launch {
+                    singBoxManager?.currentRunner()?.let { r ->
+                        var last: String? = r.selectedTag.value
+                        r.selectedTag.collect { tag ->
+                            if (tag == null || tag == last) return@collect
+                            last = tag
+                            val member = currentPool.firstOrNull { SingBoxManager.stableTag(it) == tag }
+                            val pretty = member?.let { notifyLabel(it) } ?: return@collect
+                            notifyDebounce?.cancel()
+                            notifyDebounce = serviceScope.launch {
+                                kotlinx.coroutines.delay(1500)
+                                launch(Dispatchers.Main) { updateNotification("Connected — $pretty") }
+                                LogCollector.i(TAG, "notification synced to core pick: $pretty")
+                            }
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "VPN start failed", e)
                 LogCollector.e(TAG, "VPN start FAILED: ${e.message}", e)
@@ -173,11 +268,24 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
-        LogCollector.i(TAG, "Stopping VPN...")
-        vpnJob?.cancel()
-        vpnJob = null
-
-        serviceScope.launch(Dispatchers.IO) {
+        try { notifyDebounce?.cancel() } catch (_: Exception) {}
+        notifyDebounce = null
+        synchronized(vpnLock) {
+            if (vpnJob == null) {
+                LogCollector.w(TAG, "stopVpn: already stopped — ignoring")
+                broadcastStatus("disconnected", "Disconnected")
+                stopForegroundCompat()
+                stopSelf()
+                return
+            }
+            LogCollector.i(TAG, "Stopping VPN...")
+            vpnJob?.cancel()
+            vpnJob = null
+            currentPool = emptyList()
+            stopWatchdog()
+        }
+        // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
+        teardownScope.launch {
             stopEngine()
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()
@@ -196,6 +304,7 @@ class ZenVpnService : VpnService() {
         Log.i(TAG, "stopVpnSync")
         vpnJob?.cancel()
         vpnJob = null
+        stopWatchdog()
         try {
             singBoxManager?.runnerStopBlocking()
         } catch (e: Exception) {
@@ -212,14 +321,201 @@ class ZenVpnService : VpnService() {
     // Helpers
     // ------------------------------------------------------------------
 
-    private fun broadcastStatus(status: String, message: String) {
-        val phase = when (status) {
-            "connecting" -> VpnConnectionPhase.CONNECTING
-            "connected" -> VpnConnectionPhase.CONNECTED
-            "failed" -> VpnConnectionPhase.FAILED
-            else -> VpnConnectionPhase.DISCONNECTED
+    private fun intentToServer(intent: Intent): SingBoxManager.VpnServer? {
+        val json = intent.getStringExtra(EXTRA_SERVER_JSON) ?: return null
+        return try {
+            val s = SingBoxManager.VpnServer.fromJson(org.json.JSONObject(json))
+            if (s.address.isEmpty()) null else s
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "Failed to parse server JSON: ${e.message}")
+            null
         }
-        VpnConnectionState.publish(phase, message)
+    }
+
+    private fun intentToPool(intent: Intent): List<SingBoxManager.VpnServer> {
+        val json = intent.getStringExtra(EXTRA_SERVERS_POOL_JSON) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                try {
+                    val s = SingBoxManager.VpnServer.fromJson(arr.getJSONObject(i))
+                    if (s.address.isEmpty()) null else s
+                } catch (_: Exception) { null }
+            }
+        } catch (e: Exception) {
+            LogCollector.e(TAG, "Failed to parse pool JSON: ${e.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Hot-swap the live tunnel to [server] without dropping the TUN.
+     * Reloads the engine IN PLACE with the given pool (cross-sub switches
+     * keep the same TUN fd — ~1s, no VPN icon drop). Falls back to a full
+     * stop+start when reload fails or the engine isn't running.
+     */
+    private fun switchServer(server: SingBoxManager.VpnServer?, pool: List<SingBoxManager.VpnServer>) {
+        if (server == null) {
+            LogCollector.w(TAG, "SWITCH ignored — server null (parse failed)")
+            return
+        }
+        // Always clean reconnect — no hot-swap. One bad outbound never breaks others.
+        // vpnJob is a one-shot launch (completes after start), so isActive is NOT a reliable
+        // "VPN running" check — use actual engine state. Always stop first to avoid "Already running".
+        val wasRunning = singBoxManager?.isRunning() == true
+        LogCollector.i(TAG, "SWITCH to ${notifyLabel(server)} (${server.address}) wasRunning=$wasRunning pool=${pool.size}")
+        broadcastStatus("switching", notifyLabel(server))
+        updateNotification("Switching to ${notifyLabel(server)}...")
+        switchJob?.cancel()
+        switchJob = serviceScope.launch(Dispatchers.IO) {
+            // Path 1: reload in place (TUN kept, ~1s). Needs a running engine.
+            if (wasRunning || singBoxManager?.isRunning() == true) {
+                try {
+                    val flags = AppSettings.getConnectionFlags(this@ZenVpnService)
+                    val effPool = pool.ifEmpty { listOf(server) }
+                    // DoH bootstrap + tunnel DNS provider (cached hits are instant; keeps switch ~1s).
+                    val dnsProvSw = DnsBootstrap.tunnelProvider(this@ZenVpnService)
+                    suspend fun resolveSw(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
+                        if (DnsBootstrap.isIpLiteral(s.address)) s
+                        else s.copy(address = DnsBootstrap.resolveHost(s.address, listOf(dnsProvSw)))
+                    val config = singBoxManager!!.generateConfig(
+                        resolveSw(server), flags.enableFragment,
+                        coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() },
+                        flags.enableDpiBypass, dnsProvSw)
+                    val res = singBoxManager!!.reload(config)
+                    if (res.isSuccess) {
+                        if (pool.isNotEmpty()) currentPool = pool
+                        LogCollector.i(TAG, "SWITCH reloaded in place, TUN kept (pool=${effPool.size})")
+                        launch(Dispatchers.Main) { updateNotification("Connected — ${notifyLabel(server)}") }
+                        broadcastStatus("connected", notifyLabel(server))
+                        return@launch
+                    }
+                    LogCollector.w(TAG, "SWITCH reload failed (${res.exceptionOrNull()?.message}) — clean reconnect")
+                } catch (e: Exception) {
+                    LogCollector.w(TAG, "SWITCH reload threw (${e.message}) — clean reconnect")
+                }
+                // Path 2 (fallback): clean reconnect. For switch we MUST NOT
+                // call stopVpn() — it does stopSelf() and kills the service
+                // before the new start. Do engine-only stop.
+                LogCollector.i(TAG, "SWITCH — stopping engine only (keep service alive)")
+                // Cancel the old vpnJob without tearing down the service
+                synchronized(vpnLock) {
+                    vpnJob?.cancel()
+                    vpnJob = null
+                }
+                try { singBoxManager?.stop() } catch (e: Exception) { LogCollector.w(TAG, "stop engine: ${e.message}") }
+                // Wait for engine to actually stop
+                var waited = 0
+                while (singBoxManager?.isRunning() == true && waited < 1500) {
+                    kotlinx.coroutines.delay(100)
+                    waited += 100
+                }
+                if (singBoxManager?.isRunning() == true) {
+                    LogCollector.w(TAG, "Engine still running after ${waited}ms — forcing runner stop")
+                    try { singBoxManager?.runnerStopBlocking() } catch (_: Exception) {}
+                    kotlinx.coroutines.delay(200)
+                }
+                LogCollector.i(TAG, "Engine stopped after ${waited}ms, starting new server")
+            } else {
+                LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
+            }
+            currentPool = pool
+            // Reset debounce so rapid switch isn't ignored (lastStartMs <800ms)
+            synchronized(vpnLock) { lastStartMs = 0 }
+            startVpn(server)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Watchdog: frozen engine totals => suspect dead tunnel.
+    // ------------------------------------------------------------------
+
+    private var watchdogJob: Job? = null
+    @Volatile private var tunnelBornMs = 0L
+
+    /** Started after every successful connect; stopped with the tunnel. */
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        tunnelBornMs = System.currentTimeMillis()
+        watchdogJob = serviceScope.launch(Dispatchers.IO) {
+            var lastUp = -1L
+            var lastDown = -1L
+            var lastMoveMs = 0L
+            var suspectSentMs = 0L
+            var loggedAvail: Boolean? = null
+            var prevFailedFast = -1L
+            var prevClosed = -1L
+            var prevConnBytes = -1L
+            var loggedConn = false
+            while (isActive) {
+                delay(15_000)
+                val mgr = singBoxManager ?: break
+                if (mgr.isRunning() != true) break
+                val st = try { mgr.tunnelStatusFlow()?.value } catch (_: Exception) { null }
+                if (st == null) continue
+                if (loggedAvail == null) {
+                    loggedAvail = st.trafficAvailable
+                    LogCollector.i(TAG, "Watchdog live — trafficAvailable=${st.trafficAvailable}")
+                }
+                // Death wave (Connections API): several fast-dying closes in
+                // one tick = the tunnel is failing NOW, no 45s wait. Same
+                // cooldown as the freeze path. Needs prior traffic (else idle).
+                try {
+                    val cs = mgr.connStatsFlow()?.value
+                    if (cs != null) {
+                        if (!loggedConn) {
+                            loggedConn = true
+                            LogCollector.i(TAG, "Watchdog live — connection events flowing")
+                        }
+                        // Stillborn hole: a tunnel that NEVER carried traffic has
+                        // lastMoveMs==0, so the wave below never fired on dead-
+                        // on-arrival tunnels. Young tunnels (<3min) with failing
+                        // dials are stillborn, not idle — suspect them too.
+                        val tunnelYoung = System.currentTimeMillis() - tunnelBornMs < 180_000
+                        if (prevFailedFast >= 0 && (lastMoveMs != 0L || tunnelYoung)) {
+                            val dFailed = cs.failedFast - prevFailedFast
+                            val dClosed = cs.closed - prevClosed
+                            val dBytes = cs.bytes - prevConnBytes
+                            val nowW = System.currentTimeMillis()
+                            if ((dFailed >= 5 || (dClosed >= 10 && dBytes <= 0)) &&
+                                nowW - suspectSentMs > 600_000
+                            ) {
+                                suspectSentMs = nowW
+                                LogCollector.w(TAG, "Watchdog: death wave (fast=$dFailed closed=$dClosed bytes=$dBytes) — suspect dead tunnel")
+                                broadcastStatus("watchdog_suspect", "")
+                            }
+                        }
+                        prevFailedFast = cs.failedFast
+                        prevClosed = cs.closed
+                        prevConnBytes = cs.bytes
+                    }
+                } catch (_: Exception) {}
+                // Fork doesn't feed totals: app-side periodic verify owns it.
+                if (!st.trafficAvailable) break
+                val now = System.currentTimeMillis()
+                if (st.upTotal != lastUp || st.downTotal != lastDown) {
+                    lastUp = st.upTotal
+                    lastDown = st.downTotal
+                    lastMoveMs = now
+                    continue
+                }
+                // Frozen. Never had traffic = idle user, not a dead tunnel.
+                if (lastMoveMs == 0L) continue
+                if (now - lastMoveMs > 45_000 && now - suspectSentMs > 600_000) {
+                    suspectSentMs = now
+                    LogCollector.w(TAG, "Watchdog: totals frozen ${now - lastMoveMs}ms — suspect dead tunnel")
+                    broadcastStatus("watchdog_suspect", "")
+                }
+            }
+        }
+    }
+
+    private fun stopWatchdog() {
+        try { watchdogJob?.cancel() } catch (_: Exception) {}
+        watchdogJob = null
+    }
+
+    private fun broadcastStatus(status: String, message: String) {
         sendBroadcast(Intent(BROADCAST_STATUS).apply {
             putExtra(EXTRA_STATUS, status)
             putExtra(EXTRA_MESSAGE, message)
@@ -268,6 +564,9 @@ class ZenVpnService : VpnService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIFICATION_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
                 @Suppress("DEPRECATION")
                 startForeground(NOTIFICATION_ID, notification)
@@ -294,19 +593,15 @@ class ZenVpnService : VpnService() {
 
     @Suppress("DEPRECATION")
     private fun updateNotification(text: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                LogCollector.w(TAG, "POST_NOTIFICATIONS not granted — skipping notify()")
-                return
-            }
-        }
+        // Foreground service notifications are exempt from POST_NOTIFICATIONS on Android 13+;
+        // skipping the update left the notification stuck on "Connecting..." causing sync drift.
         try {
             val nm = getSystemService(android.app.NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(text))
         } catch (e: SecurityException) {
             LogCollector.w(TAG, "notify SecurityException: ${e.message}")
+            // Fallback: try updating via startForeground again
+            try { startForeground(NOTIFICATION_ID, buildNotification(text)) } catch (_: Exception) {}
         }
     }
 

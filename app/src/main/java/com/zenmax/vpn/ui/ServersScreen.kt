@@ -1,8 +1,10 @@
 package com.zenmax.vpn.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
@@ -10,46 +12,84 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.cleanServerName
+import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
 import com.zenmax.vpn.viewmodel.ServersViewModel
+import com.zenmax.vpn.viewmodel.VpnViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServersScreen(vm: ServersViewModel = viewModel()) {
+fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel(), onNavigateToProfiles: () -> Unit = {}) {
     val servers by vm.servers.collectAsState()
+    LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
+    val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
-    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
 
-    // سورت قابل خاموش/روشن — خاموش: ترتیب درج (id)، روشن: کمترین ping اول، تست‌نشده/0 آخر
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+        sortByPing = AppSettings.isSortByPingEnabled(ctx)
+        autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
+                AppSettings.KEY_AUTO_CONNECT -> autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // Stable per-profile numbering: each profile's servers numbered 1..N by id ASC, stable across sorts
+    val idToStableNumber = remember(servers) {
+        servers.groupBy { it.profileId }.flatMap { (_, group) ->
+            group.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }
+        }.toMap()
+    }
+
+    // Sort toggle — OFF: insertion order (id ASC), ON: lowest ping first, untested last
     val displayedServers = remember(servers, sortByPing) {
-        if (!sortByPing) servers
+        if (!sortByPing) servers.sortedBy { it.id }
         else servers.sortedWith(compareBy(
-            { if (it.latencyMs <= 0) 1 else 0 }, // تست‌نشده/ناموفق آخر
+            { if (it.latencyMs <= 0) 1 else 0 },
             { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
             { it.name.lowercase() }
         ))
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) }) { padding ->
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(switchMessage) {
+        switchMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearSwitchMessage()
+        }
+    }
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Servers", fontWeight = FontWeight.Bold) }) },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
         if (servers.isEmpty()) {
             Box(modifier = Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                     Text("No servers imported.", style = MaterialTheme.typography.titleMedium)
                     Text("Add a subscription profile first.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onNavigateToProfiles) { Text("افزودن پروفایل") }
                 }
             }
         } else {
             LazyColumn(modifier = Modifier.padding(padding), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Auto-connect virtual row
                 item(key = "auto_header") {
                     ElevatedCard(
                         modifier = Modifier.fillMaxWidth(),
@@ -61,11 +101,11 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("⚡ Auto — بهترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("ON") }
                                 }
                                 Text(
-                                    fastest?.let { it.displayName() + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "روشن کن تا سریع‌ترین سرور خودکار انتخاب شود",
+                                    fastest?.let { displayName(it) + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "Turn on Auto to select fastest automatically",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
@@ -87,7 +127,6 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                         }
                     }
                 }
-                // سورت بر اساس پینگ — toggle
                 item(key = "sort_toggle") {
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -96,9 +135,9 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("مرتب‌سازی بر اساس پینگ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("Sort by ping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (sortByPing) "کمترین ping اول • تست‌نشده آخر" else "ترتیب پیش‌فرض (درج)",
+                                    if (sortByPing) "Lowest ping first • Untested last" else "Default order",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -111,33 +150,52 @@ fun ServersScreen(vm: ServersViewModel = viewModel()) {
                     }
                 }
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }
         }
     }
     confirmDelete?.let { s ->
-        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + s.displayName() + "?") },
+        // isSelected also marks the connected server: Home publishes every
+        // connect (manual + auto) via selectServer(), so selected ⟺ current.
+        // UI-only guard: same dialog, same delete call, extended text.
+        val hitsCurrent = s.isSelected
+        AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?" + if (hitsCurrent) "\nاتصال فعلی قطع می‌شود." else "") },
             confirmButton = { TextButton(onClick = { vm.deleteServer(s); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }
 }
+private fun displayName(server: Server): String =
+    cleanServerName(server.name, server.rawUri, server.address)
+
 @Composable
-private fun ServerRow(s: Server, onSelect: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
+    // No-risk memo: garbled-name detection runs once per server change.
+    val id = s.id; val nm = s.name; val uri = s.rawUri
+    val name = remember(id, nm, uri) { displayName(s) }
     if (showFullName) {
-        AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(s.displayName()) },
-            confirmButton = { TextButton(onClick = { showFullName = false }) { Text("باشه") } })
+        AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(name) },
+            confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
     }
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Stable number badge — Karing-style separate indicator before name
+            Box(
+                modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("$stableNumber", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(s.displayName(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
+                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
                     if (s.isSelected) Badge { Text("active") }
                     if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s.isFakeInfo()) Text("Info", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {

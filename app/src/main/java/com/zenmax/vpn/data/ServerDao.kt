@@ -70,7 +70,7 @@ interface ServerDao {
     @Query("UPDATE servers SET isSelected = CASE WHEN id = :id THEN 1 ELSE 0 END")
     suspend fun selectById(id: Long)
 
-    @Query("SELECT * FROM servers ORDER BY latencyMs ASC LIMIT 1")
+    @Query("SELECT * FROM servers WHERE latencyMs > 0 ORDER BY latencyMs ASC LIMIT 1")
     suspend fun getFastest(): Server?
 
     @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.latencyMs > 0 AND p.isEnabled = 1 ORDER BY s.latencyMs ASC LIMIT 1")
@@ -84,12 +84,40 @@ interface ServerDao {
     @Query(
         "UPDATE servers SET " +
         "latencyMs = :latency, latencyTestedAt = :testedAt, " +
-        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0, " +
+        "probeRuns = probeRuns + 1, " +
+        "probeWins = probeWins + CASE WHEN :latency > 0 THEN 1 ELSE 0 END, " +
+        "lastWinAt = CASE WHEN :latency > 0 THEN :testedAt ELSE lastWinAt END " +
         "WHERE id = :id"
     )
     suspend fun updateProbeResult(
         id: Long,
         latency: Int,
+        testedAt: Long,
+        probeSource: String,
+    )
+
+    /** Score a verify/proof run without touching latency (fast path + gate). */
+    @Query(
+        "UPDATE servers SET " +
+        "probeRuns = probeRuns + 1, " +
+        "probeWins = probeWins + CASE WHEN :won THEN 1 ELSE 0 END, " +
+        "lastWinAt = CASE WHEN :won THEN :at ELSE lastWinAt END " +
+        "WHERE id = :id"
+    )
+    suspend fun recordOutcome(id: Long, won: Boolean, at: Long)
+
+    /** Timeout is "unknown", not dead: mark failed for routing but do NOT touch
+     * success-rate counters (breaks the weak-signal vicious cycle where slow but
+     * usable servers accumulate losses and sink below untested newcomers). */
+    @Query(
+        "UPDATE servers SET " +
+        "latencyMs = 0, latencyTestedAt = :testedAt, " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "WHERE id = :id"
+    )
+    suspend fun updateProbeTimeout(
+        id: Long,
         testedAt: Long,
         probeSource: String,
     )
@@ -105,4 +133,24 @@ interface ServerDao {
 
     @Query("UPDATE servers SET latencyMs = -1, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)
+
+    /** Card-honesty touch: set display latency WITHOUT touching success-rate
+     * counters (verify/proof already scored via recordOutcome — calling
+     * updateProbeResult here would double-count). Manual single tests and
+     * fast-path verdicts use this so the card shows failed immediately. */
+    @Query(
+        "UPDATE servers SET " +
+        "latencyMs = :latency, latencyTestedAt = :testedAt, " +
+        "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0 " +
+        "WHERE id = :id"
+    )
+    suspend fun touchLatency(id: Long, latency: Int, testedAt: Long, probeSource: String)
+
+    /** Alive count for auto multi-sub chaining (zero alive = try next sub). */
+    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0")
+    suspend fun countAlive(profileId: Long): Int
+
+    /** Fresh-alive count (recently proven) — background-fill quota per sub. */
+    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0 AND s.latencyTestedAt >= :sinceMs")
+    suspend fun countFreshAlive(profileId: Long, sinceMs: Long): Int
 }

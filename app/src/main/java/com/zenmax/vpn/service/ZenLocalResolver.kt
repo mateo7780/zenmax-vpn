@@ -57,10 +57,17 @@ object ZenLocalResolver : LocalDNSTransport {
         }
         return runBlocking {
             suspendCancellableCoroutine { continuation ->
+                // Double-resume guard: DnsResolver may call onAnswer twice
+                // (or answer+error race) — second resume must be a no-op,
+                // never a FATAL crash. (tryResume is internal in our
+                // coroutines version, so an AtomicBoolean does the job.)
+                val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                fun complete(v: Unit) { if (done.compareAndSet(false, true)) continuation.resume(v) }
+                fun completeEx(e: Throwable) { if (done.compareAndSet(false, true)) continuation.resumeWithException(e) }
                 val signal = CancellationSignal()
                 ctx.onCancel(Func {
                     signal.cancel()
-                    continuation.resumeWithException(java.util.concurrent.CancellationException())
+                    completeEx(java.util.concurrent.CancellationException())
                 })
                 val callback = object : DnsResolver.Callback<ByteArray> {
                     override fun onAnswer(answer: ByteArray, rcode: Int) {
@@ -69,18 +76,18 @@ object ZenLocalResolver : LocalDNSTransport {
                         } else {
                             ctx.errorCode(rcode)
                         }
-                        continuation.resume(Unit)
+                        complete(Unit)
                     }
 
                     override fun onError(error: DnsResolver.DnsException) {
                         when (val cause = error.cause) {
                             is ErrnoException -> {
                                 ctx.errnoCode(cause.errno)
-                                continuation.resume(Unit)
+                                complete(Unit)
                                 return
                             }
                         }
-                        continuation.resumeWithException(error)
+                        completeEx(error)
                     }
                 }
                 DnsResolver.getInstance().rawQuery(
@@ -104,10 +111,13 @@ object ZenLocalResolver : LocalDNSTransport {
         return runBlocking {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 suspendCancellableCoroutine { continuation ->
+                    val done2 = java.util.concurrent.atomic.AtomicBoolean(false)
+                    fun complete2(v: Unit) { if (done2.compareAndSet(false, true)) continuation.resume(v) }
+                    fun completeEx2(e: Throwable) { if (done2.compareAndSet(false, true)) continuation.resumeWithException(e) }
                     val signal = CancellationSignal()
                     ctx.onCancel(Func {
                         signal.cancel()
-                        continuation.resumeWithException(java.util.concurrent.CancellationException())
+                        completeEx2(java.util.concurrent.CancellationException())
                     })
                     val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
                         @Suppress("ThrowableNotThrown")
@@ -119,18 +129,18 @@ object ZenLocalResolver : LocalDNSTransport {
                             } else {
                                 ctx.errorCode(rcode)
                             }
-                            continuation.resume(Unit)
+                            complete2(Unit)
                         }
 
                         override fun onError(error: DnsResolver.DnsException) {
                             when (val cause = error.cause) {
                                 is ErrnoException -> {
                                     ctx.errnoCode(cause.errno)
-                                    continuation.resume(Unit)
+                                    complete2(Unit)
                                     return
                                 }
                             }
-                            continuation.resumeWithException(error)
+                            completeEx2(error)
                         }
                     }
                     val type = when {

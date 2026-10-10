@@ -1,8 +1,8 @@
 package com.zenmax.vpn
 
 import android.app.Application
+import androidx.room.Room
 import com.zenmax.vpn.data.AppDatabase
-import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.supabase.FeatureFlags
 
@@ -10,7 +10,7 @@ class ZenMaxApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         LogCollector.init(this)
-        LogCollector.i("App", "ZenMax started — Build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        LogCollector.i("App", "ZenMax started — Build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) sha=${BuildConfig.GIT_SHA}")
         logPreviousExit()
     }
 
@@ -50,7 +50,8 @@ class ZenMaxApplication : Application() {
         } catch (_: Exception) {}
     }
 
-    val database by lazy { AppDatabase.getInstance(this) }
-    val repository by lazy { Repository(database, this) }
+    val database by lazy {
+        AppDatabase.getInstance(this)
+    }
     val featureFlags by lazy { FeatureFlags }
 }
