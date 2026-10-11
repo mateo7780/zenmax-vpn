@@ -64,9 +64,10 @@ object ReportSync {
                         liveBuf.clear()
                     }
                 }
-                if (batch != null) {
-                    val sent = ConfigCloud.sendReports(appCtx, batch, liveOp)
-                    Log.i(TAG, "live profile=$profileId op=$liveOp sent=$sent/${batch!!.size}")
+                val toSend = batch
+                if (toSend != null) {
+                    val sent = ConfigCloud.sendReports(appCtx, toSend, liveOp)
+                    Log.i(TAG, "live profile=$profileId op=$liveOp sent=$sent/${toSend.size}")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "pushLive failed: ${e.message}")
