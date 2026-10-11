@@ -34,7 +34,11 @@ object ReportSync {
             try {
                 val app = appCtx as ZenMaxApplication
                 val repo = Repository(app.database, appCtx)
-                val op = ConfigCloud.getOperator(appCtx)
+                // Operator comes from the TESTED profile's URL (?op=...), NOT the
+                // global setting. The setting may lag behind (user switched
+                // profile without confirming the picker), which mislabels reports.
+                val profile = repo.getProfile(profileId)
+                val op = extractOpFromUrl(profile?.url) ?: ConfigCloud.getOperator(appCtx)
                 val now = System.currentTimeMillis()
                 val servers = repo.getServersByProfile(profileId)
                     .filter { !it.isFakeInfo() && it.rawUri.isNotBlank() && (now - it.latencyTestedAt) < FRESH_MS }
@@ -50,11 +54,20 @@ object ReportSync {
                         delayMs = if (it.latencyMs > 0) it.latencyMs else 0,
                     )
                 }
-                val sent = ConfigCloud.sendReports(appCtx, reports)
+                val sent = ConfigCloud.sendReports(appCtx, reports, op)
                 Log.i(TAG, "profile=$profileId op=$op sent=$sent/${reports.size}")
             } catch (e: Exception) {
                 Log.w(TAG, "reportProfile failed: ${e.message}")
             }
         }
+    }
+
+    /** Extract ?op= from a cloud profile URL. Null for user/manual profiles. */
+    fun extractOpFromUrl(url: String?): String? {
+        if (url.isNullOrEmpty()) return null
+        val i = url.indexOf("op=")
+        if (i < 0) return null
+        val v = url.substring(i + 3).substringBefore("&").trim().lowercase()
+        return v.ifEmpty { null }
     }
 }
