@@ -65,15 +65,29 @@ object ConfigCloud {
             .edit().putString(KEY_BASE_URL, url.trim().trimEnd('/')).apply()
     }
 
-    /** Stable random id, generated once. No personal data (no phone number, no IMEI). */
+    /** Stable device id: ANDROID_ID (survives clear-data) with UUID fallback.
+     *  ANDROID_ID is per (device, user, app-signing-key) — resets only on
+     *  factory reset. No phone number / IMEI / MAC is ever read. */
     fun deviceId(ctx: Context): String {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        var id = p.getString(KEY_DEVICE_ID, null)
+        // 1. already migrated?
+        p.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotEmpty() && !it.startsWith("uuid:") }?.let { return it }
+        // 2. ANDROID_ID (stable across clear-data)
+        try {
+            val androidId = android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+            if (!androidId.isNullOrEmpty() && androidId != "9774d56d682e549a") {
+                val stable = "aid:$androidId"
+                p.edit().putString(KEY_DEVICE_ID, stable).apply()
+                return stable
+            }
+        } catch (_: Exception) { }
+        // 3. fallback: random UUID (old behavior; resets on clear-data)
+        var id = p.getString(KEY_DEVICE_ID, null)?.removePrefix("uuid:")
         if (id.isNullOrEmpty()) {
             id = UUID.randomUUID().toString()
-            p.edit().putString(KEY_DEVICE_ID, id).apply()
+            p.edit().putString(KEY_DEVICE_ID, "uuid:$id").apply()
         }
-        return id
+        return "uuid:$id"
     }
 
     fun getOperator(ctx: Context): String =
