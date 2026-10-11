@@ -52,6 +52,25 @@ val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Logs, Screen.Se
 fun NavigationRoot(app: ZenMaxApplication) {
     val navController = rememberNavController()
     val ctx = LocalContext.current
+    // Cloud operator gate: first run (or operator reset) forces the Persian
+    // picker BEFORE Home. Synced flag persists in the same prefs.
+    var cloudReady by remember {
+        mutableStateOf(
+            ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+                .getBoolean("cloud_operator_synced", false)
+        )
+    }
+    if (!cloudReady) {
+        com.zenmax.vpn.ui.OperatorPickerScreen(
+            onOperatorSynced = { _, _ -> },
+            onDismiss = {
+                ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
+                    .edit().putBoolean("cloud_operator_synced", true).apply()
+                cloudReady = true
+            }
+        )
+        return
+    }
     val vpnVm: VpnViewModel = viewModel()
     val serversVm: ServersViewModel = viewModel()
     val profilesVm: ProfilesViewModel = viewModel()

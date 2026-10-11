@@ -127,6 +127,15 @@ fun SettingsScreen() {
     var dnsCustomUrl by remember { mutableStateOf(AppSettings.getDnsCustomUrl(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
+    // Cloud operator row: current fa name + change dialog.
+    var showOperatorPicker by remember { mutableStateOf(false) }
+    var cloudOpName by remember {
+        mutableStateOf(
+            com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
+                .firstOrNull { it.id == com.zenmax.vpn.cloud.ConfigCloud.getOperator(ctx) }?.nameFa
+                ?: "عمومی"
+        )
+    }
 
     // Keep local states in sync if changed from another screen (e.g. Servers toggle)
     DisposableEffect(ctx) {
@@ -194,6 +203,43 @@ fun SettingsScreen() {
                         )
                     }
                 }
+            }
+
+            // Cloud operator section — above Smart Connect.
+            Text("اپراتور", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("اپراتور فعلی: $cloudOpName", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "لیست تست‌شده مخصوص اپراتور شما از سرور گرفته می‌شود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(onClick = { showOperatorPicker = true }) { Text("تغییر") }
+                }
+            }
+            if (showOperatorPicker) {
+                AlertDialog(
+                    onDismissRequest = { showOperatorPicker = false },
+                    confirmButton = {},
+                    text = {
+                        com.zenmax.vpn.ui.OperatorPickerScreen(
+                            onOperatorSynced = { _, _ -> },
+                            onDismiss = {
+                                showOperatorPicker = false
+                                cloudOpName = com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
+                                    .firstOrNull { it.id == com.zenmax.vpn.cloud.ConfigCloud.getOperator(ctx) }?.nameFa
+                                    ?: "عمومی"
+                            }
+                        )
+                    }
+                )
             }
 
             // Auto-connect section
