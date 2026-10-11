@@ -137,9 +137,9 @@ object ConfigCloud {
         return d.joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun sendReports(ctx: Context, reports: List<Report>): Int = withContext(Dispatchers.IO) {
+    suspend fun sendReports(ctx: Context, reports: List<Report>, operator: String? = null): Int = withContext(Dispatchers.IO) {
         if (reports.isEmpty()) return@withContext 0
-        val op = getOperator(ctx)
+        val op = operator ?: getOperator(ctx)
         val dev = deviceId(ctx)
         val appVer = try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
