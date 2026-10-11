@@ -1,0 +1,189 @@
+package com.zenmax.vpn.cloud
+
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * ConfigCloud — client for the zenmax-config Worker.
+ *
+ * Server-driven operators: GET /api/operators -> [{id,name_fa,enabled,sort}].
+ * Cached 24h in SharedPreferences; fallback list baked in for offline first-run.
+ *
+ * Reversibility: pure addition. No existing file modified to add this file.
+ */
+object ConfigCloud {
+
+    private const val TAG = "ConfigCloud"
+    const val DEFAULT_BASE_URL = "https://zenmax-config.alineysan-naha.workers.dev"
+
+    private const val PREFS = "zenmax_settings"
+    private const val KEY_BASE_URL = "cloud_base_url"
+    private const val KEY_DEVICE_ID = "cloud_device_id"
+    private const val KEY_OPERATOR = "cloud_operator"
+    private const val KEY_OPS_CACHE = "cloud_ops_cache"
+    private const val KEY_OPS_CACHE_AT = "cloud_ops_cache_at"
+
+    const val CACHE_TTL_MS = 24 * 3600 * 1000L
+    const val REPORT_LIMIT_PER_SYNC = 50
+
+    data class Operator(val id: String, val nameFa: String, val enabled: Boolean, val sort: Int)
+
+    val FALLBACK_OPERATORS = listOf(
+        Operator("general", "عمومی", true, 0),
+        Operator("mci", "همراه اول", true, 1),
+        Operator("mtn", "ایرانسل", true, 2),
+        Operator("mkh", "مخابرات", true, 3),
+        Operator("sht", "شاتل موبایل", true, 4),
+        Operator("sam", "سامانتل", true, 5),
+    )
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // ── prefs ──────────────────────────────────────────────
+    fun baseUrl(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
+
+    fun setBaseUrl(ctx: Context, url: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_BASE_URL, url.trim().trimEnd('/')).apply()
+    }
+
+    /** Stable random id, generated once. No personal data (no phone number, no IMEI). */
+    fun deviceId(ctx: Context): String {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var id = p.getString(KEY_DEVICE_ID, null)
+        if (id.isNullOrEmpty()) {
+            id = UUID.randomUUID().toString()
+            p.edit().putString(KEY_DEVICE_ID, id).apply()
+        }
+        return id
+    }
+
+    fun getOperator(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OPERATOR, "general") ?: "general"
+
+    fun setOperator(ctx: Context, op: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OPERATOR, op).apply()
+    }
+
+    fun profileNameFor(op: Operator): String = "☁ ${op.nameFa}"
+    fun profileUrlFor(base: String, opId: String): String = "$base/api/configs?op=$opId&limit=300"
+
+    // ── operators (server-driven + cache) ──────────────────
+    fun cachedOperators(ctx: Context): List<Operator> {
+        return try {
+            val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val raw = p.getString(KEY_OPS_CACHE, null) ?: return FALLBACK_OPERATORS
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Operator(o.getString("id"), o.optString("name_fa", o.getString("id")),
+                    o.optInt("enabled", 1) == 1, o.optInt("sort", 99))
+            }.sortedBy { it.sort }
+        } catch (_: Exception) { FALLBACK_OPERATORS }
+    }
+
+    suspend fun fetchOperators(ctx: Context): List<Operator> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url("${baseUrl(ctx)}/api/operators")
+                .header("User-Agent", "ZenMax/2.0").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext cachedOperators(ctx)
+                val body = resp.body?.string() ?: return@withContext cachedOperators(ctx)
+                val arr = JSONObject(body).optJSONArray("operators") ?: return@withContext cachedOperators(ctx)
+                val ops = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    Operator(o.getString("id"), o.optString("name_fa", o.getString("id")),
+                        o.optInt("enabled", 1) == 1, o.optInt("sort", 99))
+                }.sortedBy { it.sort }
+                if (ops.isNotEmpty()) {
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_OPS_CACHE, arr.toString())
+                        .putLong(KEY_OPS_CACHE_AT, System.currentTimeMillis())
+                        .apply()
+                    ops
+                } else cachedOperators(ctx)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchOperators failed: ${e.message}")
+            cachedOperators(ctx)
+        }
+    }
+
+    // ── report (crowd test results) ────────────────────────
+    data class Report(val configHash: String, val success: Boolean, val delayMs: Int)
+
+    /** sha256 of uri WITHOUT #fragment — must match worker identityOf(). */
+    fun hashOfUri(rawUri: String): String {
+        val ident = rawUri.substringBefore("#").trim()
+        val d = MessageDigest.getInstance("SHA-256").digest(ident.toByteArray())
+        return d.joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun sendReports(ctx: Context, reports: List<Report>): Int = withContext(Dispatchers.IO) {
+        if (reports.isEmpty()) return@withContext 0
+        val op = getOperator(ctx)
+        val dev = deviceId(ctx)
+        val appVer = try {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+        } catch (_: Exception) { "" }
+        var sent = 0
+        for (r in reports.take(REPORT_LIMIT_PER_SYNC)) {
+            try {
+                val json = JSONObject()
+                    .put("config_hash", r.configHash)
+                    .put("operator", op)
+                    .put("success", if (r.success) 1 else 0)
+                    .put("delay_ms", r.delayMs)
+                    .put("device_id", dev)
+                    .put("app_version", appVer)
+                    .toString()
+                val req = Request.Builder().url("${baseUrl(ctx)}/api/report")
+                    .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("User-Agent", "ZenMax/2.0").build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) sent++
+                    else if (resp.code == 429) return@withContext sent // rate-limited: stop, retry next sync
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "report failed: ${e.message}")
+                break // offline: stop, keep rest for next time (best-effort anyway)
+            }
+        }
+        sent
+    }
+
+    suspend fun sendUsage(ctx: Context, up: Long, down: Long): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val json = JSONObject()
+                .put("device_id", deviceId(ctx))
+                .put("bytes_up", up)
+                .put("bytes_down", down)
+                .toString()
+            val req = Request.Builder().url("${baseUrl(ctx)}/api/usage")
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "ZenMax/2.0").build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "usage failed: ${e.message}")
+            false
+        }
+    }
+}
