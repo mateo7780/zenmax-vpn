@@ -111,8 +111,7 @@ fun OperatorPickerScreen(
                     val en = op.enabled
                     ListItem(
                         headlineContent = { Text(op.nameFa, fontWeight = if (op.id == selected) FontWeight.Bold else null) },
-                        supportingContent = { if (!en) Text("غیرفعال") else null },
-                        enabled = en,
+                        supportingContent = { if (!en) Text("غیرفعال") },
                         trailingContent = { if (op.id == selected) Icon(Icons.Filled.Check, contentDescription = null) },
                         modifier = Modifier.clickable(enabled = en) { selected = op.id }
                     )

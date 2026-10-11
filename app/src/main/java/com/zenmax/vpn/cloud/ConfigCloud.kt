@@ -159,8 +159,8 @@ object ConfigCloud {
                     .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("User-Agent", "ZenMax/2.0").build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) sent++
-                    else if (resp.code == 429) return@withContext sent // rate-limited: stop, retry next sync
+                    if (resp.isSuccessful) { sent++ }
+                    else if (resp.code == 429) { return@withContext sent } // rate-limited: stop, retry next sync
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "report failed: ${e.message}")
