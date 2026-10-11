@@ -9,7 +9,7 @@
 ## Features (MVP 0.1.0)
 
 - **System VPN** via `VpnService` + TUN — full-tunnel, foreground service, survives permission revoke.
-- **sing-box engine** — in-process libbox integration and config generation for VMess / VLESS / Trojan / Shadowsocks / Hysteria2 / TUIC / WireGuard.
+- **sing-box engine** — config generation for VMess / VLESS / Trojan / Shadowsocks / WireGuard. Currently ships with a `LibboxStub`; drop in the real `libbox` AAR with zero API changes.
 - **Offline-first** — works with no backend. Supabase is gated behind `ENABLE_SUPABASE=false` (see `SupabaseClient.kt` / `FeatureFlags.kt`).
 - **CI** — GitHub Actions builds debug APK on every push and uploads the artifact.
 
@@ -19,8 +19,7 @@
 app/src/main/java/com/zenmax/vpn/
   service/
     ZenVpnService.kt     # VpnService, TUN, foreground notification
-    SingBoxManager.kt    # sing-box config and lifecycle
-    LibboxRunner.kt      # libbox command server + Android platform bridge
+    SingBoxManager.kt    # sing-box config + LibboxStub
   supabase/
     SupabaseClient.kt    # ENABLE_SUPABASE=false by default
     FeatureFlags.kt      # remote flags (offline defaults)
@@ -44,7 +43,6 @@ git clone https://github.com/zenmax/vpn.git
 cd vpn
 
 # Debug APK
-./scripts/fetch-libbox.sh
 ./gradlew assembleDebug
 # → app/build/outputs/apk/debug/app-debug.apk
 
@@ -75,12 +73,17 @@ The app works without Supabase. To enable:
 
 Feature flags are then hydrated from the `feature_flags` table into `FeatureFlags`.
 
-## libbox dependency
+## Replacing the libbox stub
 
-The libbox AAR is intentionally not committed. Run `./scripts/fetch-libbox.sh`
-before building; it downloads the exact CI artifact and verifies its SHA-256.
-The script refuses to overwrite an unexpected local AAR, so review or remove an
-older file before retrying.
+1. Add the `libbox` AAR (e.g. `io.nekohasekai:libbox:1.11.x`) as a dependency.
+2. Replace `SingBoxManager.LibboxStub` with:
+   ```kotlin
+   val svc = Libbox.newService(configJson, platformInterface)
+   svc.start()
+   ```
+3. Pass the TUN fd via `svc.setTunFd(fd)` / platform interface.
+
+No changes to `ZenVpnService` are needed.
 
 ## CI
 
