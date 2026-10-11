@@ -388,6 +388,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // Publish incrementally but thread-safe — copy under lock
                         val copy = synchronized(results) { results.toList() }
                         probeResults.value = copy
+                        // Cloud live report: every verdict counts even if the
+                        // probe is cancelled later. Fire-and-forget, never blocks.
+                        try { com.zenmax.vpn.cloud.ReportSync.pushLive(getApplication(), profileId, res.serverId, res.latencyMs) } catch (_: Exception) {}
                         // Early-connect (sequential-safe, zero race): this callback runs
                         // AFTER each chunk's probe() returned, while the stage-1 core
                         // is idle — verify + 32KB proof below never overlap the bulk
@@ -562,6 +565,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 _probeError.value = errored
             } finally {
                 activeJobs.remove(profileId)
+                // Cloud live flush: send whatever verdicts arrived, even on
+                // error/cancel paths. (Cancel tapped by user clears via cancelLive.)
+                try { com.zenmax.vpn.cloud.ReportSync.flushLive(getApplication()) } catch (_: Exception) {}
                 ProbeScope.groupProbing = false
                 probeGuardMutex.withLock {
                     _probingProfileIds.value = _probingProfileIds.value - profileId
@@ -603,6 +609,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
      * Explicitly cancel any running probe.
      */
     fun cancelProbe() {
+        try { com.zenmax.vpn.cloud.ReportSync.cancelLive() } catch (_: Exception) {}
         activeProbeJob?.cancel()
         activeProbeJob = null
         for ((_, j) in activeJobs) j.cancel()

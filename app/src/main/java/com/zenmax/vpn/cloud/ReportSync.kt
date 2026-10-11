@@ -27,6 +27,79 @@ object ReportSync {
 
     const val MAX_PER_SYNC = 30
     const val FRESH_MS = 10 * 60 * 1000L
+    /** Live mode: report each probe chunk as it lands (no more wait-for-finish). */
+    const val LIVE_CHUNK_EVERY = 10
+
+    /**
+     * Live reporter — call from the probe onProgress callback. Buffers verdicts
+     * and flushes every [LIVE_CHUNK_EVERY] results. Partial probes still count.
+     * Use [flushLive] at probe end for the remainder, [cancelLive] on cancel.
+     */
+    private val liveBuf = mutableListOf<ConfigCloud.Report>()
+    private var liveOp: String? = null
+    private val liveLock = Any()
+
+    fun pushLive(ctx: Context, profileId: Long, serverId: Long, latencyMs: Int) {
+        val appCtx = ctx.applicationContext
+        scope.launch {
+            try {
+                val app = appCtx as ZenMaxApplication
+                val repo = Repository(app.database, appCtx)
+                if (liveOp == null) {
+                    val profile = repo.getProfile(profileId)
+                    liveOp = extractOpFromUrl(profile?.url) ?: ConfigCloud.getOperator(appCtx)
+                }
+                val s = repo.getServer(serverId) ?: return@launch
+                if (s.isFakeInfo() || s.rawUri.isBlank()) return@launch
+                val rep = ConfigCloud.Report(
+                    configHash = ConfigCloud.hashOfUri(s.rawUri),
+                    success = latencyMs > 0,
+                    delayMs = if (latencyMs > 0) latencyMs else 0,
+                )
+                var batch: List<ConfigCloud.Report>? = null
+                synchronized(liveLock) {
+                    liveBuf.add(rep)
+                    if (liveBuf.size >= LIVE_CHUNK_EVERY) {
+                        batch = liveBuf.toList()
+                        liveBuf.clear()
+                    }
+                }
+                val toSend = batch
+                if (toSend != null) {
+                    val sent = ConfigCloud.sendReports(appCtx, toSend, liveOp)
+                    Log.i(TAG, "live profile=$profileId op=$liveOp sent=$sent/${toSend.size}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "pushLive failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Flush buffered live verdicts (call at probe end, success or fail). */
+    fun flushLive(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        scope.launch {
+            try {
+                val batch = synchronized(liveLock) {
+                    val b = liveBuf.toList()
+                    liveBuf.clear()
+                    b
+                }
+                if (batch.isEmpty()) return@launch
+                val sent = ConfigCloud.sendReports(appCtx, batch, liveOp ?: ConfigCloud.getOperator(appCtx))
+                Log.i(TAG, "flush op=$liveOp sent=$sent/${batch.size}")
+            } catch (e: Exception) {
+                Log.w(TAG, "flushLive failed: ${e.message}")
+            } finally {
+                synchronized(liveLock) { liveOp = null }
+            }
+        }
+    }
+
+    /** Drop buffered verdicts (call on probe cancel — stale data is worse than none). */
+    fun cancelLive() {
+        synchronized(liveLock) { liveBuf.clear(); liveOp = null }
+    }
 
     fun reportProfile(ctx: Context, profileId: Long) {
         val appCtx = ctx.applicationContext

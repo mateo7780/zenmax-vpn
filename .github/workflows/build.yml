@@ -125,28 +125,27 @@ jobs:
           done
           gh release edit latest --notes "v$VER ($CODE) — run ${{ github.run_number }}. Rolling APKs (arm64 + armv7) + source built from main."
           echo "Published APKs + source as v$VER ($CODE) to release 'latest'"
-          # Guard: verify latest serves the new bytes for ALL 3 assets.
-          # CDN edge caches lag behind the API — retry up to ~3 min before
-          # failing (rr = retry-and-wait loop, not a single shot).
+          # Guard (API-based, private-repo safe): compare uploaded bytes vs
+          # the release assets via API (public download URLs 404 on private
+          # repos, so byte-download checks can never pass there).
           RR_OK=1
           for CHECK in "app-arm64-v8a-release.apk:$(stat -c%s app/build/outputs/apk/release/app-arm64-v8a-release.apk)" "app-armeabi-v7a-release.apk:$(stat -c%s app/build/outputs/apk/release/app-armeabi-v7a-release.apk)" "zenmax-vpn-src.zip:$(stat -c%s /tmp/zenmax-vpn-src.zip)"; do
             NAME="${CHECK%%:*}"; EXPECTED="${CHECK##*:}"
-            HIT=0
-            for i in $(seq 1 12); do
-              ACTUAL=$(curl -sL -o /dev/null -w "%{size_download}" "https://github.com/${{ github.repository }}/releases/download/latest/$NAME")
-              if [ "$EXPECTED" = "$ACTUAL" ]; then HIT=1; break; fi
-              echo "guard: $NAME serves $ACTUAL want $EXPECTED — retry $i/12"
-              sleep 15
+            ACTUAL=""
+            for i in $(seq 1 6); do
+              ACTUAL=$(gh api "repos/${{ github.repository }}/releases/tags/latest" --jq ".assets[] | select(.name==\"$NAME\") | .size")
+              if [ "$EXPECTED" = "$ACTUAL" ]; then break; fi
+              echo "guard: $NAME api-size=$ACTUAL want $EXPECTED — retry $i/6"
+              sleep 10
             done
-            if [ "$HIT" != "1" ]; then
-              echo "::error::latest guard FAILED — $NAME serves $ACTUAL want $EXPECTED after 3 min"
+            if [ "$EXPECTED" != "$ACTUAL" ]; then
+              echo "::error::latest guard FAILED — $NAME api-size=$ACTUAL want $EXPECTED"
               RR_OK=0
             else
-              echo "latest guard OK — $NAME serves $ACTUAL bytes"
+              echo "latest guard OK — $NAME $ACTUAL bytes (via API)"
             fi
           done
           if [ "$RR_OK" != "1" ]; then exit 1; fi
-
       - name: Upload build reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
