@@ -36,7 +36,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.data.cleanServerName
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -327,11 +326,7 @@ private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onS
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    cleanServerName(server.name, server.rawUri, server.address),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1
-                )
+                Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 val rateStr = if (server.probeRuns > 0) " • ${(server.probeWins * 100) / server.probeRuns}%" else ""
                 Text("${server.host}:${server.port} • ${server.protocol}$rateStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
