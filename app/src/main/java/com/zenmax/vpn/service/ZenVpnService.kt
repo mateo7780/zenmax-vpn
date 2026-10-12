@@ -286,6 +286,19 @@ class ZenVpnService : VpnService() {
         }
         // RC-02: use teardownScope so cleanup survives serviceScope.cancel() from onDestroy
         teardownScope.launch {
+            // Cloud usage: flush unsent window before engine stops (best-effort).
+            try {
+                val mgr = singBoxManager
+                val st = try { mgr?.tunnelStatusFlow()?.value } catch (_: Exception) { null }
+                if (st != null && sentUp >= 0) {
+                    val du = (st.upTotal - sentUp).coerceAtLeast(0)
+                    val dd = (st.downTotal - sentDown).coerceAtLeast(0)
+                    if (du > 0 || dd > 0) {
+                        try { com.zenmax.vpn.cloud.ConfigCloud.sendUsage(applicationContext, du, dd) } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) { }
+            finally { usageTick = 0; sentUp = -1; sentDown = -1 }
             stopEngine()
             broadcastStatus("disconnected", "Disconnected")
             stopForegroundCompat()
@@ -432,6 +445,9 @@ class ZenVpnService : VpnService() {
 
     private var watchdogJob: Job? = null
     @Volatile private var tunnelBornMs = 0L
+    private var usageTick = 0
+    private var sentUp = -1L
+    private var sentDown = -1L
 
     /** Started after every successful connect; stopped with the tunnel. */
     private fun startWatchdog() {
@@ -453,6 +469,25 @@ class ZenVpnService : VpnService() {
                 if (mgr.isRunning() != true) break
                 val st = try { mgr.tunnelStatusFlow()?.value } catch (_: Exception) { null }
                 if (st == null) continue
+                // Cloud usage: report deltas every ~5min while tunnel is up.
+                // Fire-and-forget, best-effort; 403 (blocked) just stops future sends.
+                // Baseline (sentUp/sentDown) only moves when a report goes out,
+                // so the delta always covers the full window, not one 15s tick.
+                try {
+                    usageTick++
+                    if (usageTick % 20 == 0) {
+                        if (sentUp < 0) { sentUp = st.upTotal; sentDown = st.downTotal }
+                        val du = (st.upTotal - sentUp).coerceAtLeast(0)
+                        val dd = (st.downTotal - sentDown).coerceAtLeast(0)
+                        if (du > 0 || dd > 0) {
+                            sentUp = st.upTotal; sentDown = st.downTotal
+                            val ctx = applicationContext
+                            serviceScope.launch(Dispatchers.IO) {
+                                try { com.zenmax.vpn.cloud.ConfigCloud.sendUsage(ctx, du, dd) } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                } catch (_: Exception) { }
                 if (loggedAvail == null) {
                     loggedAvail = st.trafficAvailable
                     LogCollector.i(TAG, "Watchdog live — trafficAvailable=${st.trafficAvailable}")

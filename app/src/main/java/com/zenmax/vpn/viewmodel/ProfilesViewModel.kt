@@ -525,11 +525,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     // best member without an app-level switch).
                 }
                 completedOk = true
-                // Cloud crowd report: fire-and-forget sample of this profile's
-                // fresh verdicts. Never blocks UI/probe; errors swallowed inside.
-                if (completedOk && errored == null) {
-                    try { com.zenmax.vpn.cloud.ReportSync.reportProfile(getApplication(), profileId) } catch (_: Exception) {}
-                }
+                // Cloud live reports already flowed per-verdict via pushLive
+                // (+flushLive in finally). No end-of-probe sample: it would
+                // double-report every success (worker 5-min dedupe hid it).
                 // Manual reuse for auto: if this was manual and auto is ON and global basket now has alive, publish winner
                 if (!isAuto && completedOk) {
                     try {
