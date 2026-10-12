@@ -59,6 +59,7 @@ fun HomeScreen(
     val probeIsAuto by profilesVm.probeIsAuto.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     // The ACTUAL connected server id (set at connect time in startVpnService).
     // Declared here — before effectiveServer — because local vals can't
     // forward-reference (that broke build 251).
@@ -192,7 +193,7 @@ fun HomeScreen(
         // Persian message. The check runs in a coroutine; the actual start
         // continues in startVpnServiceAfterBrain.
         vpnVm.setConnecting()
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+        scope.launch {
             val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
             catch (_: Exception) { null }
             if (verdict != null) {
