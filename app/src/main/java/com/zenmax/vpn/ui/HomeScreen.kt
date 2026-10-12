@@ -28,6 +28,7 @@ import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
+import kotlinx.coroutines.launch
 
 private fun displayNameHome(s: com.zenmax.vpn.data.Server): String =
     com.zenmax.vpn.data.cleanServerName(s.name, s.rawUri, s.address)
@@ -59,6 +60,7 @@ fun HomeScreen(
     val probeIsAuto by profilesVm.probeIsAuto.collectAsState()
     val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
     val selected = servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     // The ACTUAL connected server id (set at connect time in startVpnService).
     // Declared here — before effectiveServer — because local vals can't
     // forward-reference (that broke build 251).
@@ -188,24 +190,29 @@ fun HomeScreen(
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
         }
+        // Brain gate first (fail-open): explicit deny stops here with a
+        // Persian message. The check runs in a coroutine; the actual start
+        // continues in doStartVpn below (declared FIRST: local funs can't
+        // forward-ref — same rule as vals, see connectedServerId above).
+        fun doStartVpn(s: com.zenmax.vpn.data.Server) {
         // OOM invariant: never start the engine while probe cores run.
         // Post-connect ensureCoverage restarts the fill if still needed.
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
-        LogCollector.i("HomeScreen", "startVpnService: ${server.name} (${server.host}:${server.port}) auto=$autoEnabled")
-        connectedServerId = server.id
+        LogCollector.i("HomeScreen", "startVpnService: ${s.name} (${s.host}:${s.port}) auto=$autoEnabled")
+        connectedServerId = s.id
         // Publish the pick to the DB immediately so Home's selected-server
         // card and any observer show the chosen server AT ONCE (previously
         // auto connects left isSelected stale until a later manual pick).
-        serversVm.selectServer(server, isAuto = autoEnabled)
+        serversVm.selectServer(s, isAuto = autoEnabled)
         vpnVm.setConnecting()
-        val vpnServer = toVpnServer(server)
+        val vpnServer = toVpnServer(s)
         // Karing/mihomo model: in AUTO mode the connect intent carries a pool of
         // proven servers; the LIVE config then holds a urltest group and the
         // CORE picks/hot-switches inside the tunnel (no teardown, no button
         // state churn). Manual mode keeps the clean single outbound.
         val pool = if (autoEnabled) {
             servers.asSequence()
-                .filter { it.id != server.id && !it.isFakeInfo() && it.isAliveFresh() }
+                .filter { it.id != s.id && !it.isFakeInfo() && it.isAliveFresh() }
                 .sortedWith(compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
                     .thenBy { it.latencyMs })
                 .take(POOL_CAP - 1)
@@ -223,6 +230,22 @@ fun HomeScreen(
         } catch (e: Exception) {
             LogCollector.e("HomeScreen", "Failed to start VPN service: ${e.message}", e)
             Toast.makeText(ctx, "Failed to start VPN: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+        } // end doStartVpn
+        vpnVm.setConnecting()
+        scope.launch {
+            val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
+            catch (_: Exception) { null }
+            if (verdict != null) {
+                try { com.zenmax.vpn.cloud.BrainCache.save(ctx, verdict) } catch (_: Exception) {}
+                if (!verdict.allow) {
+                    LogCollector.w("HomeScreen", "connect refused by brain: ${verdict.reason}")
+                    try { vpnVm.setFailed(if (verdict.reason == "blocked") "⛔ دسترسی این دستگاه توسط مدیر قطع شده است" else "اتصال مجاز نیست") } catch (_: Exception) {}
+                    Toast.makeText(ctx, if (verdict.reason == "blocked") "⛔ دسترسی این دستگاه توسط مدیر قطع شده است" else "اتصال مجاز نیست (${verdict.reason})", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            }
+            doStartVpn(server)
         }
     }
 
@@ -445,6 +468,7 @@ fun HomeScreen(
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Text(statusText, style = MaterialTheme.typography.titleMedium, color = statusColor)
+        QuotaCard()
         Spacer(Modifier.height(16.dp))
         // Auto-connect toggle card
         if (servers.isNotEmpty()) {

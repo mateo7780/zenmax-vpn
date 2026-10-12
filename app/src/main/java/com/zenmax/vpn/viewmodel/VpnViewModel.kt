@@ -70,6 +70,15 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 LogCollector.w("VpnViewModel", "watchdog suspects dead tunnel")
                 return
             }
+            // Brain mid-tunnel deny — service already stopped itself; surface
+            // the Persian reason as a Failed state so Home shows it.
+            if (status == "brain_blocked") {
+                val reason = if (msg == "blocked") "⛔ دسترسی این دستگاه توسط مدیر قطع شده است"
+                else "اتصال توسط مدیر متوقف شد ($msg)"
+                _state.value = VpnState.Failed(reason)
+                LogCollector.w("VpnViewModel", "brain blocked mid-tunnel: $msg")
+                return
+            }
             _state.value = when (status) {
                 "connected" -> VpnState.Connected
                 "connecting" -> VpnState.Connecting

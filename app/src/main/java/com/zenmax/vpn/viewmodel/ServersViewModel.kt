@@ -117,6 +117,10 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
      * as the Home connect button). Permission + busy-state are checked here;
      * debounce (canAct) lives with the caller.
+     *
+     * Brain gate: /api/brain is asked first (fail-open). Explicit deny shows
+     * a Persian message and refuses; the verdict snapshot is cached for the
+     * quota indicator.
      */
     fun connectToServer(server: Server) {
         val vm = vpnVm ?: return
@@ -135,7 +139,20 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             _switchMessage.value = "برای اتصال، مجوز VPN را تأیید کنید"
             return
         }
-        vm.setConnecting()
+        viewModelScope.launch {
+            val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
+            catch (_: Exception) { null }
+            if (verdict != null) {
+                try { com.zenmax.vpn.cloud.BrainCache.save(ctx, verdict) } catch (_: Exception) {}
+                if (!verdict.allow) {
+                    LogCollector.w("ServersViewModel", "connect refused by brain: ${verdict.reason}")
+                    _switchMessage.value = if (verdict.reason == "blocked")
+                        "⛔ دسترسی این دستگاه توسط مدیر قطع شده است"
+                    else "اتصال مجاز نیست (${verdict.reason})"
+                    return@launch
+                }
+            }
+            vm.setConnecting()
         try {
             // Auto path carries the same proven pool as the Home button:
             // live config gets a urltest group -> core-side hot select.
@@ -152,6 +169,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
             vm.setFailed(e.message ?: "connect failed")
         }
+        } // end brain-gate launch
     }
 
     /** Quick verify for the connect ladder (~2s, 1 sample). Never throws. */

@@ -488,6 +488,25 @@ class ZenVpnService : VpnService() {
                         }
                     }
                 } catch (_: Exception) { }
+                // Brain mid-tunnel check every ~30min (tick 15s x 120): explicit
+                // deny tears the tunnel down with a Persian broadcast; transport
+                // failure = fail-open, tunnel lives.
+                try {
+                    if (usageTick % 120 == 0 && usageTick > 0) {
+                        val ctx = applicationContext
+                        serviceScope.launch(Dispatchers.IO) {
+                            try {
+                                val verdict = com.zenmax.vpn.cloud.BrainCheck.check(ctx)
+                                try { com.zenmax.vpn.cloud.BrainCache.save(ctx, verdict) } catch (_: Exception) {}
+                                if (!verdict.allow) {
+                                    LogCollector.w(TAG, "mid-tunnel brain deny (${verdict.reason}) — stopping")
+                                    broadcastStatus("brain_blocked", verdict.reason)
+                                    stopVpn()
+                                }
+                            } catch (_: Exception) { }
+                        }
+                    }
+                } catch (_: Exception) { }
                 if (loggedAvail == null) {
                     loggedAvail = st.trafficAvailable
                     LogCollector.i(TAG, "Watchdog live — trafficAvailable=${st.trafficAvailable}")
