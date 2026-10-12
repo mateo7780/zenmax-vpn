@@ -28,6 +28,7 @@ import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
+import kotlinx.coroutines.launch
 
 private fun displayNameHome(s: com.zenmax.vpn.data.Server): String =
     com.zenmax.vpn.data.cleanServerName(s.name, s.rawUri, s.address)
