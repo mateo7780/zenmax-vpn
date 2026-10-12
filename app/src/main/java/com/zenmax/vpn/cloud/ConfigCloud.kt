@@ -110,6 +110,13 @@ object ConfigCloud {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
 
+    /** Phone model (e.g. "Xiaomi 22041219PG") — non-identifying, for admin panel. */
+    fun phoneModel(): String = try {
+        val m = android.os.Build.MANUFACTURER?.replaceFirstChar { it.uppercase() } ?: ""
+        val d = android.os.Build.MODEL ?: ""
+        "$m $d".trim().take(48)
+    } catch (_: Exception) { "" }
+
     /** Device id or null when it cannot be determined (never blank). */
     fun deviceIdOrNull(ctx: Context): String? = try {
         deviceId(ctx).takeIf { it.isNotBlank() }

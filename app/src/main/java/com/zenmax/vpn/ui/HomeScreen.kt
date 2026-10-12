@@ -188,6 +188,27 @@ fun HomeScreen(
             Toast.makeText(ctx, "لطفاً صبر کنید...", Toast.LENGTH_SHORT).show()
             return
         }
+        // Brain gate first (fail-open): explicit deny stops here with a
+        // Persian message. The check runs in a coroutine; the actual start
+        // continues in startVpnServiceAfterBrain.
+        vpnVm.setConnecting()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
+            catch (_: Exception) { null }
+            if (verdict != null) {
+                try { com.zenmax.vpn.cloud.BrainCache.save(ctx, verdict) } catch (_: Exception) {}
+                if (!verdict.allow) {
+                    LogCollector.w("HomeScreen", "connect refused by brain: ${verdict.reason}")
+                    try { vpnVm.setFailed(if (verdict.reason == "blocked") "⛔ دسترسی این دستگاه توسط مدیر قطع شده است" else "اتصال مجاز نیست") } catch (_: Exception) {}
+                    Toast.makeText(ctx, if (verdict.reason == "blocked") "⛔ دسترسی این دستگاه توسط مدیر قطع شده است" else "اتصال مجاز نیست (${verdict.reason})", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            }
+            startVpnServiceAfterBrain(server)
+        }
+    }
+
+    fun startVpnServiceAfterBrain(server: com.zenmax.vpn.data.Server) {
         // OOM invariant: never start the engine while probe cores run.
         // Post-connect ensureCoverage restarts the fill if still needed.
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
@@ -445,6 +466,7 @@ fun HomeScreen(
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Text(statusText, style = MaterialTheme.typography.titleMedium, color = statusColor)
+        QuotaCard()
         Spacer(Modifier.height(16.dp))
         // Auto-connect toggle card
         if (servers.isNotEmpty()) {
