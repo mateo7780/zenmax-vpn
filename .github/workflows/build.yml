@@ -2,17 +2,20 @@ name: Build APK
 
 on:
   push:
-    branches: [main, master, develop]
+    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.caching=true -Dorg.gradle.parallel=true -Dorg.gradle.configureondemand=true -Dkotlin.incremental=true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write # rolling APK release (primary delivery, no quota limit)
+      contents: write # rolling 'latest' release is the delivery
 
     steps:
       - name: Checkout
@@ -43,35 +46,24 @@ jobs:
           ls -la "$ANDROID_HOME/cmdline-tools" 2>&1 | head -n 30 || true
           # Accept licenses with either sdkmanager location
           if command -v sdkmanager >/dev/null 2>&1; then
-            yes | sdkmanager --licenses 2>&1 | tail -n 5 || true
-            sdkmanager --version 2>&1 | head -n 5 || true
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
           elif [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses 2>&1 | tail -n 5 || true
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --version 2>&1 | head -n 5 || true
-          else
-            echo "sdkmanager not found - will rely on preinstalled SDK"
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Cache Gradle wrapper
+      - name: Cache libbox.aar
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
+          path: app/libs/libbox.aar
+          key: libbox-1.14.0
 
       - name: Download libbox.aar (sing-box Android library)
         run: |
-          echo "Fetching libbox.aar from singbox-android/libbox..."
+          if [ -s "$GITHUB_WORKSPACE/app/libs/libbox.aar" ]; then echo "libbox.aar from cache"; exit 0; fi
           mkdir -p "$GITHUB_WORKSPACE/app/libs"
           curl -L --fail -o "$GITHUB_WORKSPACE/app/libs/libbox.aar" \
             "https://github.com/singbox-android/libbox/releases/download/1.14.0/libbox.aar"
-          echo "libbox.aar size: $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") bytes"
-          if [ $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") -lt 10000000 ]; then echo "libbox.aar too small, download failed"; exit 1; fi
+          [ $(stat -c%s "$GITHUB_WORKSPACE/app/libs/libbox.aar") -ge 10000000 ] || { echo "libbox.aar too small"; exit 1; }
 
       - name: Restore release keystore (or fall back to debug key)
         env:
@@ -84,22 +76,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace
-
-      - name: Upload APK artifact
-        if: success()
-        # Best-effort mirror only: release below is the primary delivery.
-        # (Artifact storage quota has blocked this step before.)
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: zenmax-vpn-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          # Low retention: high build volume x 30MB blows the 500MB quota.
-          # Latest green APK is what gets installed; history lives in git.
-          # A daily prune job keeps only the newest few (see cron).
-          retention-days: 1
-          if-no-files-found: warn
+        run: chmod +x ./gradlew && ./gradlew assembleRelease --parallel --build-cache
 
       - name: Publish APK + source to rolling release (latest only)
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
