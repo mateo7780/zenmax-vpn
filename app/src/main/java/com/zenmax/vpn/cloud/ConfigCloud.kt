@@ -98,7 +98,22 @@ object ConfigCloud {
     }
 
     fun profileNameFor(op: Operator): String = "☁ ${op.nameFa}"
-    fun profileUrlFor(base: String, opId: String): String = "$base/api/configs?op=$opId&limit=300"
+    fun profileUrlFor(base: String, opId: String, deviceId: String? = null, appVersion: String? = null): String {
+        val u = "$base/api/configs?op=$opId&limit=300"
+        val d = if (!deviceId.isNullOrEmpty()) "&device=$deviceId" else ""
+        val v = if (!appVersion.isNullOrEmpty()) "&appv=$appVersion" else ""
+        return "$u$d$v"
+    }
+
+    /** App version name or empty (for ?appv= device registration). */
+    fun appVersion(ctx: Context): String = try {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+    } catch (_: Exception) { "" }
+
+    /** Device id or null when it cannot be determined (never blank). */
+    fun deviceIdOrNull(ctx: Context): String? = try {
+        deviceId(ctx).takeIf { it.isNotBlank() }
+    } catch (_: Exception) { null }
 
     // ── operators (server-driven + cache) ──────────────────
     fun cachedOperators(ctx: Context): List<Operator> {

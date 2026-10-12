@@ -65,7 +65,7 @@ fun OperatorPickerScreen(
                             ConfigCloud.setOperator(ctx, op.id)
                             val base = ConfigCloud.baseUrl(ctx)
                             val profileId = CloudProfileHelper.ensureCloudProfile(
-                                ctx, op, ConfigCloud.profileUrlFor(base, op.id)
+                                ctx, op, ConfigCloud.profileUrlFor(base, op.id, ConfigCloud.deviceIdOrNull(ctx), ConfigCloud.appVersion(ctx))
                             )
                             onOperatorSynced(op.id, profileId)
                             onDismiss()

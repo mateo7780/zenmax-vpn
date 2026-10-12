@@ -20,16 +20,26 @@ object CloudProfileHelper {
     suspend fun ensureCloudProfile(ctx: Context, op: ConfigCloud.Operator, url: String): Long {
         val app = ctx.applicationContext as ZenMaxApplication
         val repo = Repository(app.database, ctx.applicationContext)
-        val existing = repo.getAllProfiles().firstOrNull { it.url == url }
+        val basePrefix = url.substringBefore("&device=")
+        val existing = repo.getAllProfiles().firstOrNull {
+            it.url == url || it.url == basePrefix || it.url.startsWith("$basePrefix&")
+        }
         val pid = if (existing != null) {
-            repo.updateProfile(existing.copy(name = ConfigCloud.profileNameFor(op)))
+            repo.updateProfile(existing.copy(name = ConfigCloud.profileNameFor(op), url = url))
             existing.id
         } else {
             repo.addProfile(ConfigCloud.profileNameFor(op), url)
         }
         // initial sync (throws on failure so UI can show the error)
         val result = repo.syncSubscription(url, profileId = pid)
-        if (result.isFailure) throw result.exceptionOrNull() ?: IllegalStateException("sync failed")
+        if (result.isFailure) {
+            val e = result.exceptionOrNull()
+            // Blocked device: worker answered 403 — surface a clear Persian
+            // message and do NOT wipe anything (syncSubscription already keeps old servers).
+            if (e?.message?.contains("403") == true)
+                throw IllegalStateException("⛔ دسترسی این دستگاه توسط مدیر قطع شده است")
+            throw e ?: IllegalStateException("sync failed")
+        }
         setActiveCloudProfile(ctx, pid)
         return pid
     }
@@ -56,8 +66,11 @@ object CloudProfileHelper {
         return try {
             val app = ctx.applicationContext as ZenMaxApplication
             val repo = Repository(app.database, ctx.applicationContext)
-            val url = ConfigCloud.profileUrlFor(ConfigCloud.baseUrl(ctx), ConfigCloud.getOperator(ctx))
-            repo.getAllProfiles().firstOrNull { it.url == url }?.id
+            // Prefix match: stored URLs carry &device=...&appv=... suffixes;
+            // exact also matches legacy pre-device rows, &op=... never collides
+            // because op is always the first query param (?op= comes first).
+            val prefix = "${ConfigCloud.baseUrl(ctx)}/api/configs?op=${ConfigCloud.getOperator(ctx)}"
+            repo.getAllProfiles().firstOrNull { it.url == prefix || it.url.startsWith("$prefix&") }?.id
         } catch (_: Exception) { null }
     }
 }
