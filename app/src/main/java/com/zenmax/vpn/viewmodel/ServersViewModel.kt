@@ -169,6 +169,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
             vm.setFailed(e.message ?: "connect failed")
         }
+        } // end brain-gate launch
     }
 
     /** Quick verify for the connect ladder (~2s, 1 sample). Never throws. */
