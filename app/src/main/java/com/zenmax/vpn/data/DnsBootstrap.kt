@@ -240,7 +240,8 @@ object DnsBootstrap {
         }
 
     /** System-DNS answer on the default network (blocking — IO only). */
-    private fun resolveViaSystem(host: String, ctx: Context): String? = try {
+    private fun resolveViaSystem(host: String, ctx: Context): String? {
+        return try {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val addrs = if (android.os.Build.VERSION.SDK_INT >= 29) {
             val net = cm.activeNetwork ?: return null
@@ -257,8 +258,9 @@ object DnsBootstrap {
         // Prefer IPv4 literals for dial speed; v6 only if nothing else.
         usable.firstOrNull { it.hostAddress?.contains(":") != true }?.hostAddress
             ?: usable.firstOrNull()?.hostAddress
-    } catch (_: Exception) {
-        null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private var raceWinner: Provider? = null

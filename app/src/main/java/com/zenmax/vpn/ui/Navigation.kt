@@ -257,18 +257,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
     //  4. full fallback (whole pool dead): chain a multi-sub probe as before.
     // 2.8: runs serialize behind confirmMutex (concurrent suspects coalesce);
     // the chain stamp is written when a run STARTS, never as a gate.
-    suspend fun confirmCurrentAndChain(src: String, suspectAtMs: Long = 0L) {
-        if (!confirmMutex.tryLock()) {
-            LogCollector.i("Watchdog", "confirm ($src) coalesced — run in flight")
-            return
-        }
-        try {
-            runConfirm(src, suspectAtMs)
-        } finally {
-            try { confirmMutex.unlock() } catch (_: Exception) {}
-        }
-    }
-
+    // (runConfirm defined before its caller — local funs need declaration order.)
     suspend fun runConfirm(src: String, suspectAtMs: Long = 0L) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
@@ -364,6 +353,18 @@ fun NavigationRoot(app: ZenMaxApplication) {
         LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no standby — chaining probe across subs (fallback-full)")
         val next = profilesVm.nextAutoProfileId() ?: return
         profilesVm.probeProfileServers(next, autoSelectFastest = true, isAuto = true)
+    }
+
+    suspend fun confirmCurrentAndChain(src: String, suspectAtMs: Long = 0L) {
+        if (!confirmMutex.tryLock()) {
+            LogCollector.i("Watchdog", "confirm ($src) coalesced — run in flight")
+            return
+        }
+        try {
+            runConfirm(src, suspectAtMs)
+        } finally {
+            try { confirmMutex.unlock() } catch (_: Exception) {}
+        }
     }
     val watchdogSuspect by vpnVm.watchdogSuspect.collectAsState()
     LaunchedEffect(watchdogSuspect) {
