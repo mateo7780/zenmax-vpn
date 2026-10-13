@@ -1,6 +1,8 @@
 package com.zenmax.vpn.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,8 +22,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
-import com.zenmax.vpn.data.sortedByPing
-import com.zenmax.vpn.ui.latencyColor
+import com.zenmax.vpn.data.sortedForDisplay
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
 import com.zenmax.vpn.viewmodel.ServersViewModel
@@ -33,22 +34,19 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
-    val singleTestingIds by vm.singleTestingIds.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
-    var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
-    val fastest = remember(servers) { servers.filter { !it.isFakeInfo() && it.isAliveFresh() }.minByOrNull { it.latencyMs } }
+    // A2: the ONE pick owns the header (top-score alive, not min-ping).
+    val fastest = remember(servers) {
+        servers.sortedForDisplay({ vm.successRate(it) }).firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
+    }
 
     DisposableEffect(ctx) {
         val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-        sortByPing = AppSettings.isSortByPingEnabled(ctx)
         autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            when (key) {
-                AppSettings.KEY_SORT_BY_PING -> sortByPing = AppSettings.isSortByPingEnabled(ctx)
-                AppSettings.KEY_AUTO_CONNECT -> autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
-            }
+            if (key == AppSettings.KEY_AUTO_CONNECT) autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -61,11 +59,9 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
         }.toMap()
     }
 
-    // Sort toggle — OFF: insertion order (id ASC), ON: shared ping sort
-    // (alive first, then timeout/untested, dead last — see sortedByPing).
-    val displayedServers = remember(servers, sortByPing) {
-        if (!sortByPing) servers.sortedBy { it.id }
-        else servers.sortedByPing()
+    // A4: ONE sort rule (score desc; untested/dead last) — no toggle.
+    val displayedServers = remember(servers) {
+        servers.sortedForDisplay({ vm.successRate(it) })
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,30 +123,8 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                         }
                     }
                 }
-                item(key = "sort_toggle") {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Sort by ping", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (sortByPing) "Lowest ping first • Untested last" else "Default order",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(checked = sortByPing, onCheckedChange = {
-                                sortByPing = it
-                                AppSettings.setSortByPingEnabled(ctx, it)
-                            })
-                        }
-                    }
-                }
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting || singleTestingIds.contains(s.id), onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting, onSelect = { vm.selectServer(s) }, onTest = { vm.testSingleServer(s.id) }, onDelete = { confirmDelete = s })
                 }
             }
         }
@@ -166,7 +140,8 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     }
 }
 
-private fun displayName(s: Server): String {
+/** Shared garbled-name repair for the server row (both routes). */
+fun displayName(s: Server): String {
     val n = s.name.trim()
     if (n.isEmpty()) return s.address
     val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
@@ -214,18 +189,39 @@ private fun displayName(s: Server): String {
     return s.address
 }
 
+/**
+ * A4: the ONE shared server row — identical rows/actions from both the
+ * Servers and Profiles routes (select + test + delete). DB isTesting is
+ * the sole spinner bit. Latency legend (labels only): testing "…",
+ * untested "—", timeout "timeout" (gray), dead "failed" (red).
+ */
 @Composable
-private fun ServerRow(s: Server, stableNumber: Int, isSpinning: Boolean, onSelect: () -> Unit, onDelete: () -> Unit) {
+fun ServerRow(
+    s: Server,
+    stableNumber: Int,
+    isSpinning: Boolean,
+    onSelect: () -> Unit,
+    onTest: () -> Unit,
+    onDelete: () -> Unit,
+) {
     var showFullName by remember { mutableStateOf(false) }
     // No-risk memo: garbled-name detection runs once per server change.
     val id = s.id; val nm = s.name; val uri = s.rawUri
     val name = remember(id, nm, uri) { displayName(s) }
+    val latencyStr = if (isSpinning) "…" else latencyLabel(s)
     if (showFullName) {
         AlertDialog(onDismissRequest = { showFullName = false }, title = { Text("Server name") }, text = { Text(name) },
             confirmButton = { TextButton(onClick = { showFullName = false }) { Text("OK") } })
     }
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (s.isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        modifier = Modifier.fillMaxWidth()
+            .then(if (s.isSelected) Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(12.dp)) else Modifier)
+            .clickable { if (!s.isSelected) onSelect() }
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             // Stable number badge — Karing-style separate indicator before name
             Box(
                 modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
@@ -240,12 +236,19 @@ private fun ServerRow(s: Server, stableNumber: Int, isSpinning: Boolean, onSelec
                     if (s.isSelected) Badge { Text("active") }
                     if (isSpinning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
-                Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val rateStr = if (s.probeRuns > 0) " • ${(s.probeWins * 100) / s.probeRuns}%" else ""
+                Text(s.address + "  " + s.protocol.uppercase() + rateStr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.isFakeInfo()) Text("Info", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Badge(containerColor = latencyColor(s)) { Text(latencyLabel(s), color = MaterialTheme.colorScheme.onPrimary) }
+                FilledTonalButton(onClick = onTest, enabled = !isSpinning, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    if (isSpinning) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text(latencyStr, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
             }
         }

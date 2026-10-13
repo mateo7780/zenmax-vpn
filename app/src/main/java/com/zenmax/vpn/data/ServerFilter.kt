@@ -38,18 +38,48 @@ fun Server.isConnectable(): Boolean = !isFakeInfo()
 fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 600_000): Boolean =
     latencyMs > 0 && nowMs - latencyTestedAt < maxAgeMs
 
-/** Ping sort owns ONE place: alive first by ms, then timeout (-2, unknown),
- * untested (-1), dead (0) last. Both screens use [sortedByPing]. */
-fun pingRank(s: Server): Int = when {
-    s.latencyMs > 0 -> 0
-    s.latencyMs == -2 -> 1
-    s.latencyMs == -1 -> 2
-    else -> 3
+/** Ping legend owns ONE place (latencyLabel): alive "Nms", timeout "timeout",
+ * untested "—", dead "failed". List ORDER owns [sortedForDisplay] below. */
+
+/**
+ * Phase-A unified ranking (A1/A2/A4): score desc, then fresh latencyMs,
+ * then id. ONE owner for every "best server" decision — winner lanes,
+ * fastest picks, pool order and list sort all derive from this.
+ * rateOf is [Repository.successRate] (0.45 neutral for untested).
+ */
+fun List<Server>.sortedByScore(rateOf: (Server) -> Double): List<Server> =
+    sortedWith(
+        compareByDescending<Server> { rateOf(it) }
+            .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+            .thenBy { it.id }
+    )
+
+/**
+ * ONE fastest replacement (A2): selected-alive-fresh ?: topScore
+ * (alive-fresh, score order) ?: firstNonFake ?: first. Null only on
+ * empty input. Used by Home/Servers/Profiles.
+ */
+fun List<Server>.pickByScore(rateOf: (Server) -> Double, nowMs: Long = System.currentTimeMillis()): Server? {
+    if (isEmpty()) return null
+    val aliveFresh = { s: Server -> !s.isFakeInfo() && s.isAliveFresh(nowMs) }
+    return firstOrNull { it.isSelected && aliveFresh(it) }
+        ?: sortedByScore(rateOf).firstOrNull { aliveFresh(it) }
+        ?: firstOrNull { !it.isFakeInfo() }
+        ?: firstOrNull()
 }
 
-fun List<Server>.sortedByPing(): List<Server> = sortedWith(
-    compareBy({ pingRank(it) }, { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }, { it.name.lowercase() }, { it.id })
-)
+/**
+ * ONE list sort rule (A4): alive-fresh first by score, then everything
+ * else (untested/dead/timeout) by score. Distinct timeout/failed/untested
+ * labels come from latencyLabel (ping semantics untouched).
+ */
+fun List<Server>.sortedForDisplay(rateOf: (Server) -> Double, nowMs: Long = System.currentTimeMillis()): List<Server> =
+    sortedWith(
+        compareBy<Server> { if (!it.isFakeInfo() && it.isAliveFresh(nowMs)) 0 else 1 }
+            .thenByDescending { rateOf(it) }
+            .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+            .thenBy { it.id }
+    )
 
 /** Compact age of the last ping ("45s", "12m", "2h", "3d") for stale badges. */
 fun Server.pingAge(nowMs: Long = System.currentTimeMillis()): String {

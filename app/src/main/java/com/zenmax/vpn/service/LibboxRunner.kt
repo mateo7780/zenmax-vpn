@@ -289,24 +289,6 @@ class LibboxRunner(
             Result.failure(e)
         }
     }
-    /**
-     * Hot-swap: switch the selected member of a selector group WITHOUT
-     * restarting the tunnel (Karing-style node switch). No-op failure when
-     * the CommandClient is not connected (e.g. engine stopped mid-call).
-     */
-    fun selectOutbound(group: String, tag: String): Result<Unit> = try {
-        val client = commandClient
-        if (client == null || !commandClientConnected) {
-            Result.failure(IllegalStateException("CommandClient not connected"))
-        } else {
-            client.selectOutbound(group, tag)
-            _selectedTag.value = tag
-            Result.success(Unit)
-        }
-    } catch (e: Exception) {
-        Result.failure(e)
-    }
-
     /** True when [tag] names a member of the `proxy` selector pool (i.e. config was built with a pool). */
     fun isPoolTag(tag: String): Boolean = tag.matches(Regex("s[0-9a-f]{8}"))
 

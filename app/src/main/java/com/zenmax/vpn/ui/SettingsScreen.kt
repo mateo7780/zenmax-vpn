@@ -25,17 +25,10 @@ object AppSettings {
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
     const val KEY_DPI_BYPASS = "dpi_bypass"
     const val KEY_AUTO_CONNECT = "auto_connect"
-    const val KEY_SORT_BY_PING = "sort_by_ping"
     const val KEY_THEME_MODE = "theme_mode" // 0 = system, 1 = light, 2 = dark
 
-    fun isSortByPingEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SORT_BY_PING, true)
-
-    fun setSortByPingEnabled(ctx: Context, enabled: Boolean) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_SORT_BY_PING, enabled).apply()
-    }
+    // A4: sort toggle deleted — the list always uses the ONE score sort
+    // (sortedForDisplay). The stored sort_by_ping value is ignored.
 
     fun isAggressiveFragmentEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

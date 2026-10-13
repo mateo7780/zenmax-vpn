@@ -64,13 +64,17 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * the DB selection changes (takes effect on next connect).
      *
      * @param isAuto auto's own switch — keeps Auto ON.
-     * @param isUserTap explicit user tap (defaults to !isAuto). An auto-ON
-     * user switch keeps Auto ON but still stamps the manual-tap cooldown so
-     * the watchdog doesn't instantly override the user's pick.
+     * @param isUserTap explicit user tap (defaults to !isAuto). An explicit
+     * tap pins the pick for 60s (A3): auto may not preempt it for BETTER
+     * while pinned, but verified DEATH still rescues.
      */
     fun selectServer(server: Server, isAuto: Boolean = false, isUserTap: Boolean = !isAuto) {
-        lastManualSelectMs = System.currentTimeMillis()
-        if (isUserTap) lastManualTapMs = lastManualSelectMs
+        // A3: explicit user taps pin the pick (now+60s). Auto switches never
+        // touch the pin. Drops/skips never arm anything.
+        if (isUserTap) {
+            pinnedUntil = System.currentTimeMillis() + PIN_MS
+            LogCollector.i("ServersViewModel", "user tap pins pick for 60s")
+        }
         val autoOffNotice: String? = if (!isAuto) {
             // Only manual taps disable Auto — auto's own switches keep Auto ON.
             // Announced (not silent): user must know why Auto went off.
@@ -102,7 +106,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             // engine reloads in place (TUN kept) instead of tearing down.
             val vm = vpnVm ?: return@launch
             if (vm.state.value !is VpnViewModel.VpnState.Connected && vm.state.value !is VpnViewModel.VpnState.Switching) return@launch
-            lastSwitchMs = System.currentTimeMillis()
             try {
                 val target = toVpnServer(server)
                 val pool = buildPool(server.id)
@@ -253,24 +256,20 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         emptyList()
     }
 
-    /** Single-server UI testing set (spinner on that card). */
-    private val _singleTestingIds = MutableStateFlow<Set<Long>>(emptySet())
-    val singleTestingIds: StateFlow<Set<Long>> = _singleTestingIds
-
     /**
      * Single manual test (one button): verify + 32KB proof on one core
      * (~2-4s). Result shows inline on the row (latency/failed via DB flow);
      * the score feeds the success rate, so manual tests help auto too.
-     * No dialog, no deep run.
+     * No dialog, no deep run. A2: the DB isTesting flag is the SOLE
+     * spinning source — no in-memory mirror.
      */
     fun testSingleServer(serverId: Long) {
-        if (_singleTestingIds.value.contains(serverId)) return
         if (com.zenmax.vpn.viewmodel.ProbeScope.groupProbing) {
             _switchMessage.value = "تست گروهی در حال اجراست — چند لحظه بعد تست تکی بگیر"
             return
         }
         viewModelScope.launch {
-            _singleTestingIds.value = _singleTestingIds.value + serverId
+            try { serverDao.setTesting(listOf(serverId)) } catch (_: Exception) {}
             try {
                 val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
                 if (!ok) {
@@ -290,7 +289,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                 LogCollector.e("ServersViewModel", "single test failed: ${e.message}")
                 _switchMessage.value = "تست ناموفق بود"
             } finally {
-                _singleTestingIds.value = _singleTestingIds.value - serverId
+                try { serverDao.clearTesting(listOf(serverId)) } catch (_: Exception) {}
             }
         }
     }
@@ -344,13 +343,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    @Volatile var lastManualSelectMs: Long = 0L
+    /** A3: user-tap pin deadline (now+60s). While now < pinnedUntil
+     * auto may NOT preempt for BETTER, but verified DEATH bypasses it.
+     * Stamped only on explicit user taps; auto switches never touch it. */
+    @Volatile var pinnedUntil: Long = 0L
         private set
-    /** Last EXPLICIT user tap (auto switches don't touch this — manual cooldown guard). */
-    @Volatile var lastManualTapMs: Long = 0L
-        private set
-    @Volatile var lastSwitchMs: Long = 0L
-        private set
+    /** A3: 30s RESCUE cooldown, armed ONLY by a fired rescue action
+     * (suspect->switch/probe). Drops/skips never arm it. Owned here so it
+     * survives rotation; checked/armed by Navigation's watchdog. */
+    @Volatile var lastRescueMs: Long = 0L
 
     /** Core-side pool tag of [s] — for matching the core's live pick. */
     fun stableTagOf(s: Server): String = try {
@@ -390,7 +391,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
         private const val POOL_CAP = 50
-        /** After a manual tap, Auto must not override for this long. */
-        const val MANUAL_COOLDOWN_MS = 15_000L
+        /** A3: user-tap pin length — auto may not preempt for BETTER while pinned. */
+        const val PIN_MS = 60_000L
+        /** A3: rescue rate-limit — at most one fired rescue action per window. */
+        const val RESCUE_COOLDOWN_MS = 30_000L
     }
 }

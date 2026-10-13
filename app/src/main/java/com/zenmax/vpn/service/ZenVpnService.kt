@@ -125,7 +125,6 @@ class ZenVpnService : VpnService() {
     // RC-02: dedicated scope for teardown that survives serviceScope.cancel()
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val vpnLock = Any()
-    @Volatile private var lastStartMs = 0L
     @Volatile private var switchJob: Job? = null
 
     override fun onCreate() {
@@ -196,14 +195,11 @@ class ZenVpnService : VpnService() {
     // ------------------------------------------------------------------
 
     private fun startVpn(server: SingBoxManager.VpnServer?) {
-        synchronized(vpnLock) {
-            val now = System.currentTimeMillis()
-            if (now - lastStartMs < 800) {
-                LogCollector.w(TAG, "startVpn debounced ${now - lastStartMs}ms")
-                return
-            }
-            lastStartMs = now
-        }
+        // A3: no time debounce here — the engine-state guard below owns it.
+        // Redundant CONNECTs while starting||running route into the switch/
+        // reload path (TUN kept), never a parallel start, never a silent
+        // drop. onStartCommand already routes the same way; this is defense
+        // in depth for raced starts (the routing is logged in both places).
         // Defense in depth for item 2 (primary route is onStartCommand):
         // engine up here means a raced start — switch, never parallel-start
         // (LibboxRunner would early-return "Already running" and drop the
@@ -489,8 +485,6 @@ class ZenVpnService : VpnService() {
                 LogCollector.i(TAG, "SWITCH — no engine to stop, starting fresh")
             }
             currentPool = pool
-            // Reset debounce so rapid switch isn't ignored (lastStartMs <800ms)
-            synchronized(vpnLock) { lastStartMs = 0 }
             startVpn(server)
         }
     }

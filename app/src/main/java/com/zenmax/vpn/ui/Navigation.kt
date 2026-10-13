@@ -47,7 +47,7 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
     data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-val bottomNavItems = listOf(Screen.Home, Screen.Profiles, Screen.Logs, Screen.Settings)
+val bottomNavItems = listOf(Screen.Home, Screen.Servers, Screen.Profiles, Screen.Logs, Screen.Settings)
 
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
@@ -123,7 +123,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // full probe right after an auto-probe auto-connected us. Item 3: a
         // cut-short fill leaves the basket low, so the post-connect fill is
         // only skipped when the basket is already healthy.
-        val basketCount = servers.count { it.latencyMs > 0 && !it.isFakeInfo() }
+        // A6: freshness-gated count — a stale ping never counts as ready.
+        val nowBasket = System.currentTimeMillis()
+        val basketCount = servers.count { it.isAliveFresh(nowBasket) && !it.isFakeInfo() }
         if (basketCount >= ProfilesViewModel.BASKET_MIN && System.currentTimeMillis() - profilesVm.lastProbeStartMs < 10_000) {
             LogCollector.i("AutoProbe", "Fresh probe (<30s) — skip auto-probe for ${active.name}")
             return@LaunchedEffect
@@ -172,12 +174,17 @@ fun NavigationRoot(app: ZenMaxApplication) {
             val sel = servers.firstOrNull { it.isSelected }
             if (sel != null && sel.isAliveFresh(nowA)) {
                 val w = servers.firstOrNull { it.id == t.id }
-                if (w != null && w.isAliveFresh(nowA) && (sel.latencyMs - w.latencyMs) >= 40 &&
-                    nowA - serversVm.lastSwitchMs > 60_000
-                ) {
-                    LogCollector.i("AutoSwap", "better-real ${w.name} (${w.latencyMs}ms) vs ${sel.name} (${sel.latencyMs}ms) — reload")
-                    serversVm.selectServer(t, isAuto = true)
-                    return@LaunchedEffect
+                if (w != null && w.isAliveFresh(nowA) && (sel.latencyMs - w.latencyMs) >= 40) {
+                    // A3: while the user pin holds, auto never preempts for
+                    // BETTER (40ms margin rule stays) — the drop is logged,
+                    // never silent. Verified DEATH still rescues (watchdog).
+                    if (nowA < serversVm.pinnedUntil) {
+                        LogCollector.i("AutoSwap", "better-real ${w.name} suppressed — user pin holds")
+                    } else {
+                        LogCollector.i("AutoSwap", "better-real ${w.name} (${w.latencyMs}ms) vs ${sel.name} (${sel.latencyMs}ms) — reload")
+                        serversVm.selectServer(t, isAuto = true)
+                        return@LaunchedEffect
+                    }
                 }
                 LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
                 return@LaunchedEffect
@@ -220,11 +227,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
             LogCollector.i("AutoSwap", "auto-start deferred — no VPN permission yet")
             return@LaunchedEffect
         }
-        if (!vpnVm.canAct()) return@LaunchedEffect
-        // OOM guard: the winner may arrive mid-probe (early/rate lane) while
-        // 3 probe cores run. VPN engine + 3 cores = 4 engines -> LMK kill
-        // ("app exits" on first connect, manual retry works). Winner is
-        // verified + persisted, so stop the bulk before starting the tunnel.
+        if (!vpnVm.canAct("connect")) return@LaunchedEffect
+        // OOM guard: the winner may arrive mid-probe (unified early trigger)
+        // while bulk + verify cores run. VPN engine + bulk(2) + verify(1) =
+        // 4 engines -> LMK kill ("app exits" on first connect, manual retry
+        // works). Winner is verified + persisted, so stop the bulk before
+        // starting the tunnel.
         LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name} — stopping bulk probe first")
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
         // Item 2.7: consume-after-success — the target clears only when the
@@ -250,10 +258,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
     //  2. verify the active node on the isolated lane (useVerify). Success =
     //     stand down. Ambiguous = EXACTLY ONE immediate re-verify (2.6);
     //     chain on the second clean-fail, stand down on double-ambiguous.
-    //  3. confirmed death BYPASSES manual + 90s cooldowns (2.3 — cooldowns
-    //     exist for better-server preemption, never for death): instant
-    //     switch to the verified standby (reload in place, ~1s), then repair
-    //     the pool in the background.
+    //  3. confirmed death BYPASSES the user pin (A3 — the pin exists for
+    //     better-server preemption, never for death) but honors the 30s
+    //     RESCUE cooldown: instant switch to the verified standby (reload
+    //     in place, ~1s), then repair the pool in the background.
     //  4. full fallback (whole pool dead): chain a multi-sub probe as before.
     // 2.8: runs serialize behind confirmMutex (concurrent suspects coalesce);
     // the chain stamp is written when a run STARTS, never as a gate.
@@ -288,7 +296,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         retryArmed = false
         lastChainMs = System.currentTimeMillis()
         val nowC = lastChainMs
-        val inManualWindow = nowC - serversVm.lastManualTapMs < ServersViewModel.MANUAL_COOLDOWN_MS
+        // A3: user pin replaces the manual-tap window. Death bypasses it
+        // below; better-preemption honors it in the auto-start effect.
+        val pinned = nowC < serversVm.pinnedUntil
         val cur = servers.firstOrNull { it.isSelected } ?: return
         // Step 1: core-side fast path (~0.5-1s). Ask the core for ITS health,
         // then read ITS pick. A changed in-pool pick = the core already
@@ -333,15 +343,26 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 return
             }
         }
-        // Step 3+4: CONFIRMED DEATH bypasses manual + chain cooldowns (2.3).
-        if (inManualWindow) {
-            LogCollector.w("Watchdog", "confirm ($src): death bypasses manual cooldown")
+        // Step 3+4: CONFIRMED DEATH bypasses the user pin (A3 — the pin
+        // exists for better-server preemption, never for death): instant
+        // switch to the verified standby (reload in place, ~1s), then repair
+        // the pool in the background. The 30s RESCUE cooldown below still
+        // applies (it is armed only by fired actions, never by drops).
+        if (pinned) {
+            LogCollector.w("Watchdog", "confirm ($src): death bypasses user pin")
+        }
+        // A3: 30s RESCUE cooldown — at most one fired rescue per window.
+        // This check DROPS (never arms); only a fired switch/probe arms it.
+        if (System.currentTimeMillis() - serversVm.lastRescueMs < ServersViewModel.RESCUE_COOLDOWN_MS) {
+            LogCollector.i("Watchdog", "confirm ($src): rescue cooldown holds — standing down")
+            return
         }
         // Step 3: clean fail — instant switch to the verified standby
         // (reload in place, TUN kept, ~1s), pool repair in the background.
         val t0 = System.currentTimeMillis()
         val sb = try { serversVm.ensureStandby(cur.id) } catch (_: Exception) { null }
         if (sb != null) {
+            serversVm.lastRescueMs = System.currentTimeMillis()
             LogCollector.w("Watchdog", "death ${cur.name} -> standby ${sb.name} (switching in place, src=$src)")
             serversVm.selectServer(sb, isAuto = true)
             val base = if (suspectAtMs > 0) suspectAtMs else t0
@@ -352,6 +373,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // Step 4: fallback (whole pool dead) — chain a multi-sub probe.
         LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no standby — chaining probe across subs (fallback-full)")
         val next = profilesVm.nextAutoProfileId() ?: return
+        serversVm.lastRescueMs = System.currentTimeMillis()
         profilesVm.probeProfileServers(next, autoSelectFastest = true, isAuto = true)
     }
 

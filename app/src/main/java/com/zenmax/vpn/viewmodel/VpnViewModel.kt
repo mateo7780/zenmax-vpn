@@ -53,7 +53,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting
 
     @Volatile private var lastActionMs = 0L
-    private val debounceMs = 900L
+    @Volatile private var lastActionDir = ""
+    /** A3: same-direction anti-double-tap window. Disconnect + connect-cancel
+     * are ALWAYS exempt (they never call canAct — the service ignores
+     * redundant stops, so double taps are harm-free). */
+    private const val SAME_DIR_DEBOUNCE_MS = 300L
     /** User taps disconnect here — auto-start stays quiet shortly after. */
     @Volatile var lastUserDisconnectMs = 0L
     /** User taps connect here — an explicit tap overrides the post-disconnect
@@ -146,17 +150,24 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Returns true if action was allowed, false if debounced/busy */
-    fun canAct(): Boolean {
+    /**
+     * A3: 300ms same-direction anti-double-tap. Opposite directions (connect
+     * vs disconnect intent paths) never block each other; disconnect and
+     * connect-cancel never call here at all (always exempt). Busy
+     * (Connecting/Disconnecting) still blocks connects — that is engine
+     * state, not a cooldown.
+     */
+    fun canAct(dir: String = "connect"): Boolean {
         if (isBusy) {
             LogCollector.w("VpnViewModel", "blocked: busy $_state")
             return false
         }
         val now = System.currentTimeMillis()
-        if (now - lastActionMs < debounceMs) {
-            LogCollector.w("VpnViewModel", "blocked: debounce ${now - lastActionMs}ms")
+        if (dir == lastActionDir && now - lastActionMs < SAME_DIR_DEBOUNCE_MS) {
+            LogCollector.w("VpnViewModel", "blocked: same-direction double-tap ${now - lastActionMs}ms")
             return false
         }
+        lastActionDir = dir
         lastActionMs = now
         return true
     }

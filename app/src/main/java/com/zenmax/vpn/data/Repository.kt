@@ -95,10 +95,9 @@ class Repository(
 
     suspend fun selectServer(serverId: Long) = withContext(Dispatchers.IO) { serverDao.selectById(serverId) }
     suspend fun getSelectedServer(): Server? = withContext(Dispatchers.IO) { serverDao.getSelected() }
-    suspend fun getFastestServer(): Server? = withContext(Dispatchers.IO) {
-        val since = System.currentTimeMillis() - 600_000
-        serverDao.getFastestReachable(since) ?: serverDao.getFastest(since)
-    }
+
+    // A6: getFastestServer deleted (zero callers) — the ONE pick is
+    // pickByScore in ServerFilter (score order, alive-fresh gated).
 
     // ── Subscription sync ───────────────────────────────────────
 
@@ -242,7 +241,6 @@ class Repository(
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
         timeoutMs: Long = 3_000,
-        fastHead: Int = 0,
         onProgress: suspend (ProbeResult) -> Unit,
     ): Boolean {
         val ctx = context ?: return false
@@ -281,59 +279,10 @@ class Repository(
         // chunks' all-dead verdicts are suspect (broken core, not dead servers)
         // -> written neutral (no loss scored), never as dead.
         val coreTroubled = java.util.concurrent.atomic.AtomicBoolean(false)
-        // Fast-head rescue: top-rated stale servers go FIRST as one small
-        // chunk with no TCP prescreen — early-connect fires from these in
-        // seconds. Skipped automatically when nothing has real history (first
-        // run / stats wiped): every rate is the 0.45 neutral then and the
-        // "top" would be arbitrary. The rest continues the chunked path below
-        // (per-chunk screen + core + pass-2).
-        var headIds = emptySet<Long>()
-        if (fastHead > 0) {
-            val rated = stale.filter { it.probeRuns > 0 }
-            if (rated.isEmpty()) {
-                LogCollector.i("Repository", "probe: no rated history — skipping fast head, straight to chunked flow")
-            } else {
-            val head = rated.sortedWith(
-                compareByDescending<Server> { successRate(it) }
-                    .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
-                    .thenBy { it.id }
-            ).take(fastHead.coerceAtLeast(1))
-            if (head.isNotEmpty()) {
-                headIds = head.map { it.id }.toSet()
-                val headRunner = ProbeCoreRunner(ctx)
-                try {
-                    serverDao.setTesting(head.map { it.id })
-                    // DoH bootstrap for head dial (fail-open per host).
-                    val headProvs = dialProviders()
-                    val headDial = coroutineScope {
-                        head.map { s -> async { s.id to DnsBootstrap.resolveHost(s.host, headProvs) } }.awaitAll().toMap()
-                    }
-                    val outcomes = headRunner.probe(head.map { targetOf(it, headDial[it.id]) }, timeoutMs = timeoutMs)
-                    val nowH = System.currentTimeMillis()
-                    db.withTransaction {
-                        for (o in outcomes) {
-                            if (o.delayMs == 0 && isTimeoutish(o.error)) {
-                                serverDao.updateProbeTimeout(o.serverId, nowH, "probe-core-head")
-                                undecidedIds.add(o.serverId)
-                            } else {
-                                serverDao.updateProbeResult(o.serverId, o.delayMs, nowH, "probe-core-head")
-                                undecidedIds.remove(o.serverId)
-                            }
-                        }
-                    }
-                    for (o in outcomes) onProgress(ProbeResult(o.serverId, o.delayMs, true, o.error))
-                    val hAlive = outcomes.count { it.delayMs > 0 }
-                    val hTimeout = outcomes.count { it.delayMs == 0 && isTimeoutish(it.error) }
-                    LogCollector.i("Repository", "probe-core head ${head.size}: $hAlive alive (timeout=$hTimeout dead=${head.size - hAlive - hTimeout})")
-                } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    LogCollector.e("Repository", "probe head failed isolated: ${e.message}")
-                } finally {
-                    try { serverDao.clearTesting(head.map { it.id }) } catch (_: Exception) {}
-                }
-            }
-            } // end rated-history guard (else: skip head on first run)
-        }
-        val remaining = if (headIds.isEmpty()) stale else stale.filter { it.id !in headIds }
+        // A1: no fast-head special-case — every stale server takes the same
+        // chunked path below (per-chunk screen + core + pass-2). The unified
+        // early trigger fires from the streamed results instead.
+        val remaining = stale
         if (remaining.isEmpty() && undecidedIds.isEmpty()) return true
         // Chunked TCP prescreen — NO full upfront sweep: each chunk screens
         // its own members right before its core test, so the first real chunk
@@ -341,7 +290,7 @@ class Repository(
         // failure means the sing-box dial would fail too — TCP-dead is marked
         // timeout-neutral (undecided, pass-2 decides), no core spent.
         // DO NOT reset latencies up-front — if probe fails mid-way all pings would
-        // become 0 and fastestReachable would stay null forever. Each outcome
+        // become 0 and the unified winner would stay null forever. Each outcome
         // overwrites its own slot via updateProbeResult (including 0 for dead).
         // Adaptive chunk: 2 cores x 30 = light for 1GB/500MB (was 3x60)
         val CHUNK = when {
@@ -351,9 +300,10 @@ class Repository(
         }
         val runner = ProbeCoreRunner(ctx)
         // (undecidedIds declared above — head timeouts already feed pass-2.)
-        // Callbacks stay sequential (early-connect state isn't thread-safe);
+        // Callbacks may arrive from 2 parallel chunks — the unified early
+        // trigger claims with a single atomic (one verify per probe max);
         // chunks run 2-way parallel on the pooled bulk cores. Verify work
-        // (early/gate/watchdog) owns a separate lane (useVerify), so bulk
+        // (early/winner/watchdog) owns a separate lane (useVerify), so bulk
         // never starves it and no lane juggling is needed.
         val chunkSlots = kotlinx.coroutines.sync.Semaphore(2)
         try {
@@ -570,70 +520,9 @@ class Repository(
         }
     }
 
-    /**
-     * Gate winner in ONE round: Top-2 by rate/ping get verify+proof
-     * on one core each (was: 3s-deep round + separate proof round). Ranked
-     * order decides — first proven candidate in ranking wins. Scoring is
-     * internal to verifyAndProof (identical math: verify win, <=32KB proof
-     * win, loss, timeout-neutral), so no separate scoring loop.
-     * All-fail fallback: one serial retry (rules out a parallel clash).
-     */
-    suspend fun gateWinner(profileId: Long): Server? = withContext(Dispatchers.IO) {
-        context ?: return@withContext null
-        // Candidate pool ordered by persistent success rate first, then ping —
-        // reliable servers float up, new ones (0.5 neutral) keep their chance.
-        // Stale rumors never gate: freshness required, like pool/fastest.
-        val nowGate = System.currentTimeMillis()
-        val top3 = serverDao.getByProfile(profileId)
-            .filter { it.isAliveFresh(nowGate) && !it.isFakeInfo() }
-            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
-            .take(2)
-        if (top3.isEmpty()) return@withContext null
-        data class G(val s: Server, val ok: Boolean, val bytes: Long)
-        suspend fun round(cands: List<Server>, parallel: Boolean): List<G> {
-            if (!parallel) {
-                return cands.map { s ->
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        val (ok, bytes) = verifyAndProof(s.id)
-                        G(s, ok, bytes)
-                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                        LogCollector.e("Repository", "gate serial ${s.id} failed: ${e.message}")
-                        G(s, false, 0L)
-                    }
-                }
-            }
-            return supervisorScope {
-                cands.map { s ->
-                    async {
-                        try {
-                            val (ok, bytes) = verifyAndProof(s.id)
-                            G(s, ok, bytes)
-                        } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                            LogCollector.e("Repository", "gate parallel ${s.id} failed: ${e.message}")
-                            G(s, false, 0L)
-                        }
-                    }
-                }.map { it.await() }
-            }
-        }
-        var tried = round(top3, parallel = true)
-        // Best-effort: no proven candidate — a verified-only one still beats
-        // nothing (caller connects, fast-path re-checks). Empty only if all dead.
-        var winner = tried.firstOrNull { it.ok && it.bytes > 0 }?.s
-            ?: tried.firstOrNull { it.ok }?.s
-        if (winner == null) {
-            LogCollector.w("Repository", "gate: all failed — one serial retry to rule out a clash")
-            tried = round(top3, parallel = false)
-            winner = tried.firstOrNull { it.ok && it.bytes > 0 }?.s
-                ?: tried.firstOrNull { it.ok }?.s
-        }
-        if (winner != null) LogCollector.i("Repository", "gate winner: ${winner.name}")
-        winner
-    }
-
-    /** Back-compat single winner. */
-    suspend fun fastGateTop3(profileId: Long): Server? = gateWinner(profileId)
+    // A1: gate round deleted — the single unified winner is
+    // ProfilesViewModel.findWinner (lane=unified). Callers were the two
+    // in-probe branches that the unified end-of-probe rule replaces.
 
     private fun targetOf(s: Server, dialHost: String? = null): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
         serverId = s.id, name = s.name, host = dialHost ?: s.host, port = s.port,

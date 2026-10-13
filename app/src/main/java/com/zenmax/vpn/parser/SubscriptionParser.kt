@@ -4,13 +4,10 @@ import android.util.Base64
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
@@ -177,42 +174,6 @@ class SubscriptionParser(
         } catch (_: Exception) {
             -1
         }
-    }
-
-    /**
-     * @deprecated Fake-positive path — raw TCP connect without protocol handshake.
-     * Produces low ping for dead Reality/VLESS servers (positive fake). DO NOT USE
-     * for auto-connect or successRate. Use Repository.verifyAndProof / ProbeCoreRunner.
-     * Kept only for legacy import path, will be removed in 1.1.0.
-     */
-    @Deprecated("Tunnel-only probe required — use ProbeCoreRunner", level = DeprecationLevel.WARNING)
-    suspend fun testLatency(host: String, port: Int, timeoutMs: Long = 3000): Int =
-        withContext(Dispatchers.IO) {
-            val start = System.nanoTime()
-            try {
-                Socket().use { sock ->
-                    sock.connect(java.net.InetSocketAddress(host, port.coerceIn(1, 65535)), timeoutMs.toInt())
-                }
-                ((System.nanoTime() - start) / 1_000_000).toInt().coerceAtLeast(1)
-            } catch (_: Exception) {
-                0
-            }
-        }
-
-    /**
-     * @deprecated Fake-positive batch — see testLatency deprecation.
-     */
-    @Deprecated("Tunnel-only probe required", level = DeprecationLevel.WARNING)
-    suspend fun testLatencies(
-        servers: List<Server>,
-        timeoutMs: Long = 3000
-    ): Map<Long, Int> = withContext(Dispatchers.IO) {
-        servers.map { server ->
-            async {
-                val lat = testLatency(server.host, server.port, timeoutMs)
-                server.id to lat
-            }
-        }.awaitAll().toMap()
     }
 
     // ── Protocol parsers ────────────────────────────────────────

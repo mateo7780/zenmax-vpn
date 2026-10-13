@@ -11,6 +11,8 @@ import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.cleanServerName
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.pickByScore
+import com.zenmax.vpn.data.sortedByScore
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.ZenVpnService
 import com.zenmax.vpn.ui.AppSettings
@@ -36,6 +38,22 @@ data class ProbeFilling(val done: Int, val total: Int, val manual: Boolean)
  * `server` is the ONE server source (DB selection, kept in sync with the
  * core's own hot-switch via noteCorePick) — Home and the notification can
  * never disagree through a second id.
+ *
+ * Phase-A KEEP LIST + ownership map (A5 — no logic changes, enforced in
+ * review; one owner per decision):
+ * - chunked real-core probe (bulk, <=2 cores) — ProfilesViewModel owns the
+ *   run, Repository owns chunking/scoring, ProbeCoreRunner owns the core.
+ * - in-tunnel urltest pool — the CORE owns in-pool picks, the app/service
+ *   owns pool membership (buildPool), never the pick.
+ * - verified standby — StandbyManager owns it (verify lane, stingy).
+ * - FakeIP + DoH + store_fakeip — SingBoxManager/DnsBootstrap own shape.
+ * - watchdog wave/freeze/idle-check — ZenVpnService owns suspicion
+ *   (SUSPECT_COOLDOWN_MS, single constant), Navigation owns confirmation.
+ * - crowd reports (isolated scope, fire-and-forget) — ReportSync.
+ * - Brain (concurrent, cancellable, non-blocking, fail-open) — BrainCheck.
+ * Owners: tunnel state -> VpnViewModel ONLY; pool membership -> app/service
+ * ONLY; DB truth -> Repository/DAO ONLY; Home rendering -> HomeUiState ONLY
+ * (no derivation in composables).
  */
 data class HomeUiState(
     val tunnel: VpnViewModel.VpnState = VpnViewModel.VpnState.Disconnected,
@@ -126,7 +144,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             combine(
                 svm.servers, pwm.profiles, pwm.probingProfileIds, pwm.probeIsAuto,
-                pwm.isFilling, svm.singleTestingIds, vvm.state, vvm.otherVpnActive,
+                pwm.isFilling, vvm.state, vvm.otherVpnActive,
                 _autoEnabled, BrainCache.flow, _deadPrompt, _manualConfirm,
             ) { flows ->
                 @Suppress("UNCHECKED_CAST")
@@ -134,14 +152,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val probingIds = flows[2] as Set<Long>
                 val probeIsAuto = flows[3] as Boolean
                 val fillingJoin = flows[4] as Boolean
-                val singleIds = flows[5] as Set<Long>
-                val tunnel = flows[6] as VpnViewModel.VpnState
-                val otherVpn = flows[7] as Boolean
-                val auto = flows[8] as Boolean
-                val quota = flows[9] as BrainCache.Snapshot
-                val deadPrompt = flows[10] as Server?
-                val manualConfirm = flows[11] as Boolean
-                buildState(servers, probingIds, probeIsAuto, fillingJoin, singleIds, tunnel, otherVpn, auto, quota, deadPrompt, manualConfirm)
+                val tunnel = flows[5] as VpnViewModel.VpnState
+                val otherVpn = flows[6] as Boolean
+                val auto = flows[7] as Boolean
+                val quota = flows[8] as BrainCache.Snapshot
+                val deadPrompt = flows[9] as Server?
+                val manualConfirm = flows[10] as Boolean
+                buildState(servers, probingIds, probeIsAuto, fillingJoin, tunnel, otherVpn, auto, quota, deadPrompt, manualConfirm)
             }
                 // Item 14: full-list scans (fastest/basket/switch-target) run
                 // on Default, not the UI thread, and identical states never
@@ -165,7 +182,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         probingIds: Set<Long>,
         probeIsAuto: Boolean,
         fillingJoin: Boolean,
-        singleIds: Set<Long>,
         tunnel: VpnViewModel.VpnState,
         otherVpn: Boolean,
         auto: Boolean,
@@ -173,11 +189,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         deadPrompt: Server?,
         manualConfirm: Boolean,
     ): HomeUiState {
+        // A2: ONE pick owns every best-server read here (selected-alive-fresh
+        // ?: topScore ?: firstNonFake ?: first). DB isTesting is the sole
+        // spinner bit (A2) — no in-memory mirror is OR-ed in.
+        val picked = servers.pickByScore({ serversVm.successRate(it) })
         val selected = servers.firstOrNull { it.isSelected }
-        val fastest = servers.filter { !it.isFakeInfo() && it.isAliveFresh() }
-            .minByOrNull { it.latencyMs }
+        val fastest = servers.sortedByScore { serversVm.successRate(it) }
+            .firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
         val server = if (auto) {
-            selected ?: fastest ?: servers.firstOrNull { !it.isFakeInfo() } ?: servers.firstOrNull()
+            picked
         } else {
             selected ?: servers.firstOrNull()
         }
@@ -195,13 +215,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val switchTargetName = if (live && server != null) {
             serversVm.standby.pickStandby(servers, server.id)?.let { cleanServerName(it.name, it.rawUri, it.host) }
                 ?: servers.filter { it.id != server.id && !it.isFakeInfo() && it.isAliveFresh() }
-                    .minByOrNull { it.latencyMs }
+                    .sortedByScore { serversVm.successRate(it) }
+                    .firstOrNull()
                     ?.let { cleanServerName(it.name, it.rawUri, it.host) }
         } else null
         val failedRaw = (tunnel as? VpnViewModel.VpnState.Failed)?.msg
         return HomeUiState(
             tunnel = tunnel,
-            server = server?.copy(isTesting = server.isTesting || singleIds.contains(server.id)),
+            server = server,
             autoEnabled = auto,
             fastestName = fastest?.let { cleanServerName(it.name, it.rawUri, it.host) },
             readyCount = servers.count { !it.isFakeInfo() && it.isAliveFresh() },
@@ -279,8 +300,11 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** Dead-dialog «سریع‌ترین سالم»: drop the prompt, return the fastest. */
     fun useFastestInstead(): Server? {
         _deadPrompt.value = null
-        val servers = serversVm.servers.value
-        return servers.filter { !it.isFakeInfo() && it.isAliveFresh() }.minByOrNull { it.latencyMs }
+        // A2: top-score alive-fresh (null when nothing is alive — the dialog
+        // path needs the null to offer a test instead).
+        return serversVm.servers.value
+            .sortedByScore { serversVm.successRate(it) }
+            .firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
     }
 
     fun clearDeadPrompt() { _deadPrompt.value = null }
@@ -312,33 +336,29 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun pickServer(servers: List<Server>, auto: Boolean): Server? {
-        val selected = servers.firstOrNull { it.isSelected }
+        // A2: the ONE pick (selected-alive-fresh ?: topScore ?: firstNonFake
+        // ?: first) owns this; manual keeps the old selected-or-first rule.
         return if (auto) {
-            val fastest = servers.filter { !it.isFakeInfo() && it.isAliveFresh() }
-                .minByOrNull { it.latencyMs }
-            selected ?: fastest ?: servers.firstOrNull { !it.isFakeInfo() } ?: servers.firstOrNull()
+            servers.pickByScore({ serversVm.successRate(it) })
         } else {
-            selected ?: servers.firstOrNull()
+            servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
         }
     }
 
     private fun resolveAutoTarget(servers: List<Server>, skipDialogs: Boolean): Server? {
-        val cands = servers.asSequence()
+        val cands = servers
             .filter { !it.isFakeInfo() }
-            .sortedWith(
-                compareByDescending<Server> { serversVm.successRate(it) }
-                    .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
-                    .thenBy { it.id }
-            )
+            .sortedByScore { serversVm.successRate(it) }
             .take(4)
-            .toList()
         if (cands.isEmpty()) {
             routeNoServer()
             return null
         }
         val nowC = System.currentTimeMillis()
+        // A6: NO stale-as-fresh fallback — only alive-fresh connects
+        // immediately. A stale ping is a rumor; the fill + unified winner
+        // (verify/proof) decides instead of a bare latencyMs>0.
         val fresh = cands.firstOrNull { it.isAliveFresh(nowC, 60_000) }
-            ?: cands.firstOrNull { it.latencyMs > 0 }
         if (fresh != null) {
             LogCollector.i("Home", "connect: fresh ${fresh.name} — immediate")
             return fresh
@@ -362,7 +382,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         LogCollector.i("Home", "connect: basket empty — starting fill")
         viewModelScope.launch { _events.emit(HomeEvent.Toast("سرور سالمی نیست — جستجو شروع شد…")) }
         try {
-            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true, fastHead = 10)
+            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
         } catch (e: Exception) {
             profilesVm.setFilling(false)
             LogCollector.e("Home", "fill start failed: ${e.message}")
@@ -392,7 +412,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Engine start (brain gate is cancellable via [connectJob]). */
     fun startEngine(server: Server) {
-        if (!vpnVm.canAct()) {
+        if (!vpnVm.canAct("connect")) {
             viewModelScope.launch { _events.emit(HomeEvent.Toast("لطفاً صبر کنید…")) }
             return
         }
@@ -439,8 +459,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (launch.id != s.id) {
             LogCollector.w("Home", "launch ${s.name} passthrough-only — substituted ${launch.name}")
         }
-        // Explicit user tap: keep Auto as-is but stamp the manual cooldown so
-        // the watchdog doesn't instantly override this pick.
+        // Explicit user tap: keep Auto as-is but pin the pick (A3) so auto
+        // preemption for BETTER stays off for 60s — verified DEATH still
+        // rescues through the watchdog.
         serversVm.selectServer(launch, isAuto = auto, isUserTap = true)
         vpnVm.setConnecting()
         val pool = if (auto) serversVm.buildPool(launch.id) else emptyList()
@@ -466,14 +487,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             val first = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(s.host, provs, ctx)
             if (first.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return s
             val now = System.currentTimeMillis()
-            val alts = serversVm.servers.value.asSequence()
+            val alts = serversVm.servers.value
                 .filter { it.id != s.id && !it.isFakeInfo() && it.isAliveFresh(now) }
-                .sortedWith(
-                    compareByDescending<Server> { serversVm.successRate(it) }
-                        .thenBy { it.latencyMs }
-                )
+                .sortedByScore { serversVm.successRate(it) }
                 .take(4)
-                .toList()
             for (a in alts) {
                 val r = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(a.host, provs, ctx)
                 if (r.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return a
@@ -523,7 +540,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         profilesVm.setFilling(false)
     }
 
-    /** Secondary cheap switch: standby first, else fastest excluding current. */
+    /** Secondary cheap switch: standby first, else top-score excluding current. */
     fun switchServer() {
         val cur = _uiState.value.server ?: return
         viewModelScope.launch {
@@ -532,7 +549,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) { null }
                 ?: serversVm.servers.value
                     .filter { it.id != cur.id && !it.isFakeInfo() && it.isAliveFresh() }
-                    .minByOrNull { it.latencyMs }
+                    .sortedByScore { serversVm.successRate(it) }
+                    .firstOrNull()
             if (target == null) {
                 _events.emit(HomeEvent.Toast("سرور جایگزینی نیست"))
                 return@launch

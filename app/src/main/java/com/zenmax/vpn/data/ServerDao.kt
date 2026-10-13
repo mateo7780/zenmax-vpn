@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.Flow
 interface ServerDao {
 
     // ── Observe (Flow) ──────────────────────────────────────────
-    // UI owns ALL ping sorting (shared sortedByPing) — DAO emits stable
+    // UI owns ALL server sorting (shared sortedForDisplay) — DAO emits stable
     // id order only, so bulk writes don't reshuffle the list mid-probe.
 
     @Query("SELECT * FROM servers ORDER BY id ASC")
@@ -82,20 +82,8 @@ interface ServerDao {
     @Query("UPDATE servers SET isSelected = CASE WHEN id = :id THEN 1 ELSE 0 END")
     suspend fun selectById(id: Long)
 
-    // Fastest queries ignore stale rumors: only pings newer than :sinceMs
-    // count (pass 0 to keep the legacy any-age behavior).
-
-    @Query("SELECT * FROM servers WHERE latencyMs > 0 AND latencyTestedAt >= :sinceMs ORDER BY latencyMs ASC LIMIT 1")
-    suspend fun getFastest(sinceMs: Long = 0): Server?
-
-    @Query("SELECT s.* FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.latencyMs > 0 AND s.latencyTestedAt >= :sinceMs AND p.isEnabled = 1 ORDER BY s.latencyMs ASC LIMIT 1")
-    suspend fun getFastestReachable(sinceMs: Long = 0): Server?
-
-    @Query("SELECT * FROM servers WHERE profileId = :profileId AND latencyMs > 0 AND latencyTestedAt >= :sinceMs ORDER BY latencyMs ASC LIMIT 1")
-    suspend fun getFastestReachableByProfile(profileId: Long, sinceMs: Long = 0): Server?
-
-    @Query("SELECT * FROM servers WHERE profileId = :profileId ORDER BY latencyMs ASC LIMIT 1")
-    suspend fun getFastestByProfile(profileId: Long): Server?
+    // A6: fastest-query family deleted (zero callers) — the ONE pick is
+    // pickByScore in ServerFilter. DAO emits id order; UI sorts.
 
     // ── Live probe state ────────────────────────────────────────────
 
@@ -177,11 +165,6 @@ interface ServerDao {
     )
     suspend fun touchLatency(id: Long, latency: Int, testedAt: Long, probeSource: String)
 
-    /** Alive count for auto multi-sub chaining (zero alive = try next sub). */
-    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0")
-    suspend fun countAlive(profileId: Long): Int
-
-    /** Fresh-alive count (recently proven) — background-fill quota per sub. */
-    @Query("SELECT COUNT(*) FROM servers s INNER JOIN profiles p ON s.profileId = p.id WHERE s.profileId = :profileId AND p.isEnabled = 1 AND s.latencyMs > 0 AND s.latencyTestedAt >= :sinceMs")
-    suspend fun countFreshAlive(profileId: Long, sinceMs: Long): Int
+    // A6: alive-count queries deleted (zero callers) — freshness-gated
+    // counts live in Kotlin via isAliveFresh (single owner).
 }

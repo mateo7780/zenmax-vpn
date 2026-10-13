@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
-import com.zenmax.vpn.data.sortedByPing
+import com.zenmax.vpn.data.sortedForDisplay
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -57,10 +57,12 @@ fun ProfilesScreen(
     val isProbing by profilesVm.isProbing.collectAsState()
     val probeError by profilesVm.probeError.collectAsState()
     val formError by profilesVm.error.collectAsState()
-    val singleTestingIds by serversVm.singleTestingIds.collectAsState()
+    // A2/A4: sort toggle deleted — ONE score sort; DB isTesting is the sole
+    // spinner bit (no singleTestingIds mirror).
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
+    var confirmDeleteServer by remember { mutableStateOf<Server?>(null) }
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
     val ctx = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -70,22 +72,13 @@ fun ProfilesScreen(
     LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
     // Auto-select of the verified winner lives in Navigation (single switch point).
 
-    // Reactive sort toggle — SharedPreferences listener (atomic, not polling)
-    var sortByPingEnabled by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
-    DisposableEffect(ctx) {
-        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-        sortByPingEnabled = AppSettings.isSortByPingEnabled(ctx)
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == AppSettings.KEY_SORT_BY_PING) sortByPingEnabled = AppSettings.isSortByPingEnabled(ctx)
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
+    // (A4: sort toggle deleted — the list always uses the ONE score sort.)
 
     // Scroll-to-active: ONE global 🎯 button (TopAppBar), always visible when
     // profiles exist and a server is selected — regardless of expansion.
     // Tapping it expands the selected server's profile if collapsed, then
     // scrolls to it. Flat LazyColumn index helper shared by UI + click path.
+    // A4: ordering matches the rendered list (ONE score sort).
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val uiScope = rememberCoroutineScope()
     fun flatIndexOfSelected(expanded: Set<Long>): Int? {
@@ -93,9 +86,7 @@ fun ProfilesScreen(
         var idx = 0
         for (profile in profiles) {
             val ps = servers.filter { it.profileId == profile.id }
-            val ordered = if (sortByPingEnabled) {
-                ps.sortedByPing()
-            } else ps.sortedBy { it.id }
+            val ordered = ps.sortedForDisplay({ serversVm.successRate(it) })
             idx++ // profile header
             if (expanded.contains(profile.id)) {
                 if (ps.isEmpty()) {
@@ -118,12 +109,6 @@ fun ProfilesScreen(
         topBar = {
             TopAppBar(title = { Text("Profiles", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = { AppSettings.setSortByPingEnabled(ctx, !sortByPingEnabled) }) {
-                        SortIcon(
-                            tint = if (sortByPingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            contentDescription = "مرتب‌سازی بر اساس پینگ"
-                        )
-                    }
                     if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
                         IconButton(onClick = {
                             val sel = servers.firstOrNull { it.isSelected } ?: return@IconButton
@@ -167,14 +152,10 @@ fun ProfilesScreen(
                         // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
                         val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
 
-                        // Sort: OFF = insertion order (id ASC), ON = shared ping sort
-                        // (alive first, then timeout/untested, dead last).
+                        // Sort: ONE score rule (alive-fresh first by score, then
+                        // untested/dead/timeout by score — see sortedForDisplay).
                         // Selected server is NOT pinned — use 🎯 to jump to it.
-                        val sorted = if (sortByPingEnabled) {
-                            profileServers.sortedByPing()
-                        } else {
-                            profileServers.sortedBy { it.id }
-                        }
+                        val sorted = profileServers.sortedForDisplay({ serversVm.successRate(it) })
 
                         item(key = "profile-${profile.id}") {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -211,10 +192,11 @@ fun ProfilesScreen(
                                     val ok = alive
                                     val dead = profileServers.count { it.latencyMs == 0 }
                                     val timedOut = profileServers.count { it.latencyMs == -2 }
-                                    val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
+                                    // A2: DB isTesting is the sole spinner bit.
+                                    val pending = profileServers.count { it.isTesting }
                                     // Queue: never-tested and not spinning — only shown
                                     // while this profile's probe runs (idle = untested, not queued).
-                                    val queued = if (isProbing) profileServers.count { it.latencyMs == -1 && !it.isTesting && !singleTestingIds.contains(it.id) } else 0
+                                    val queued = if (isProbing) profileServers.count { it.latencyMs == -1 && !it.isTesting } else 0
                                     if (total > 0) Text(
                                         "$tested/$total • ✅$ok ❌$dead ⏳$pending" + (if (timedOut > 0) " • ⏱️$timedOut" else "") + (if (queued > 0) " • ⌛$queued" else ""),
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -247,14 +229,15 @@ fun ProfilesScreen(
                                 }
                             } else {
                                 items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
+                                    // A4: the ONE shared row (select + test +
+                                    // delete — identical on both routes).
                                     ServerRow(
-                                        server = s,
+                                        s = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
-                                        // Single spinning source (B3): group probe (DB
-                                        // isTesting) OR single test — both rows alike.
-                                        isTesting = s.isTesting || singleTestingIds.contains(s.id),
+                                        isSpinning = s.isTesting,
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
+                                        onDelete = { confirmDeleteServer = s },
                                     )
                                 }
                             }
@@ -277,82 +260,12 @@ fun ProfilesScreen(
         val holdsCurrent = servers.any { it.profileId == p.id && it.isSelected }
         AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?" + if (holdsCurrent) "\nاتصال فعلی قطع می‌شود." else "") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
     }
-}
-
-@Composable
-private fun SortIcon(tint: Color, contentDescription: String?) {
-    // Hand-drawn Sort glyph (three bars + up/down arrow): material-icons-core
-    // has no Sort in this BOM, and extended would bloat the APK.
-    Canvas(
-        modifier = Modifier.size(24.dp).semantics {
-            if (contentDescription != null) this.contentDescription = contentDescription
-        }
-    ) {
-        val w = size.width
-        val h = size.height
-        val barH = h * 0.09f
-        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.25f), size = Size(w * 0.42f, barH))
-        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.455f), size = Size(w * 0.33f, barH))
-        drawRect(tint, topLeft = Offset(w * 0.17f, h * 0.66f), size = Size(w * 0.21f, barH))
-        val ax = w * 0.75f
-        drawLine(tint, Offset(ax, h * 0.21f), Offset(ax, h * 0.79f), strokeWidth = w * 0.08f)
-        val ah = h * 0.1f
-        val aw = w * 0.09f
-        drawPath(Path().apply {
-            moveTo(ax - aw, h * 0.21f + ah); lineTo(ax + aw, h * 0.21f + ah); lineTo(ax, h * 0.21f - ah * 0.4f); close()
-        }, tint)
-        drawPath(Path().apply {
-            moveTo(ax - aw, h * 0.79f - ah); lineTo(ax + aw, h * 0.79f - ah); lineTo(ax, h * 0.79f + ah * 0.4f); close()
-        }, tint)
-    }
-}
-
-@Composable
-private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
-    val isSelected = server.isSelected
-    // Unified legend (labels only): testing "…", untested "—", timeout "timeout" (gray), dead "failed" (red).
-    val latencyStr = if (isTesting) "…" else latencyLabel(server)
-    ElevatedCard(
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-        ),
-        modifier = Modifier.fillMaxWidth()
-            .then(if (isSelected) Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) else Modifier)
-            .clickable { if (!isSelected) onSelect() }
-    ) {
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Karing-style stable number badge — clearly separate from server name
-            Box(
-                modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "$stableNumber",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(server.name.ifEmpty { server.host }, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                val rateStr = if (server.probeRuns > 0) " • ${(server.probeWins * 100) / server.probeRuns}%" else ""
-                Text("${server.host}:${server.port} • ${server.protocol}$rateStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            }
-            if (isSelected) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("● فعال") }
-            Spacer(Modifier.width(4.dp))
-            FilledTonalButton(
-                onClick = onTest,
-                enabled = !isTesting,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(latencyStr, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
+    // A4: server delete from the Profiles route (same action as Servers).
+    confirmDeleteServer?.let { s ->
+        val hitsCurrent = s.isSelected
+        AlertDialog(onDismissRequest = { confirmDeleteServer = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?" + if (hitsCurrent) "\nاتصال فعلی قطع می‌شود." else "") },
+            confirmButton = { TextButton(onClick = { serversVm.deleteServer(s); confirmDeleteServer = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDeleteServer = null }) { Text("Cancel") } })
     }
 }
 

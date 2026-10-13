@@ -235,12 +235,12 @@ class SingBoxManager(private val context: Context) {
      *    where throughput is far better (same as Karing's default behaviour).
      */
     /**
-     * Hot-swap support: when [allServers] is provided (non-empty), the config
-     * contains ONE outbound per server (tag `s<index>`) plus a `selector`
-     * group tagged `proxy` whose members are those tags. The selected server
-     * is the group's `default`. Switching server at runtime then needs NO
-     * tunnel restart: CommandClient.selectOutbound("proxy", "s<i>") — exactly
-     * how Karing switches nodes while connected.
+     * Pool support: when [allServers] is provided (non-empty), the config
+     * contains ONE outbound per server plus a `urltest` group tagged `proxy`
+     * whose members are those tags. The selected server is the group's
+     * `default`. Runtime switching happens INSIDE the core (urltest re-pick)
+     * or via engine reload — never via a selectOutbound hot-swap call
+     * (A2: that path is deleted, the service only reloads).
      */
     fun generateConfig(
         server: VpnServer,
@@ -860,35 +860,6 @@ class SingBoxManager(private val context: Context) {
             LogCollector.e(TAG, "sing-box start FAILED: ${e.message}", e)
             throw e
         }
-    }
-
-    /**
-     * Hot-swap the live tunnel to [target] WITHOUT stopping the VPN.
-     * Requires the config to have been generated with a selector pool
-     * (allServers non-empty). The pool member tags are s0..sN built in the
-     * same order as the deduped list, so we resolve the tag by matching
-     * protocol+address+port+credentials — the same key used at build time.
-     */
-    fun switchServer(target: VpnServer, pool: List<VpnServer>): Result<Unit> {
-        val r: LibboxRunner?
-        synchronized(runnerLock) { r = runner }
-        val runnerRef = r ?: return Result.failure(IllegalStateException("Engine not running"))
-        if (!runnerRef.isRunning()) return Result.failure(IllegalStateException("Engine not running"))
-        val tag = stableTag(target)
-        val poolTags = pool.map { stableTag(it) }.toSet()
-        LogCollector.i(TAG, "switchServer: target=${target.name} tag=$tag poolSize=${pool.size} poolTags=${poolTags.size}")
-        if (tag !in poolTags) {
-            LogCollector.e(TAG, "switchServer FAILED: tag=$tag NOT in poolTags (${poolTags.take(5)}...)")
-            return Result.failure(IllegalArgumentException("Server not in selector pool (tag=$tag)"))
-        }
-        // selectOutbound works (proven by manual path) — use it directly
-        val res = runnerRef.selectOutbound("proxy", tag)
-        if (res.isSuccess) {
-            LogCollector.i(TAG, "switchServer OK: ${target.name} (tag=$tag)")
-        } else {
-            LogCollector.e(TAG, "switchServer selectOutbound FAILED: ${res.exceptionOrNull()?.message}")
-        }
-        return res
     }
 
     /**
