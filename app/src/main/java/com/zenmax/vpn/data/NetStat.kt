@@ -2,7 +2,6 @@ package com.zenmax.vpn.data
 
 import androidx.room.Entity
 import androidx.room.ForeignKey
-import androidx.room.Index
 
 /**
  * Per-network score memory (Sec F): wins/runs per (server, net_key).
@@ -20,8 +19,9 @@ import androidx.room.Index
             childColumns = ["server_id"],
             onDelete = ForeignKey.CASCADE
         )
-    ],
-    indices = [Index("server_id")]
+    ]
+    // NOTE: no explicit indices — Room auto-creates index_net_stats_server_id
+    // for the FK child; the 3->4 migration creates that same index.
 )
 data class NetStat(
     @androidx.room.ColumnInfo(name = "server_id")
