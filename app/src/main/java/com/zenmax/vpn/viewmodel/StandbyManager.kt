@@ -118,15 +118,19 @@ class StandbyManager(
     }
 
     /** Best-effort power saver: low battery, or metered mobile data + idle tunnel. */
-    private fun isPowerSaver(): Boolean = try {
-        val bm = app.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        if (bm != null && bm.isCharging) return false
-        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
-        val cellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        metered && cellular
-    } catch (_: Exception) {
-        false
+    private fun isPowerSaver(): Boolean {
+        return try {
+            val bm = app.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            if (bm != null && bm.isCharging) false
+            else {
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+                val cellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                metered && cellular
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 }
