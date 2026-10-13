@@ -12,6 +12,7 @@ import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.dedupeKey
 import com.zenmax.vpn.data.latencyRank
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager

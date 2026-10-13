@@ -79,6 +79,13 @@ fun HomeScreen(
     val haptics = LocalHapticFeedback.current
     val st by homeVm.uiState.collectAsState()
     var showDetails by remember { mutableStateOf(false) }
+    // F1/F0 sheets + explicit FIND entry (declared before the event
+    // collector — OpenFind assigns them).
+    val findState by serversVm.findState.collectAsState()
+    val fetchState by profilesVm.fetchState.collectAsState()
+    var showFind by remember { mutableStateOf(false) }
+    var showFetch by remember { mutableStateOf(false) }
+    var findTarget by remember { mutableStateOf(10) }
 
     LaunchedEffect(serversVm, profilesVm, vpnVm) {
         serversVm.attachVpnViewModel(vpnVm)
@@ -103,12 +110,6 @@ fun HomeScreen(
             profilesVm.clearProbeError()
         }
     }
-    // F1/F0 sheets + explicit FIND entry.
-    val findState by serversVm.findState.collectAsState()
-    val fetchState by profilesVm.fetchState.collectAsState()
-    var showFind by remember { mutableStateOf(false) }
-    var showFetch by remember { mutableStateOf(false) }
-    var findTarget by remember { mutableStateOf(10) }
     // Tunnel landed: release any connect-pending fill join.
     LaunchedEffect(st.liveTunnel) { if (st.liveTunnel) homeVm.onTunnelLive() }
     // Fill settled while still down (not connecting): report once.
