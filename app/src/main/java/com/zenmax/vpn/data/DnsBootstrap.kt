@@ -128,21 +128,58 @@ object DnsBootstrap {
         } catch (_: Exception) { null }
     }
 
-    private val hostCache = ConcurrentHashMap<String, String>()
+    private val hostCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private const val HOST_CACHE_TTL_MS = 10 * 60 * 1000L
 
     /**
      * Resolve a proxy hostname via DoH (ordered providers). IP literals pass
-     * through untouched. Results cached per process. Fail-open: original host.
+     * through untouched. Results cached per process with a 10-min TTL.
+     * Fail-open: original host (bulk probe path resilience).
      */
     suspend fun resolveHost(host: String, providers: List<Provider>): String {
         if (host.isEmpty() || isIpLiteral(host)) return host
-        hostCache[host]?.let { return it }
+        val now = System.currentTimeMillis()
+        hostCache[host]?.let { (ip, at) ->
+            if (now - at < HOST_CACHE_TTL_MS) return ip
+            hostCache.remove(host)
+        }
         for (p in providers) {
-            val ip = dohARecord(p, host) ?: continue
-            hostCache[host] = ip
+            val ip = dohARecord(p, host)
+            if (ip == null) {
+                LogCollector.w("DnsBootstrap", "resolve $host via ${p.id} failed")
+                continue
+            }
+            hostCache[host] = ip to now
             return ip
         }
+        LogCollector.w("DnsBootstrap", "resolve $host failed on all providers (${providers.map { it.id }}) — fail-open original host")
         return host
+    }
+
+    /**
+     * Strict variant for the CONNECT path: null when every provider failed.
+     * Callers must abort with a clear message — never silently hand a
+     * poisonable hostname to sing-box's system-DNS fallback.
+     */
+    suspend fun resolveHostStrict(host: String, providers: List<Provider>): String? {
+        if (host.isEmpty()) return null
+        if (isIpLiteral(host)) return host
+        val now = System.currentTimeMillis()
+        hostCache[host]?.let { (ip, at) ->
+            if (now - at < HOST_CACHE_TTL_MS) return ip
+            hostCache.remove(host)
+        }
+        for (p in providers) {
+            val ip = dohARecord(p, host)
+            if (ip == null) {
+                LogCollector.w("DnsBootstrap", "resolve $host via ${p.id} failed")
+                continue
+            }
+            hostCache[host] = ip to now
+            return ip
+        }
+        LogCollector.e("DnsBootstrap", "resolve $host failed on all providers (${providers.map { it.id }}) — refusing fail-open")
+        return null
     }
 
     private var raceWinner: Provider? = null

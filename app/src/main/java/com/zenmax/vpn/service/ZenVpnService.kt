@@ -217,9 +217,15 @@ class ZenVpnService : VpnService() {
                 // DoH bootstrap + tunnel DNS provider (fail-open; cached).
                 val dnsProv = DnsBootstrap.tunnelProvider(this@ZenVpnService)
                 val dialProvs = listOf(dnsProv)
-                suspend fun resolveVpn(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
-                    if (DnsBootstrap.isIpLiteral(s.address)) s
-                    else s.copy(address = DnsBootstrap.resolveHost(s.address, dialProvs))
+                suspend fun resolveVpn(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer {
+                    if (DnsBootstrap.isIpLiteral(s.address)) return s
+                    // A6: strict — total DoH failure aborts the connect with a
+                    // clear message. A poisonable hostname must never reach
+                    // sing-box's system-DNS fallback silently.
+                    val ip = DnsBootstrap.resolveHostStrict(s.address, dialProvs)
+                        ?: throw java.io.IOException("DNS bootstrap failed for ${s.address} — all DoH providers unreachable, connect aborted (not falling back to poisonable system DNS)")
+                    return s.copy(address = ip)
+                }
                 val resolvedTarget = resolveVpn(targetServer)
                 val resolvedPool = coroutineScope {
                     pool.map { s -> async { resolveVpn(s) } }.awaitAll()
@@ -396,9 +402,12 @@ class ZenVpnService : VpnService() {
                     val effPool = pool.ifEmpty { listOf(server) }
                     // DoH bootstrap + tunnel DNS provider (cached hits are instant; keeps switch ~1s).
                     val dnsProvSw = DnsBootstrap.tunnelProvider(this@ZenVpnService)
-                    suspend fun resolveSw(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer =
-                        if (DnsBootstrap.isIpLiteral(s.address)) s
-                        else s.copy(address = DnsBootstrap.resolveHost(s.address, listOf(dnsProvSw)))
+                    suspend fun resolveSw(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer {
+                        if (DnsBootstrap.isIpLiteral(s.address)) return s
+                        val ip = DnsBootstrap.resolveHostStrict(s.address, listOf(dnsProvSw))
+                            ?: throw java.io.IOException("DNS bootstrap failed for ${s.address} — switch aborted (not falling back to poisonable system DNS)")
+                        return s.copy(address = ip)
+                    }
                     val config = singBoxManager!!.generateConfig(
                         resolveSw(server), flags.enableFragment,
                         coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() },

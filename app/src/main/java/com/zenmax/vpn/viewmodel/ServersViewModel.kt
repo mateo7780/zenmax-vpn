@@ -242,11 +242,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
                 if (!ok) {
-                    // Card tells dead from unknown (verifyAndProof marks 0 on
-                    // clean fail, touches nothing on timeout): don't call a
-                    // timeout "failed" — the user sees through it.
+                    // Card tells dead from unknown: 0 = clean fail (dead),
+                    // -2 = timeout (unknown), -1/kept ping = ambiguous.
+                    // Only a clean fail is ever called "failed".
                     val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
-                    _switchMessage.value = if (card != null && card.latencyMs <= 0) {
+                    _switchMessage.value = if (card != null && card.latencyMs == 0) {
                         "سرور جواب نداد — failed"
                     } else {
                         "timeout شد — معلوم نیست، دوباره تست بگیر"

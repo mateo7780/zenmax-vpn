@@ -18,7 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.sortedByPing
 import com.zenmax.vpn.ui.latencyColor
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
@@ -31,11 +33,12 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
+    val singleTestingIds by vm.singleTestingIds.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
     val ctx = LocalContext.current
     var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var sortByPing by remember { mutableStateOf(AppSettings.isSortByPingEnabled(ctx)) }
-    val fastest = remember(servers) { servers.filter { it.latencyMs > 0 && !it.isFakeInfo() }.minByOrNull { it.latencyMs } }
+    val fastest = remember(servers) { servers.filter { !it.isFakeInfo() && it.isAliveFresh() }.minByOrNull { it.latencyMs } }
 
     DisposableEffect(ctx) {
         val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
@@ -58,14 +61,11 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
         }.toMap()
     }
 
-    // Sort toggle — OFF: insertion order (id ASC), ON: lowest ping first, untested last
+    // Sort toggle — OFF: insertion order (id ASC), ON: shared ping sort
+    // (alive first, then timeout/untested, dead last — see sortedByPing).
     val displayedServers = remember(servers, sortByPing) {
         if (!sortByPing) servers.sortedBy { it.id }
-        else servers.sortedWith(compareBy(
-            { if (it.latencyMs <= 0) 1 else 0 },
-            { if (it.latencyMs <= 0) Int.MAX_VALUE else it.latencyMs },
-            { it.name.lowercase() }
-        ))
+        else servers.sortedByPing()
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -150,7 +150,7 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                     }
                 }
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting || singleTestingIds.contains(s.id), onSelect = { vm.selectServer(s) }, onDelete = { confirmDelete = s })
                 }
             }
         }
@@ -215,7 +215,7 @@ private fun displayName(s: Server): String {
 }
 
 @Composable
-private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(s: Server, stableNumber: Int, isSpinning: Boolean, onSelect: () -> Unit, onDelete: () -> Unit) {
     var showFullName by remember { mutableStateOf(false) }
     // No-risk memo: garbled-name detection runs once per server change.
     val id = s.id; val nm = s.name; val uri = s.rawUri
@@ -238,14 +238,14 @@ private fun ServerRow(s: Server, stableNumber: Int, onSelect: () -> Unit, onDele
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { showFullName = true })
                     if (s.isSelected) Badge { Text("active") }
-                    if (s.isTesting) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    if (isSpinning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.isFakeInfo()) Text("Info", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 if (s.sni != null) Text("SNI: " + s.sni, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Badge(containerColor = latencyColor(s.latencyMs)) { Text(latencyLabel(s.latencyMs), color = MaterialTheme.colorScheme.onPrimary) }
+                Badge(containerColor = latencyColor(s)) { Text(latencyLabel(s), color = MaterialTheme.colorScheme.onPrimary) }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
             }
         }

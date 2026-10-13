@@ -37,3 +37,27 @@ fun Server.isConnectable(): Boolean = !isFakeInfo()
  */
 fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 600_000): Boolean =
     latencyMs > 0 && nowMs - latencyTestedAt < maxAgeMs
+
+/** Ping sort owns ONE place: alive first by ms, then timeout (-2, unknown),
+ * untested (-1), dead (0) last. Both screens use [sortedByPing]. */
+fun pingRank(s: Server): Int = when {
+    s.latencyMs > 0 -> 0
+    s.latencyMs == -2 -> 1
+    s.latencyMs == -1 -> 2
+    else -> 3
+}
+
+fun List<Server>.sortedByPing(): List<Server> = sortedWith(
+    compareBy({ pingRank(it) }, { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }, { it.name.lowercase() }, { it.id })
+)
+
+/** Compact age of the last ping ("45s", "12m", "2h", "3d") for stale badges. */
+fun Server.pingAge(nowMs: Long = System.currentTimeMillis()): String {
+    val d = (nowMs - latencyTestedAt).coerceAtLeast(0)
+    return when {
+        d < 60_000 -> "${d / 1000}s"
+        d < 3_600_000 -> "${d / 60_000}m"
+        d < 86_400_000 -> "${d / 3_600_000}h"
+        else -> "${d / 86_400_000}d"
+    }
+}

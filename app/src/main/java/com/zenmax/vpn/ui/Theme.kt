@@ -14,6 +14,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.zenmax.vpn.data.isAliveFresh
+import com.zenmax.vpn.data.pingAge
 
 // ZenMax brand colors — dark-first like Karing
 private val ZenPrimary = Color(0xFF00BFA5)
@@ -139,18 +141,34 @@ fun ZenMaxTheme(
     )
 }
 
-/** Latency color/label — 0 = failed/timeout (dead), -1 = not tested */
+/** Latency color/label — 0 = failed (dead, red), -2 = timeout (unknown,
+ * gray/yellow, never red), -1 = not tested. Stale (>10min) pings dim. */
 @Composable
 fun latencyColor(latencyMs: Int): Color = when {
+    latencyMs == -2 -> Color(0xFF9E9E9E) // timeout (unknown) — gray, never red
     latencyMs < 0 -> MaterialTheme.colorScheme.outline // not tested
-    latencyMs == 0 -> Color(0xFFFF5252) // dead/timeout → red
+    latencyMs == 0 -> Color(0xFFFF5252) // dead → red
     latencyMs < 150 -> Color(0xFF00C853)
     latencyMs < 300 -> Color(0xFFFFAB00)
     else -> Color(0xFFFF5252)
 }
 
 fun latencyLabel(latencyMs: Int): String = when {
+    latencyMs == -2 -> "timeout"
     latencyMs < 0 -> "—"
     latencyMs == 0 -> "failed"
     else -> "${latencyMs}ms"
+}
+
+/** Freshness-aware label: stale pings show age ("120ms • 2h"). */
+fun latencyLabel(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): String {
+    if (s.latencyMs > 0 && !s.isAliveFresh(nowMs)) return "${s.latencyMs}ms • ${s.pingAge(nowMs)}"
+    return latencyLabel(s.latencyMs)
+}
+
+/** Freshness-aware color: stale pings dim to outline. */
+@Composable
+fun latencyColor(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): Color {
+    if (s.latencyMs > 0 && !s.isAliveFresh(nowMs)) return MaterialTheme.colorScheme.outline
+    return latencyColor(s.latencyMs)
 }

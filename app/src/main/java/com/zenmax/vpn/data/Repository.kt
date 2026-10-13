@@ -3,6 +3,7 @@ package com.zenmax.vpn.data
 import android.content.Context
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
@@ -94,7 +95,10 @@ class Repository(
 
     suspend fun selectServer(serverId: Long) = withContext(Dispatchers.IO) { serverDao.selectById(serverId) }
     suspend fun getSelectedServer(): Server? = withContext(Dispatchers.IO) { serverDao.getSelected() }
-    suspend fun getFastestServer(): Server? = withContext(Dispatchers.IO) { serverDao.getFastestReachable() ?: serverDao.getFastest() }
+    suspend fun getFastestServer(): Server? = withContext(Dispatchers.IO) {
+        val since = System.currentTimeMillis() - 600_000
+        serverDao.getFastestReachable(since) ?: serverDao.getFastest(since)
+    }
 
     // ── Subscription sync ───────────────────────────────────────
 
@@ -433,23 +437,41 @@ class Repository(
                                     )
                                 }
                                 // Pass-1 deadline 3s (was 5s): pass-2 catches timeouts.
-                                // Live streaming: each alive server is written to the DB
-                                // the moment its delay appears (no waiting for chunk
-                                // end) — counters climb one by one. Chunk-end below
-                                // skips already-streamed ids (no double scoring:
-                                // updateProbeResult bumps probeRuns/probeWins).
+                                // Live streaming: alive results accumulate and flush
+                                // to the DB in batches (1s / 20 ids, ONE
+                                // transaction per batch = one Flow emission) —
+                                // no per-server emission storm on 1000+ subs.
+                                // Chunk-end below skips already-streamed ids (no
+                                // double scoring: updateProbeResult bumps
+                                // probeRuns/probeWins).
                                 val streamedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+                                val pendingLive = HashMap<Long, Int>()
+                                var lastLiveFlushMs = 0L
+                                suspend fun flushLive(force: Boolean = false) {
+                                    if (pendingLive.isEmpty()) return
+                                    val nowF = System.currentTimeMillis()
+                                    if (!force && pendingLive.size < 20 && nowF - lastLiveFlushMs < 1_000) return
+                                    try {
+                                        serverDao.updateProbeResultsBatch(pendingLive.toMap(), nowF, "probe-core-live")
+                                    } catch (_: Exception) {}
+                                    pendingLive.clear()
+                                    lastLiveFlushMs = nowF
+                                }
                                 val outcomes = runner.probe(targets, timeoutMs = timeoutMs,
                                     onFirstSeen = { sid, d ->
                                         streamedIds.add(sid)
                                         undecidedIds.remove(sid)
-                                        val nowS = System.currentTimeMillis()
-                                        try { serverDao.updateProbeResult(sid, d, nowS, "probe-core-live") } catch (_: Exception) {}
+                                        pendingLive[sid] = d
+                                        try { flushLive() } catch (_: Exception) {}
                                         // Verify runs on its own lane — safe
                                         // to notify inline here.
                                         onProgress(ProbeResult(sid, d, true, null))
                                     }
                                 )
+                                // Drain the batch BEFORE chunk-end: streamed ids
+                                // are skipped there, so an unflushed batch would
+                                // be lost silently.
+                                try { flushLive(force = true) } catch (_: Exception) {}
                                 // Batch DB updates in one transaction per chunk — single Flow emission, no flicker.
                                 // Timeout ("unknown") marks failed-for-routing via updateProbeTimeout WITHOUT
                                 // touching success-rate counters; real deaths score a loss as before.
@@ -560,8 +582,10 @@ class Repository(
         context ?: return@withContext null
         // Candidate pool ordered by persistent success rate first, then ping —
         // reliable servers float up, new ones (0.5 neutral) keep their chance.
+        // Stale rumors never gate: freshness required, like pool/fastest.
+        val nowGate = System.currentTimeMillis()
         val top3 = serverDao.getByProfile(profileId)
-            .filter { it.latencyMs > 0 && !it.isFakeInfo() }
+            .filter { it.isAliveFresh(nowGate) && !it.isFakeInfo() }
             .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs }.thenByDescending { it.lastWinAt })
             .take(2)
         if (top3.isEmpty()) return@withContext null

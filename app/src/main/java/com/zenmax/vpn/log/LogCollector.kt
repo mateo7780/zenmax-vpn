@@ -68,11 +68,25 @@ object LogCollector {
     private val fileLock = Any()
 
     /** D-level noise that must never consume the buffer (chunk summaries and
-     * errors stay; these repeat per connection/member and drown real signal). */
+     * errors stay; these repeat per connection/member and drown real signal).
+     * DNS chatter stays filtered in release; debug builds keep it visible
+     * (DNS_DEBUG) for tunnel diagnosis. */
+    private val DNS_DEBUG = com.zenmax.vpn.BuildConfig.DEBUG
+
     private fun isLogSpam(level: String, msg: String): Boolean {
         if (level != "D") return false
-        return SPAM_SUBSTRINGS.any { msg.contains(it) }
+        if (SPAM_SUBSTRINGS.any { msg.contains(it) }) return true
+        // DNS chatter: filtered in release, visible in debug (DNS_DEBUG).
+        return !DNS_DEBUG && DNS_SPAM_SUBSTRINGS.any { msg.contains(it) }
     }
+
+    private val DNS_SPAM_SUBSTRINGS = listOf(
+        "dns: exchanged",
+        "dns: lookup domain",
+        "dns: lookup succeed",
+        "strategy rejected",
+        "dns: match",
+    )
 
     private val SPAM_SUBSTRINGS = listOf(
         "connection download closed",
@@ -89,11 +103,6 @@ object LogCollector {
         "inbound connection from",
         "inbound connection to",
         "unavailable:",
-        "dns: exchanged",
-        "dns: lookup domain",
-        "dns: lookup succeed",
-        "strategy rejected",
-        "dns: match",
     )
 
     private fun add(level: String, tag: String, msg: String) {

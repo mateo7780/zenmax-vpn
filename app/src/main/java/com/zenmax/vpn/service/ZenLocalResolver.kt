@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.UnknownHostException
 import kotlin.coroutines.resume
@@ -42,9 +43,18 @@ object ZenLocalResolver : LocalDNSTransport {
 
     private const val TAG = "ZenLocalResolver"
 
-    /** Current default network, refreshed by LibboxRunner's network monitor. */
+    /** Current default network: seeded at service start, refreshed by
+     * LibboxRunner's network monitor on changes. */
     @Volatile
     var defaultNetwork: Network? = null
+
+    /**
+     * A3 bounds: every platform query waits at most ~2s (runBlocking sits on
+     * the Go binder thread — unbounded stalls freeze the core), and queries
+     * may retry once (was FLAG_NO_RETRY: one loss = SERVFAIL cascade on
+     * lossy IR networks).
+     */
+    private const val QUERY_TIMEOUT_MS = 2_000L
 
     override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
@@ -55,50 +65,67 @@ object ZenLocalResolver : LocalDNSTransport {
             ctx.errnoCode(200 /* EAI_FAIL-ish: report failure without crashing */)
             return
         }
-        return runBlocking {
-            suspendCancellableCoroutine { continuation ->
-                // Double-resume guard: DnsResolver may call onAnswer twice
-                // (or answer+error race) — second resume must be a no-op,
-                // never a FATAL crash. (tryResume is internal in our
-                // coroutines version, so an AtomicBoolean does the job.)
-                val done = java.util.concurrent.atomic.AtomicBoolean(false)
-                fun complete(v: Unit) { if (done.compareAndSet(false, true)) continuation.resume(v) }
-                fun completeEx(e: Throwable) { if (done.compareAndSet(false, true)) continuation.resumeWithException(e) }
-                val signal = CancellationSignal()
-                ctx.onCancel(Func {
-                    signal.cancel()
-                    completeEx(java.util.concurrent.CancellationException())
-                })
-                val callback = object : DnsResolver.Callback<ByteArray> {
-                    override fun onAnswer(answer: ByteArray, rcode: Int) {
-                        if (rcode == 0) {
-                            ctx.rawSuccess(answer)
-                        } else {
-                            ctx.errorCode(rcode)
+        // The single gate for ctx reports: callbacks report only after
+        // winning this CAS, and the timeout path below errors only after
+        // winning it — a late answer after a timeout can never double-report.
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val signal = CancellationSignal()
+        // Statement (not `return`): withTimeoutOrNull yields Unit? which a
+        // Unit function cannot return.
+        runBlocking {
+            withTimeoutOrNull(QUERY_TIMEOUT_MS) {
+                suspendCancellableCoroutine { continuation ->
+                    // Double-resume guard: DnsResolver may call onAnswer twice
+                    // (or answer+error race) — second resume must be a no-op,
+                    // never a FATAL crash. (tryResume is internal in our
+                    // coroutines version, so an AtomicBoolean does the job.)
+                    fun completeEx(e: Throwable) { if (done.compareAndSet(false, true)) continuation.resumeWithException(e) }
+                    fun report(ok: () -> Unit) {
+                        if (done.compareAndSet(false, true)) {
+                            try { ok() } catch (_: Exception) {}
+                            continuation.resume(Unit)
                         }
-                        complete(Unit)
                     }
-
-                    override fun onError(error: DnsResolver.DnsException) {
-                        when (val cause = error.cause) {
-                            is ErrnoException -> {
-                                ctx.errnoCode(cause.errno)
-                                complete(Unit)
-                                return
+                    ctx.onCancel(Func {
+                        signal.cancel()
+                        completeEx(java.util.concurrent.CancellationException())
+                    })
+                    val callback = object : DnsResolver.Callback<ByteArray> {
+                        override fun onAnswer(answer: ByteArray, rcode: Int) {
+                            report {
+                                if (rcode == 0) {
+                                    ctx.rawSuccess(answer)
+                                } else {
+                                    ctx.errorCode(rcode)
+                                }
                             }
                         }
-                        completeEx(error)
+
+                        override fun onError(error: DnsResolver.DnsException) {
+                            when (val cause = error.cause) {
+                                is ErrnoException -> {
+                                    report { ctx.errnoCode(cause.errno) }
+                                    return
+                                }
+                            }
+                            completeEx(error)
+                        }
                     }
+                    DnsResolver.getInstance().rawQuery(
+                        network,
+                        message,
+                        DnsResolver.FLAG_EMPTY,
+                        Dispatchers.IO.asExecutor(),
+                        signal,
+                        callback,
+                    )
                 }
-                DnsResolver.getInstance().rawQuery(
-                    network,
-                    message,
-                    DnsResolver.FLAG_NO_RETRY,
-                    Dispatchers.IO.asExecutor(),
-                    signal,
-                    callback,
-                )
             }
+        }
+        if (done.compareAndSet(false, true)) {
+            try { signal.cancel() } catch (_: Exception) {}
+            LogCollector.w(TAG, "exchange: platform query timed out after ${QUERY_TIMEOUT_MS}ms — SERVFAIL")
+            try { ctx.errorCode(2 /* SERVFAIL */) } catch (_: Exception) {}
         }
     }
 
@@ -108,66 +135,79 @@ object ZenLocalResolver : LocalDNSTransport {
             ctx.errorCode(3 /* NXDOMAIN */)
             return
         }
-        return runBlocking {
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val signal = CancellationSignal()
+        // Statement (not `return`): withTimeoutOrNull yields Unit?.
+        runBlocking {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                suspendCancellableCoroutine { continuation ->
-                    val done2 = java.util.concurrent.atomic.AtomicBoolean(false)
-                    fun complete2(v: Unit) { if (done2.compareAndSet(false, true)) continuation.resume(v) }
-                    fun completeEx2(e: Throwable) { if (done2.compareAndSet(false, true)) continuation.resumeWithException(e) }
-                    val signal = CancellationSignal()
-                    ctx.onCancel(Func {
-                        signal.cancel()
-                        completeEx2(java.util.concurrent.CancellationException())
-                    })
-                    val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
-                        @Suppress("ThrowableNotThrown")
-                        override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
-                            if (rcode == 0) {
-                                ctx.success(
-                                    answer.mapNotNull { it?.hostAddress }.joinToString("\n"),
-                                )
-                            } else {
-                                ctx.errorCode(rcode)
+                withTimeoutOrNull(QUERY_TIMEOUT_MS) {
+                    suspendCancellableCoroutine { continuation ->
+                        fun completeEx2(e: Throwable) { if (done.compareAndSet(false, true)) continuation.resumeWithException(e) }
+                        fun report2(ok: () -> Unit) {
+                            if (done.compareAndSet(false, true)) {
+                                try { ok() } catch (_: Exception) {}
+                                continuation.resume(Unit)
                             }
-                            complete2(Unit)
                         }
-
-                        override fun onError(error: DnsResolver.DnsException) {
-                            when (val cause = error.cause) {
-                                is ErrnoException -> {
-                                    ctx.errnoCode(cause.errno)
-                                    complete2(Unit)
-                                    return
+                        ctx.onCancel(Func {
+                            signal.cancel()
+                            completeEx2(java.util.concurrent.CancellationException())
+                        })
+                        val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
+                            @Suppress("ThrowableNotThrown")
+                            override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+                                report2 {
+                                    if (rcode == 0) {
+                                        ctx.success(
+                                            answer.mapNotNull { it?.hostAddress }.joinToString("\n"),
+                                        )
+                                    } else {
+                                        ctx.errorCode(rcode)
+                                    }
                                 }
                             }
-                            completeEx2(error)
+
+                            override fun onError(error: DnsResolver.DnsException) {
+                                when (val cause = error.cause) {
+                                    is ErrnoException -> {
+                                        report2 { ctx.errnoCode(cause.errno) }
+                                        return
+                                    }
+                                }
+                                completeEx2(error)
+                            }
+                        }
+                        val type = when {
+                            network.endsWith("4") -> DnsResolver.TYPE_A
+                            network.endsWith("6") -> DnsResolver.TYPE_AAAA
+                            else -> null
+                        }
+                        if (type != null) {
+                            DnsResolver.getInstance().query(
+                                net,
+                                domain,
+                                type,
+                                DnsResolver.FLAG_EMPTY,
+                                Dispatchers.IO.asExecutor(),
+                                signal,
+                                callback,
+                            )
+                        } else {
+                            DnsResolver.getInstance().query(
+                                net,
+                                domain,
+                                DnsResolver.FLAG_EMPTY,
+                                Dispatchers.IO.asExecutor(),
+                                signal,
+                                callback,
+                            )
                         }
                     }
-                    val type = when {
-                        network.endsWith("4") -> DnsResolver.TYPE_A
-                        network.endsWith("6") -> DnsResolver.TYPE_AAAA
-                        else -> null
-                    }
-                    if (type != null) {
-                        DnsResolver.getInstance().query(
-                            net,
-                            domain,
-                            type,
-                            DnsResolver.FLAG_NO_RETRY,
-                            Dispatchers.IO.asExecutor(),
-                            signal,
-                            callback,
-                        )
-                    } else {
-                        DnsResolver.getInstance().query(
-                            net,
-                            domain,
-                            DnsResolver.FLAG_NO_RETRY,
-                            Dispatchers.IO.asExecutor(),
-                            signal,
-                            callback,
-                        )
-                    }
+                }
+                if (done.compareAndSet(false, true)) {
+                    try { signal.cancel() } catch (_: Exception) {}
+                    LogCollector.w(TAG, "lookup: $domain timed out after ${QUERY_TIMEOUT_MS}ms — SERVFAIL")
+                    try { ctx.errorCode(2 /* SERVFAIL */) } catch (_: Exception) {}
                 }
             } else {
                 // Android 8.x/9 — no DnsResolver, use getAllByName on the network

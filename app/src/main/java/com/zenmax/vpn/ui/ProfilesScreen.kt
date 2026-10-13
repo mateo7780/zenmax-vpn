@@ -36,6 +36,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.data.isAliveFresh
+import com.zenmax.vpn.data.sortedByPing
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -92,7 +94,7 @@ fun ProfilesScreen(
         for (profile in profiles) {
             val ps = servers.filter { it.profileId == profile.id }
             val ordered = if (sortByPingEnabled) {
-                ps.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                ps.sortedByPing()
             } else ps.sortedBy { it.id }
             idx++ // profile header
             if (expanded.contains(profile.id)) {
@@ -157,17 +159,19 @@ fun ProfilesScreen(
                     profiles.forEach { profile ->
                         val isExpanded = expandedIds.contains(profile.id)
                         val profileServers = servers.filter { it.profileId == profile.id }
-                        val alive = profileServers.count { it.latencyMs > 0 }
+                        // Stale rumors never count as alive (same rule as pool/fastest/gate).
+                        val alive = profileServers.count { it.isAliveFresh() }
                         val total = profileServers.size
                         val isProbing = probingIds.contains(profile.id)
 
                         // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
                         val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
 
-                        // Sort: OFF = insertion order (id ASC), ON = fastest first, dead last.
+                        // Sort: OFF = insertion order (id ASC), ON = shared ping sort
+                        // (alive first, then timeout/untested, dead last).
                         // Selected server is NOT pinned — use 🎯 to jump to it.
                         val sorted = if (sortByPingEnabled) {
-                            profileServers.sortedWith(compareBy({ if (it.latencyMs <= 0) 1 else 0 }, { it.latencyMs }, { it.id }))
+                            profileServers.sortedByPing()
                         } else {
                             profileServers.sortedBy { it.id }
                         }
@@ -201,15 +205,18 @@ fun ProfilesScreen(
                                         Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     // Row 2 — single tidy status line: counter + deep loupe
-                                    val tested = profileServers.count { it.latencyMs >= 0 }
+                                    // tested = ever got a verdict (excludes only -1 never-tested);
+                                    // timeout (-2) is unknown, never dead.
+                                    val tested = profileServers.count { it.latencyMs != -1 }
                                     val ok = alive
                                     val dead = profileServers.count { it.latencyMs == 0 }
+                                    val timedOut = profileServers.count { it.latencyMs == -2 }
                                     val pending = profileServers.count { it.isTesting || singleTestingIds.contains(it.id) }
                                     // Queue: never-tested and not spinning — only shown
                                     // while this profile's probe runs (idle = untested, not queued).
-                                    val queued = if (isProbing) profileServers.count { it.latencyMs < 0 && !it.isTesting && !singleTestingIds.contains(it.id) } else 0
+                                    val queued = if (isProbing) profileServers.count { it.latencyMs == -1 && !it.isTesting && !singleTestingIds.contains(it.id) } else 0
                                     if (total > 0) Text(
-                                        "$tested/$total • ✅$ok ❌$dead ⏳$pending" + (if (queued > 0) " • ⌛$queued" else ""),
+                                        "$tested/$total • ✅$ok ❌$dead ⏳$pending" + (if (timedOut > 0) " • ⏱️$timedOut" else "") + (if (queued > 0) " • ⌛$queued" else ""),
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -243,7 +250,9 @@ fun ProfilesScreen(
                                     ServerRow(
                                         server = s,
                                         stableNumber = idToStableNumber[s.id] ?: 0,
-                                        isTesting = singleTestingIds.contains(s.id),
+                                        // Single spinning source (B3): group probe (DB
+                                        // isTesting) OR single test — both rows alike.
+                                        isTesting = s.isTesting || singleTestingIds.contains(s.id),
                                         onSelect = { serversVm.selectServer(s) },
                                         onTest = { serversVm.testSingleServer(s.id) },
                                     )
@@ -301,8 +310,8 @@ private fun SortIcon(tint: Color, contentDescription: String?) {
 @Composable
 private fun ServerRow(server: Server, stableNumber: Int, isTesting: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
     val isSelected = server.isSelected
-    // Unified legend (labels only): testing "…", untested "—", dead "failed".
-    val latencyStr = if (isTesting) "…" else latencyLabel(server.latencyMs)
+    // Unified legend (labels only): testing "…", untested "—", timeout "timeout" (gray), dead "failed" (red).
+    val latencyStr = if (isTesting) "…" else latencyLabel(server)
     ElevatedCard(
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface

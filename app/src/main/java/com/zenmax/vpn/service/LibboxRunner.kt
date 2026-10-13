@@ -320,6 +320,15 @@ class LibboxRunner(
         LogCollector.i(TAG, "Config written: ${configFile.absolutePath} (${configJson.length} bytes)")
         try {
             ensureInitialized()
+            // A3: seed the platform DNS transport with the CURRENT default
+            // network — the monitor only refreshes on CHANGES, and early
+            // `local` lookups with a null network SERVFAIL/NXDOMAIN.
+            try {
+                ZenLocalResolver.defaultNetwork = connectivityManager.activeNetwork
+                LogCollector.i(TAG, "defaultNetwork seeded: ${ZenLocalResolver.defaultNetwork}")
+            } catch (e: Exception) {
+                LogCollector.w(TAG, "defaultNetwork seed failed: ${e.message}")
+            }
             // Validate config before native start — prevents SIGSEGV on bad uuid/json
             try {
                 Libbox.checkConfig(configJson)
@@ -461,14 +470,33 @@ class LibboxRunner(
                 if (!hasDefaultV4) builder.addRoute("0.0.0.0", 0)
                 if (!hasDefaultV6) builder.addRoute("::", 0)
 
+                // TUN DNS advertisement (A2): log exactly what the core pushes.
+                // Empty = Android falls back to physical (poisonable) DNS while
+                // hijack-dns only covers :53 — so point Android at the TUN
+                // itself; :53 is hijacked into the core, :853 is route-rejected.
+                val pushedDns = mutableListOf<String>()
                 try {
                     val dnsIter = options.getDNSServerAddress()
                     while (dnsIter.hasNext()) {
-                        try { builder.addDnsServer(dnsIter.next()) } catch (_: Exception) {}
+                        try {
+                            val d = dnsIter.next()
+                            builder.addDnsServer(d)
+                            pushedDns.add(d)
+                        } catch (_: Exception) {}
                     }
                 } catch (e: Exception) {
                     LogCollector.w(TAG, "Failed to add DNS: ${e.message}")
                 }
+                if (pushedDns.isEmpty()) {
+                    try {
+                        builder.addDnsServer("172.19.0.1")
+                        pushedDns.add("172.19.0.1 (fallback)")
+                        LogCollector.w(TAG, "Core advertised no DNS — TUN fallback 172.19.0.1 pushed")
+                    } catch (e: Exception) {
+                        LogCollector.e(TAG, "TUN DNS fallback failed: ${e.message}")
+                    }
+                }
+                LogCollector.i(TAG, "TUN DNS: ${pushedDns.joinToString()}")
 
                 forEachPrefix(options.getInet4RouteExcludeAddress()) { prefix ->
                     try { builder.excludeRoute(toIpPrefix(prefix.address(), prefix.prefix())) } catch (e: Exception) {

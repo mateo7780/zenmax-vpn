@@ -243,12 +243,14 @@ class SingBoxManager(private val context: Context) {
 
         // Cache-file: VPN DNS routes everything via fakeip, which needs the
         // cache store (sing-box itself hints: "missing fakeip record, try
-        // enable experimental.cache_file"). Unique per-start path = no lock
-        // contention (VPN starts are user-serialized). Probe keeps disabled.
+        // enable experimental.cache_file"). STABLE per-process path (A5):
+        // a timestamped name orphaned FakeIP mappings on every reload(),
+        // killing live connections after a switch. Probe keeps its own
+        // isolated path.
         config.put("experimental", JSONObject().apply {
             put("cache_file", JSONObject().apply {
                 put("enabled", true)
-                put("path", java.io.File(context.cacheDir, "vpn-cache-${System.currentTimeMillis()}.db").absolutePath)
+                put("path", java.io.File(context.cacheDir, "vpn-cache.db").absolutePath)
                 put("store_fakeip", true)
             })
             put("clash_api", JSONObject().apply {
@@ -264,12 +266,28 @@ class SingBoxManager(private val context: Context) {
         config.put("dns", JSONObject().apply {
             put("servers", JSONArray().apply {
                 // Encrypted DNS THROUGH the tunnel — never visible to the ISP.
-                // Hostname (not bare IP): DoT/DoH to an IP literal fails cert
-                // validation (no IP SANs). Bootstrap via default_domain_resolver.
+                // Bootstrap-poisoning fix (A1): the `server` is the PINNED IP
+                // literal (1.1.1.1 etc.) — system DNS is never consulted for
+                // the DoH endpoint itself. TLS SNI stays the real hostname
+                // via tls.server_name (IP literals carry no SANs, so the
+                // hostname must come from there, not from `server`).
+                // Providers without a pinned IP (custom URL) keep the
+                // hostname fallback, bootstrapped via default_domain_resolver.
                 put(JSONObject().apply {
                     put("type", "https")
                     put("tag", "remote")
-                    put("server", dnsProvider.host)
+                    val dohIp = dnsProvider.pinIp.takeIf {
+                        it.isNotEmpty() && it != dnsProvider.host && DnsBootstrap.isIpLiteral(it)
+                    }
+                    if (dohIp != null) {
+                        put("server", dohIp)
+                        put("tls", JSONObject().apply {
+                            put("enabled", true)
+                            put("server_name", dnsProvider.host)
+                        })
+                    } else {
+                        put("server", dnsProvider.host)
+                    }
                     if (dnsProvider.path != "/dns-query") put("path", dnsProvider.path)
                     put("detour", "proxy")
                 })
@@ -304,10 +322,10 @@ class SingBoxManager(private val context: Context) {
                 })
             })
             put("final", "remote")
-            // ipv4_only: halve DNS round-trips per new host (A+AAAA → A only).
-            // Shorts/feeds open MANY connections to different googlevideo CDN
-            // hosts — each saved lookup shortens time-to-first-frame.
-            put("strategy", "ipv4_only")
+            // prefer_ipv4 (A4): coherent with the dual-stack FakeIP ranges +
+            // dual-stack TUN below — v4 answers win, v6 still resolves.
+            // (ipv4_only + inet6_range set was a mixed state.)
+            put("strategy", "prefer_ipv4")
         })
 
         // TUN inbound
@@ -410,6 +428,13 @@ class SingBoxManager(private val context: Context) {
                     put("protocol", "dns")
                     put("action", "hijack-dns")
                 })
+                // DoT / Private-DNS (:853) bypasses hijack-dns (:53 only) and
+                // would leak outside the tunnel — reject it so clients fall
+                // back to in-tunnel :53. Matches TCP+UDP (no network filter).
+                put(JSONObject().apply {
+                    put("port", 853)
+                    put("action", "reject")
+                })
                 // QUIC gate (Settings → QUIC, default ON): when OFF, QUIC and
                 // UDP/443 are rejected to force everything onto TCP.
                 val quicAllowed = try { isQuicAllowed(context) } catch (_: Exception) { true }
@@ -429,6 +454,9 @@ class SingBoxManager(private val context: Context) {
             })
             put("auto_detect_interface", false)
             put("override_android_vpn", true)
+            // Explicit default: unmatched traffic goes through the tunnel.
+            // `direct` stays live via the local-DNS detour (bootstrap only).
+            put("final", "proxy")
             // Required in 1.12+: replaces deprecated `outbound:any` DNS rule;
             // bootstrap-resolves the proxy server domain via system DNS (direct).
             put("default_domain_resolver", JSONObject().apply { put("server", "local") })
