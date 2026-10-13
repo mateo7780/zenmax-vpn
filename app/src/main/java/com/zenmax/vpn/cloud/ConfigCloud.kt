@@ -130,16 +130,20 @@ object ConfigCloud {
         FALLBACK_OPERATORS.firstOrNull { it.id == op }?.nameFa ?: "عمومی"
 
     /** Worker IP-based hint (W-track: /api/operator-hint). Null on any failure. */
-    suspend fun fetchOperatorHint(ctx: Context): String? = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
-                .header("User-Agent", "ZenMax/2.0").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val op = JSONObject(resp.body?.string() ?: "").optString("operator", "")
-                if (!op.matches(Regex("[a-z0-9]{2,12}"))) null else op
+    suspend fun fetchOperatorHint(ctx: Context): String? {
+        return withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
+                    .header("User-Agent", "ZenMax/2.0").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val op = JSONObject(resp.body?.string() ?: "").optString("operator", "")
+                    if (!op.matches(Regex("[a-z0-9]{2,12}"))) null else op
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) { null }
+        }
     }
 
     private fun activeTransport(ctx: Context): String = try {
