@@ -776,18 +776,22 @@ class Repository(
      * the global rate. Cold/ambiguous keys behave exactly like today.
      * Tie-breaks (fresh latency, id) stay with the caller.
      */
-    suspend fun rateFor(s: Server): Double = try {
-        val key = netKeyNow()
-        if (key != null) {
-            val row = try { netStatDao.get(s.id, key) } catch (_: Exception) { null }
-            val need = if (key == "wifi") 5 else 3
-            val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
-            if (row != null && row.runs >= need && row.runs > 0 && row.lastWinAt >= cutoff) {
-                return row.wins.toDouble() / row.runs.toDouble()
+    suspend fun rateFor(s: Server): Double {
+        return try {
+            val key = netKeyNow()
+            if (key != null) {
+                val row = try { netStatDao.get(s.id, key) } catch (_: Exception) { null }
+                val need = if (key == "wifi") 5 else 3
+                val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+                if (row != null && row.runs >= need && row.runs > 0 && row.lastWinAt >= cutoff) {
+                    return row.wins.toDouble() / row.runs.toDouble()
+                }
             }
+            successRate(s)
+        } catch (_: Exception) {
+            successRate(s)
         }
-        successRate(s)
-    } catch (_: Exception) { successRate(s) }
+    }
 
     /** Timeout means "unknown", not dead. RST/refused/failed-connect means dead.
      * NOTE: deepInspect rewrites pure timeouts as "timeout/RST" and refusals as
