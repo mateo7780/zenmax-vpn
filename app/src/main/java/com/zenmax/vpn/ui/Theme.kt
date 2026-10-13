@@ -141,34 +141,37 @@ fun ZenMaxTheme(
     )
 }
 
-/** Latency color/label — 0 = failed (dead, red), -2 = timeout (unknown,
- * gray/yellow, never red), -1 = not tested. Stale (>10min) pings dim. */
+/** Latency color/label — NULLABLE states (Sec A): null = untested (blank,
+ * dim); -1 = dead (red `failed`); -2 = timeout (unknown, gray, never red);
+ * >0 = ms. Zero is never stored; a legacy 0 still renders `failed`. */
 @Composable
-fun latencyColor(latencyMs: Int): Color = when {
+fun latencyColor(latencyMs: Int?): Color = when {
+    latencyMs == null -> MaterialTheme.colorScheme.outline // untested — blank
     latencyMs == -2 -> Color(0xFF9E9E9E) // timeout (unknown) — gray, never red
-    latencyMs < 0 -> MaterialTheme.colorScheme.outline // not tested
-    latencyMs == 0 -> Color(0xFFFF5252) // dead → red
+    latencyMs <= 0 -> Color(0xFFFF5252) // dead (-1, legacy 0) → red
     latencyMs < 150 -> Color(0xFF00C853)
     latencyMs < 300 -> Color(0xFFFFAB00)
     else -> Color(0xFFFF5252)
 }
 
-fun latencyLabel(latencyMs: Int): String = when {
+fun latencyLabel(latencyMs: Int?): String = when {
+    latencyMs == null -> "" // untested — blank cell, never "—"
     latencyMs == -2 -> "timeout"
-    latencyMs < 0 -> "—"
-    latencyMs == 0 -> "failed"
+    latencyMs <= 0 -> "failed" // dead (-1, legacy 0)
     else -> "${latencyMs}ms"
 }
 
 /** Freshness-aware label: stale pings show age ("120ms • 2h"). */
 fun latencyLabel(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): String {
-    if (s.latencyMs > 0 && !s.isAliveFresh(nowMs)) return "${s.latencyMs}ms • ${s.pingAge(nowMs)}"
-    return latencyLabel(s.latencyMs)
+    val l = s.latencyMs
+    if (l != null && l > 0 && !s.isAliveFresh(nowMs)) return "${l}ms • ${s.pingAge(nowMs)}"
+    return latencyLabel(l)
 }
 
 /** Freshness-aware color: stale pings dim to outline. */
 @Composable
 fun latencyColor(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): Color {
-    if (s.latencyMs > 0 && !s.isAliveFresh(nowMs)) return MaterialTheme.colorScheme.outline
-    return latencyColor(s.latencyMs)
+    val l = s.latencyMs
+    if (l != null && l > 0 && !s.isAliveFresh(nowMs)) return MaterialTheme.colorScheme.outline
+    return latencyColor(l)
 }

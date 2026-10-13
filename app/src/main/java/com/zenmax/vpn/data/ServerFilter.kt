@@ -30,13 +30,14 @@ fun Server.isInfoName(): Boolean {
 fun Server.isConnectable(): Boolean = !isFakeInfo()
 
 /**
- * Alive means BOTH reachable AND recently proven. A latencyMs>0 from an hour
- * ago is a rumor, not a fact — auto decisions (fastest pick, pool building,
- * rate lane) must use this, never the bare `latencyMs > 0`. Display counters
- * may keep the bare check.
+ * Alive means BOTH reachable AND recently proven. A stale ping is a rumor,
+ * not a fact — auto decisions must use this, never a bare null-blind check.
+ * NULL (untested) is never alive. Display counters may keep explicit checks.
  */
-fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 600_000): Boolean =
-    latencyMs > 0 && nowMs - latencyTestedAt < maxAgeMs
+fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 600_000): Boolean {
+    val l = latencyMs ?: return false
+    return l > 0 && nowMs - latencyTestedAt < maxAgeMs
+}
 
 /** Ping legend owns ONE place (latencyLabel): alive "Nms", timeout "timeout",
  * untested "—", dead "failed". List ORDER owns [sortedForDisplay] below. */
@@ -47,10 +48,20 @@ fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long
  * fastest picks, pool order and list sort all derive from this.
  * rateOf is [Repository.successRate] (0.45 neutral for untested).
  */
+/** Latency rank for sorts: alive ms first, dead/timeout next, NULL last. */
+fun latencyRank(s: Server): Int {
+    val l = s.latencyMs
+    return when {
+        l == null -> Int.MAX_VALUE // untested — blanks last, explicit
+        l <= 0 -> Int.MAX_VALUE - 1 // dead/timeout after alive
+        else -> l
+    }
+}
+
 fun List<Server>.sortedByScore(rateOf: (Server) -> Double): List<Server> =
     sortedWith(
         compareByDescending<Server> { rateOf(it) }
-            .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+            .thenBy { latencyRank(it) }
             .thenBy { it.id }
     )
 
@@ -77,7 +88,7 @@ fun List<Server>.sortedForDisplay(rateOf: (Server) -> Double, nowMs: Long = Syst
     sortedWith(
         compareBy<Server> { if (!it.isFakeInfo() && it.isAliveFresh(nowMs)) 0 else 1 }
             .thenByDescending { rateOf(it) }
-            .thenBy { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs }
+            .thenBy { latencyRank(it) }
             .thenBy { it.id }
     )
 

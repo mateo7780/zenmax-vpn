@@ -262,12 +262,13 @@ class Repository(
         val selId = try { serverDao.getSelected()?.id } catch (_: Exception) { null }
         val (fresh, stale) = realServers.partition { s ->
             if (s.id == selId) false
-            else if (s.latencyMs < 0) false
-            else if (s.latencyMs > 0 && s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 60_000) true
+            else if ((s.latencyMs ?: 0) <= 0) false
+            else if (s.probeWins >= 2 && successRate(s) >= 0.6 && nowMs - s.latencyTestedAt < 60_000) true
             else nowMs - s.latencyTestedAt < 15_000
         }
         for (f in fresh) {
-            onProgress(ProbeResult(f.id, f.latencyMs, true, null))
+            // Fresh implies a stored positive ping (partition above).
+            onProgress(ProbeResult(f.id, f.latencyMs ?: 0, true, null))
         }
         if (fresh.isNotEmpty()) {
             LogCollector.i("Repository", "probe: reused ${fresh.size} fresh results, probing ${stale.size} stale")
@@ -329,7 +330,7 @@ class Repository(
                                     val (tcpRefused, tcpTimeout) = tcpDeadChunk.partition { it.id in refusedIds }
                                     db.withTransaction {
                                         for (d in tcpRefused) {
-                                            serverDao.updateProbeResult(d.id, 0, nowD, "tcp-screen-refused")
+                                            serverDao.updateProbeResult(d.id, -1, nowD, "tcp-screen-refused")
                                             undecidedIds.remove(d.id)
                                         }
                                         for (d in tcpTimeout) {
@@ -503,7 +504,7 @@ class Repository(
                 }
             }
             val total = serverDao.getByProfile(profileId)
-            LogCollector.i("Repository", "probe-core done: ${total.count { it.latencyMs > 0 }}/${total.size} alive")
+            LogCollector.i("Repository", "probe-core done: ${total.count { (it.latencyMs ?: 0) > 0 }}/${total.size} alive")
             return true
         } catch (e: Exception) {
             LogCollector.e("Repository", "probe-core FAILED: ${e.message} — no fallback (tunnel-only)")
@@ -610,7 +611,10 @@ class Repository(
                     try { serverDao.recordOutcome(serverId, false, nowV) } catch (_: Exception) {}
                     // Card honesty: clean fail shows failed immediately (recordOutcome
                     // never touches latencyMs, so without this the card keeps the old ping).
-                    try { serverDao.touchLatency(serverId, 0, nowV, "verify") } catch (_: Exception) {}
+                    // Sec A: clean fail shows failed immediately — recordOutcome
+                    // never touches latencyMs, so without this the card keeps
+                    // the old ping. Dead writers emit -1, never 0.
+                    try { serverDao.touchLatency(serverId, -1, nowV, "verify") } catch (_: Exception) {}
                 }
                 return@withContext false to 0L
             }

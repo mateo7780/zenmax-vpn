@@ -118,9 +118,11 @@ data class Server(
     // ── Meta ─────────────────────────────────────────────────────
     /** Original share URI as received. */
     val rawUri: String = "",
-    /** Last measured latency in ms; -1 = not tested, -2 = timeout (unknown,
-     *  keeps old-ping honesty — never red), 0 = failed/dead. */
-    val latencyMs: Int = -1,
+    /** Last measured latency in ms — NULLABLE states (Sec A):
+     *  null = untested (blank cell, sorts last, never alive);
+     *  -1 = dead (`failed`, red); -2 = timeout (`timeout`, gray);
+     *  >0 = milliseconds. Zero is never written (dead writers emit -1). */
+    val latencyMs: Int? = null,
     /** Epoch millis of last latency test. */
     val latencyTestedAt: Long = 0L,
     /** Whether this server is currently selected. */

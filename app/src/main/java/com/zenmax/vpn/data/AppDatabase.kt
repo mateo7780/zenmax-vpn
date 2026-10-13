@@ -10,7 +10,7 @@ import com.zenmax.vpn.BuildConfig
 
 @Database(
     entities = [Profile::class, Server::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -108,6 +108,74 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Real 2->3 migration (Sec A nullable states): latencyMs becomes
+         * NULLABLE and values remap — stored 0 (dead) -> -1, stored -1
+         * (old "untested") -> NULL, everything else kept. SQLite cannot
+         * ALTER nullability, so the table is rebuilt; the result matches
+         * Room's expected v3 schema exactly (columns, nullability, PK,
+         * FK CASCADE, indices). Profiles table untouched.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            private val cols = listOf(
+                "id", "profileId", "protocol", "name", "host", "port",
+                "uuid", "password", "method", "network", "headerType",
+                "sni", "hostHeader", "path", "security", "alpn",
+                "fingerprint", "publicKey", "shortId", "spiderX", "flow",
+                "encryption", "alterId", "plugin", "pluginOpts", "obfs",
+                "obfsPassword", "insecure", "pinSHA256", "congestionControl",
+                "udpRelayMode", "allowInsecure", "alpnOverride", "rawUri",
+                "latencyMs", "latencyTestedAt", "isSelected",
+                "lastProbeSource", "isTesting", "latencyDirty",
+                "probeRuns", "probeWins", "lastWinAt"
+            )
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE servers_new (" +
+                    "\"id\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "\"profileId\" INTEGER NOT NULL, " +
+                    "\"protocol\" TEXT NOT NULL, \"name\" TEXT NOT NULL, " +
+                    "\"host\" TEXT NOT NULL, \"port\" INTEGER NOT NULL, " +
+                    "\"uuid\" TEXT, \"password\" TEXT, \"method\" TEXT, " +
+                    "\"network\" TEXT, \"headerType\" TEXT, \"sni\" TEXT, " +
+                    "\"hostHeader\" TEXT, \"path\" TEXT, \"security\" TEXT, " +
+                    "\"alpn\" TEXT, \"fingerprint\" TEXT, \"publicKey\" TEXT, " +
+                    "\"shortId\" TEXT, \"spiderX\" TEXT, \"flow\" TEXT, " +
+                    "\"encryption\" TEXT, \"alterId\" INTEGER NOT NULL, " +
+                    "\"plugin\" TEXT, \"pluginOpts\" TEXT, \"obfs\" TEXT, " +
+                    "\"obfsPassword\" TEXT, \"insecure\" INTEGER NOT NULL, " +
+                    "\"pinSHA256\" TEXT, \"congestionControl\" TEXT, " +
+                    "\"udpRelayMode\" TEXT, \"allowInsecure\" INTEGER NOT NULL, " +
+                    "\"alpnOverride\" TEXT, \"rawUri\" TEXT NOT NULL, " +
+                    // NULLABLE in v3 — no NOT NULL, no default.
+                    "\"latencyMs\" INTEGER, " +
+                    "\"latencyTestedAt\" INTEGER NOT NULL, " +
+                    "\"isSelected\" INTEGER NOT NULL, " +
+                    "\"lastProbeSource\" TEXT NOT NULL, " +
+                    "\"isTesting\" INTEGER NOT NULL, " +
+                    "\"latencyDirty\" INTEGER NOT NULL, " +
+                    "\"probeRuns\" INTEGER NOT NULL, " +
+                    "\"probeWins\" INTEGER NOT NULL, " +
+                    "\"lastWinAt\" INTEGER NOT NULL, " +
+                    "FOREIGN KEY(\"profileId\") REFERENCES \"profiles\"(\"id\") " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                val colList = cols.joinToString(", ") { "\"$it\"" }
+                val selectList = cols.joinToString(", ") {
+                    if (it == "latencyMs")
+                        "CASE WHEN \"latencyMs\" = 0 THEN -1 WHEN \"latencyMs\" = -1 THEN NULL ELSE \"latencyMs\" END"
+                    else "\"$it\""
+                }
+                db.execSQL("INSERT INTO servers_new ($colList) SELECT $selectList FROM servers")
+                db.execSQL("DROP TABLE servers")
+                db.execSQL("ALTER TABLE servers_new RENAME TO servers")
+                db.execSQL("CREATE INDEX index_servers_profileId ON servers(profileId)")
+                db.execSQL("CREATE INDEX index_servers_protocol ON servers(protocol)")
+                db.execSQL("CREATE INDEX index_servers_latencyMs ON servers(latencyMs)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -118,7 +186,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         private fun buildDatabase(context: Context): AppDatabase {
             val builder = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 // Downgrade (sideloaded older APK over newer DB) has no down
                 // path — wipe instead of crashing on open.
                 .fallbackToDestructiveMigrationOnDowngrade()

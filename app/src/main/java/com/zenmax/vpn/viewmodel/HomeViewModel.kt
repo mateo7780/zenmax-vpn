@@ -207,7 +207,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             val inProfile = if (pid != null) servers.filter { it.profileId == pid } else servers
             if (inProfile.isEmpty()) null
             else ProbeFilling(
-                done = inProfile.count { it.latencyMs != -1 },
+                done = inProfile.count { it.latencyMs != null },
                 total = inProfile.size,
                 manual = !probeIsAuto,
             )
@@ -288,7 +288,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!auto) {
             val target = pickServer(servers, auto = false) ?: run { routeNoServer(); return null }
-            if (target.latencyMs == 0 || target.latencyMs == -1 || target.latencyMs == -2) {
+            // Sec A: untested (null), dead (-1) and timeout (-2) all prompt —
+            // manual connects need a proven node, never a rumor.
+            if ((target.latencyMs ?: 0) <= 0) {
                 _deadPrompt.value = target
                 return null
             }

@@ -174,7 +174,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
             val sel = servers.firstOrNull { it.isSelected }
             if (sel != null && sel.isAliveFresh(nowA)) {
                 val w = servers.firstOrNull { it.id == t.id }
-                if (w != null && w.isAliveFresh(nowA) && (sel.latencyMs - w.latencyMs) >= 40) {
+                if (w != null && w.isAliveFresh(nowA) && ((sel.latencyMs ?: 0) - (w.latencyMs ?: 0)) >= 40) {
                     // A3: while the user pin holds, auto never preempts for
                     // BETTER (40ms margin rule stays) — the drop is logged,
                     // never silent. Verified DEATH still rescues (watchdog).
@@ -324,7 +324,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
             return
         }
         var card = serversVm.servers.value.firstOrNull { it.id == cur.id }
-        var dead = card == null || card.latencyMs == 0
+        var dead = card == null || card.latencyMs == -1
         if (!dead) {
             // 2.6: ambiguous (Iranian timeouts read as unknown) gets EXACTLY
             // ONE immediate re-verify — then we commit to a verdict.
@@ -335,7 +335,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 return
             }
             card = serversVm.servers.value.firstOrNull { it.id == cur.id }
-            dead = card == null || card.latencyMs == 0
+            dead = card == null || card.latencyMs == -1
             if (dead) {
                 LogCollector.w("Watchdog", "confirm ($src): clean fail on 2nd attempt — chaining")
             } else {

@@ -96,9 +96,14 @@ interface ServerDao {
         for ((id, latency) in writes) updateProbeResult(id, latency, testedAt, probeSource)
     }
 
+    /**
+     * Probe verdict write (Sec A states): positive latency stores as-is;
+     * non-positive (dead, 0) stores -1 — zero literal-0 writes remain.
+     * Timeout-unknown uses [updateProbeTimeout] (-2), never this.
+     */
     @Query(
         "UPDATE servers SET " +
-        "latencyMs = :latency, latencyTestedAt = :testedAt, " +
+        "latencyMs = CASE WHEN :latency > 0 THEN :latency ELSE -1 END, latencyTestedAt = :testedAt, " +
         "lastProbeSource = :probeSource, latencyDirty = 0, isTesting = 0, " +
         "probeRuns = probeRuns + 1, " +
         "probeWins = probeWins + CASE WHEN :latency > 0 THEN 1 ELSE 0 END, " +
@@ -150,7 +155,7 @@ interface ServerDao {
     @Query("UPDATE servers SET latencyDirty = 1 WHERE id IN (:ids)")
     suspend fun markDirty(ids: List<Long>)
 
-    @Query("UPDATE servers SET latencyMs = -1, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
+    @Query("UPDATE servers SET latencyMs = NULL, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)
 
     /** Card-honesty touch: set display latency WITHOUT touching success-rate

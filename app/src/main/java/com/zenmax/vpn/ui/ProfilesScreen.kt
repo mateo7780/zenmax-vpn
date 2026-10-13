@@ -188,15 +188,15 @@ fun ProfilesScreen(
                                     // Row 2 — single tidy status line: counter + deep loupe
                                     // tested = ever got a verdict (excludes only -1 never-tested);
                                     // timeout (-2) is unknown, never dead.
-                                    val tested = profileServers.count { it.latencyMs != -1 }
+                                    val tested = profileServers.count { it.latencyMs != null }
                                     val ok = alive
-                                    val dead = profileServers.count { it.latencyMs == 0 }
+                                    val dead = profileServers.count { it.latencyMs == -1 }
                                     val timedOut = profileServers.count { it.latencyMs == -2 }
                                     // A2: DB isTesting is the sole spinner bit.
                                     val pending = profileServers.count { it.isTesting }
                                     // Queue: never-tested and not spinning — only shown
                                     // while this profile's probe runs (idle = untested, not queued).
-                                    val queued = if (isProbing) profileServers.count { it.latencyMs == -1 && !it.isTesting } else 0
+                                    val queued = if (isProbing) profileServers.count { it.latencyMs == null && !it.isTesting } else 0
                                     if (total > 0) Text(
                                         "$tested/$total • ✅$ok ❌$dead ⏳$pending" + (if (timedOut > 0) " • ⏱️$timedOut" else "") + (if (queued > 0) " • ⌛$queued" else ""),
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant

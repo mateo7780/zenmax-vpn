@@ -206,7 +206,8 @@ fun HomeContent(
     val failed = st.tunnel is VpnViewModel.VpnState.Failed
 
     st.deadPrompt?.let { pending ->
-        val isDead = pending.latencyMs == 0
+        // Sec A: -1 dead ("جواب نمی‌دهد"), -2 timeout, null untested.
+        val isDead = pending.latencyMs == -1
         AlertDialog(
             onDismissRequest = onClearDead,
             title = { Text("اتصال به این سرور؟") },
@@ -522,13 +523,13 @@ private fun ChevronStart() {
     }
 }
 
-/** Hand-drawn ping bars: 4 ascending bars colored by latency. */
+/** Hand-drawn ping bars: 4 ascending bars colored by latency (blank when untested). */
 @Composable
-private fun PingBars(latencyMs: Int) {
+private fun PingBars(latencyMs: Int?) {
     val c = latencyColor(latencyMs)
     val dim = MaterialTheme.colorScheme.outline
     val lit = when {
-        latencyMs <= 0 -> 0
+        latencyMs == null || latencyMs <= 0 -> 0
         latencyMs < 150 -> 4
         latencyMs < 300 -> 3
         else -> 2
@@ -574,7 +575,7 @@ private fun AutoRow(auto: Boolean, fastestName: String?, readyCount: Int, onChan
 // dependency — release size budget. Every state below is a plain HomeUiState,
 // so adding @Preview annotations later is one line per state.) ─────────────
 
-private fun fakeServer(ping: Int, testing: Boolean = false) = Server(
+private fun fakeServer(ping: Int?, testing: Boolean = false) = Server(
     id = 7, profileId = 1, protocol = "vless", name = "سرور نمونه آلمان",
     host = "de1.example.com", port = 443, latencyMs = ping,
     latencyTestedAt = System.currentTimeMillis(), isSelected = true, isTesting = testing

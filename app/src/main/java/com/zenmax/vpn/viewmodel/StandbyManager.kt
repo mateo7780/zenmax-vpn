@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.latencyRank
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +48,7 @@ class StandbyManager(
                 .filter { active == null || it.host != active.host }
                 .sortedWith(
                     compareByDescending<Server> { servers.successRate(it) }
-                        .thenBy { it.latencyMs }
+                        .thenBy { latencyRank(it) }
                 )
                 .firstOrNull()
         } catch (_: Exception) {
@@ -97,9 +98,9 @@ class StandbyManager(
                     val fresh = try {
                         servers.servers.value.firstOrNull { it.id == picked.id }
                     } catch (_: Exception) { null }
-                    // Timeout-ambiguous (card untouched, latency still >0) is
-                    // NOT dead — keep as standby. Clean fail (card 0) drops it.
-                    if (fresh != null && fresh.latencyMs > 0) picked
+                    // Timeout-ambiguous (card untouched, latency still set) is
+                    // NOT dead — keep as standby. Clean fail (card -1) drops it.
+                    if (fresh != null && (fresh.latencyMs ?: -1) > 0) picked
                     else {
                         LogCollector.w(TAG, "standby ${picked.name} failed verify — dropping")
                         standbyId = null

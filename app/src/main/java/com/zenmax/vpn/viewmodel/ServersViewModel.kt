@@ -12,6 +12,7 @@ import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.latencyRank
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
@@ -248,7 +249,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         servers.value.asSequence()
             .filter { it.id != excludeId && !it.isFakeInfo() && it.isAliveFresh(now) }
-            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { it.latencyMs })
+            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
             .take((cap - 1).coerceAtLeast(0))
             .map { toVpnServer(it) }
             .toList()
@@ -277,7 +278,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     // -2 = timeout (unknown), -1/kept ping = ambiguous.
                     // Only a clean fail is ever called "failed".
                     val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
-                    _switchMessage.value = if (card != null && card.latencyMs == 0) {
+                    _switchMessage.value = if (card != null && card.latencyMs == -1) {
                         "سرور جواب نداد — failed"
                     } else {
                         "timeout شد — معلوم نیست، دوباره تست بگیر"
