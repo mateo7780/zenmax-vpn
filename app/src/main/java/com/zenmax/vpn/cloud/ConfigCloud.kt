@@ -162,30 +162,32 @@ object ConfigCloud {
      * MNC map; worker hint by request IP; general. Every decision is logged
      * (`operator=X src=Y`) by the caller-visible path below.
      */
-    suspend fun detectOperator(ctx: Context): OperatorDecision = withContext(Dispatchers.IO) {
-        val transport = activeTransport(ctx)
-        fun decide(op: String, src: String, mnc: String): OperatorDecision {
-            val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
-            try { setOperator(ctx, op) } catch (_: Exception) {}
-            com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
-            return d
+    suspend fun detectOperator(ctx: Context): OperatorDecision {
+        return withContext(Dispatchers.IO) {
+            val transport = activeTransport(ctx)
+            fun decide(op: String, src: String, mnc: String): OperatorDecision {
+                val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
+                try { setOperator(ctx, op) } catch (_: Exception) {}
+                com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
+                return d
+            }
+            try {
+                val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+                // Dual-SIM where the data sub is indeterminable without
+                // READ_PHONE_STATE (never requested) -> global fallback.
+                val phones = try { tm.phoneCount } catch (_: Exception) { 1 }
+                if (phones > 1) return@withContext decide("general", "multi", "multi")
+                val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
+                operatorForMccMnc(sim)?.let { (op, mnc) -> return@withContext decide(op, "sim", mnc) }
+                val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
+                if (net != sim) operatorForMccMnc(net)?.let { (op, mnc) -> return@withContext decide(op, "net", mnc) }
+            } catch (e: Exception) {
+                com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
+            }
+            val hint = try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
+            if (hint != null) return@withContext decide(hint, "hint", "")
+            return@withContext decide("general", "default", "")
         }
-        try {
-            val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
-            // Dual-SIM where the data sub is indeterminable without
-            // READ_PHONE_STATE (never requested) -> global fallback.
-            val phones = try { tm.phoneCount } catch (_: Exception) { 1 }
-            if (phones > 1) return@withContext decide("general", "multi", "multi")
-            val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
-            operatorForMccMnc(sim)?.let { (op, mnc) -> return@withContext decide(op, "sim", mnc) }
-            val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
-            if (net != sim) operatorForMccMnc(net)?.let { (op, mnc) -> return@withContext decide(op, "net", mnc) }
-        } catch (e: Exception) {
-            com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
-        }
-        val hint = try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
-        if (hint != null) return@withContext decide(hint, "hint", "")
-        return@withContext decide("general", "default", "")
     }
 
     fun profileNameFor(op: Operator): String = "☁ ${op.nameFa}"
