@@ -129,6 +129,31 @@ object ConfigCloud {
     fun faNameFor(op: String): String =
         FALLBACK_OPERATORS.firstOrNull { it.id == op }?.nameFa ?: "عمومی"
 
+    // ── F: per-net memory hooks (no SSID read, no location) ──
+
+    /**
+     * Latest detect decision, mirrored here for scoring (single writer:
+     * [detectOperator]'s decide(); readers: Repository scoring/ranking).
+     * Survives rotation (process-global); UI mirrors it via Home flow.
+     */
+    @Volatile var currentDecision: OperatorDecision? = null
+
+    /**
+     * netKey for per-net memory: `cell/<MNC>` | `wifi` (generic, never the
+     * SSID). Ambiguous (`cell/multi`, empty MNC, no transport) returns null
+     * -> the ranking falls back to the global rate (cold-key behavior).
+     */
+    fun netKeyFor(d: OperatorDecision?): String? {
+        if (d == null) return null
+        return when {
+            d.transport == "wifi" -> "wifi"
+            d.transport == "cell" && d.mnc != "multi" && d.mnc.isNotEmpty() -> "cell/" + d.mnc
+            else -> null
+        }
+    }
+
+    fun netKeyNow(): String? = netKeyFor(currentDecision)
+
     /** Worker IP-based hint (W-track: /api/operator-hint). Null on any failure. */
     suspend fun fetchOperatorHint(ctx: Context): String? {
         return withContext(Dispatchers.IO) {
@@ -172,6 +197,7 @@ object ConfigCloud {
             fun decide(op: String, src: String, mnc: String): OperatorDecision {
                 val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
                 try { setOperator(ctx, op) } catch (_: Exception) {}
+                currentDecision = d
                 com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
                 return d
             }

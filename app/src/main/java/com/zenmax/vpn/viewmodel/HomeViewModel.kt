@@ -49,6 +49,8 @@ data class ProbeFilling(val done: Int, val total: Int, val manual: Boolean)
  *   (SUSPECT_COOLDOWN_MS, single constant), Navigation owns confirmation.
  * - crowd reports (isolated scope, fire-and-forget) — ReportSync.
  * - Brain (concurrent, cancellable, non-blocking, fail-open) — BrainCheck.
+ * - per-net memory (F) — net_stats keyed cell/<MNC>|wifi, scored with
+ *   every verdict, ranked when qualified (cell>=3, wifi>=5, win<30d).
  * Owners: tunnel state -> VpnViewModel ONLY; pool membership -> app/service
  * ONLY; DB truth -> Repository/DAO ONLY; Home rendering -> HomeUiState ONLY
  * (no derivation in composables).
@@ -474,10 +476,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             val first = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(s.host, provs, ctx)
             if (first.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return s
             val now = System.currentTimeMillis()
-            val alts = serversVm.servers.value
+            val pool = serversVm.servers.value
                 .filter { it.id != s.id && !it.isFakeInfo() && it.isAliveFresh(now) }
-                .sortedByScore { serversVm.successRate(it) }
-                .take(4)
+            // F: net-aware order for the substitution walk.
+            val rates = pool.associateWith { serversVm.netRate(it) }
+            val alts = pool.sortedWith(
+                compareByDescending<Server> { rates[it] ?: 0.0 }
+                    .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+            ).take(4)
             for (a in alts) {
                 val r = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(a.host, provs, ctx)
                 if (r.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return a
@@ -527,14 +533,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         profilesVm.setFilling(false)
     }
 
-    /** Secondary switch tap: top-score excluding current, reload in place. */
+    /** Secondary switch tap: net-aware top excluding current, reload in place. */
     fun switchServer() {
         val cur = _uiState.value.server ?: return
         viewModelScope.launch {
-            val target = serversVm.servers.value
+            val pool = serversVm.servers.value
                 .filter { it.id != cur.id && !it.isFakeInfo() && it.isAliveFresh() }
-                .sortedByScore { serversVm.successRate(it) }
-                .firstOrNull()
+            val rates = pool.associateWith { serversVm.netRate(it) }
+            val target = pool.sortedWith(
+                compareByDescending<Server> { rates[it] ?: 0.0 }
+                    .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+            ).firstOrNull()
             if (target == null) {
                 _events.emit(HomeEvent.Toast("سرور جایگزینی نیست"))
                 return@launch

@@ -138,19 +138,28 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Proven pool for the live config (core-side urltest group): Top servers
-     * by persistent rate, alive-FRESH only (a 2-hour-old ping is a rumor).
+     * by net-aware rate (F), alive-FRESH only (a 2-hour-old ping is a rumor).
      * Shared by connect + switch so both paths carry the same pool.
      */
-    fun buildPool(excludeId: Long, cap: Int = POOL_CAP): List<SingBoxManager.VpnServer> = try {
+    suspend fun buildPool(excludeId: Long, cap: Int = POOL_CAP): List<SingBoxManager.VpnServer> = try {
         val now = System.currentTimeMillis()
-        servers.value.asSequence()
+        val repo = Repository(db, ctx)
+        val cands = servers.value
             .filter { it.id != excludeId && !it.isFakeInfo() && it.isAliveFresh(now) }
-            .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
+        val rates = cands.associateWith { repo.rateFor(it) }
+        cands
+            .sortedWith(compareByDescending<Server> { rates[it] ?: 0.0 }.thenBy { latencyRank(it) })
             .take((cap - 1).coerceAtLeast(0))
             .map { toVpnServer(it) }
-            .toList()
     } catch (_: Exception) {
         emptyList()
+    }
+
+    /** F: net-aware rate for one row (per-net when qualified, else global). */
+    suspend fun netRate(s: Server): Double = try {
+        Repository(db, ctx).rateFor(s)
+    } catch (_: Exception) {
+        successRate(s)
     }
 
     /**
@@ -323,8 +332,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                 if (cands.size < all.size) {
                     LogCollector.i("ServersViewModel", "find: dedupe collapsed ${all.size}→${cands.size}")
                 }
-                val warm = cands.filter { it.probeRuns > 0 }
-                    .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
+                // F: warm ranks by the net-aware rate (this key's proven
+                // first); cold keys fall back to global — exactly like today.
+                val warmRates = cands.filter { it.probeRuns > 0 }
+                    .associateWith { repo.rateFor(it) }
+                val warm = warmRates.keys
+                    .sortedWith(compareByDescending<Server> { warmRates[it] ?: 0.0 }.thenBy { latencyRank(it) })
                 val cold = cands.filter { it.probeRuns <= 0 }
                 // COLD: tcping ALL for order (progress n/N, cancellable).
                 var order = warm

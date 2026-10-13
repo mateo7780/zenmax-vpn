@@ -5,6 +5,7 @@ import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.parser.SubscriptionParser
 import com.zenmax.vpn.service.ProbeCoreRunner
 import androidx.room.withTransaction
@@ -420,6 +421,8 @@ class Repository(
                                     db.withTransaction {
                                         for (d in tcpRefused) {
                                             serverDao.updateProbeResult(d.id, -1, nowD, "tcp-screen-refused")
+                                            // F: same verdict per-net (same outer transaction).
+                                            try { netKeyNow()?.let { netStatDao.recordOutcome(d.id, it, false, nowD) } } catch (_: Exception) {}
                                             undecidedIds.remove(d.id)
                                         }
                                         for (d in tcpTimeout) {
@@ -491,9 +494,8 @@ class Repository(
                                     if (pendingLive.isEmpty()) return
                                     val nowF = System.currentTimeMillis()
                                     if (!force && pendingLive.size < 20 && nowF - lastLiveFlushMs < 1_000) return
-                                    try {
-                                        serverDao.updateProbeResultsBatch(pendingLive.toMap(), nowF, "probe-core-live")
-                                    } catch (_: Exception) {}
+                                    // F: batch scores global AND per-net.
+                                    recordBulkBatch(pendingLive.toMap(), nowF, "probe-core-live")
                                     pendingLive.clear()
                                     lastLiveFlushMs = nowF
                                 }
@@ -528,6 +530,8 @@ class Repository(
                                             serverDao.updateProbeResult(
                                                 o.serverId, o.delayMs, nowT, "probe-core"
                                             )
+                                            // F: same verdict per-net (same outer transaction).
+                                            try { netKeyNow()?.let { netStatDao.recordOutcome(o.serverId, it, o.delayMs > 0, nowT) } } catch (_: Exception) {}
                                             undecidedIds.remove(o.serverId)
                                         }
                                     }
@@ -639,13 +643,13 @@ class Repository(
             if (failed.isNotEmpty() && failed.all { isTimeoutish(it.error) }) {
                 LogCollector.i("Repository", "verify $serverId timeout-only — neutral, rate untouched")
             } else {
-                try { serverDao.recordOutcome(serverId, won, System.currentTimeMillis()) } catch (_: Exception) {}
+                scoreOutcome(serverId, won)
             }
             won
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "verify $serverId failed: ${e.message}")
             if (!isTimeoutish(e.message)) {
-                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+                scoreOutcome(serverId, false)
             } else {
                 LogCollector.i("Repository", "verify $serverId timeout exception — neutral")
             }
@@ -668,13 +672,13 @@ class Repository(
             // server); stage-1/gate/deep already punish real deaths. 512KB speed
             // re-tests never scored (would double-count wins).
             if (maxBytes <= 32 * 1024 && bytes > 0) {
-                try { serverDao.recordOutcome(serverId, true, System.currentTimeMillis()) } catch (_: Exception) {}
+                scoreOutcome(serverId, true)
             }
             Triple(bytes, ms, mbps)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "proof $serverId failed: ${e.message}")
             if (!isTimeoutish(e.message)) {
-                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+                scoreOutcome(serverId, false)
             }
             Triple(0L, 0L, 0.0)
         }
@@ -696,7 +700,7 @@ class Repository(
                 if (verr != null && isTimeoutish(verr)) {
                     LogCollector.i("Repository", "verifyAndProof $serverId timeout-only — neutral, rate untouched")
                 } else {
-                    try { serverDao.recordOutcome(serverId, false, nowV) } catch (_: Exception) {}
+                    scoreOutcome(serverId, false, nowV)
                     // Card honesty: clean fail shows failed immediately (recordOutcome
                     // never touches latencyMs, so without this the card keeps the old ping).
                     // Sec A: clean fail shows failed immediately — recordOutcome
@@ -710,7 +714,7 @@ class Repository(
             // NOT touch success-rate counters — recordOutcome below already scored,
             // updateProbeResult here would double-count). Only with proof bytes:
             // reachable-but-no-traffic must not look alive-fresh.
-            try { serverDao.recordOutcome(serverId, true, nowV) } catch (_: Exception) {}
+            scoreOutcome(serverId, true, nowV)
             if (bytes > 0 && delayMs > 0) {
                 try { serverDao.touchLatency(serverId, delayMs, nowV, "verify-single") } catch (_: Exception) {}
             }
@@ -719,7 +723,7 @@ class Repository(
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             LogCollector.e("Repository", "verifyAndProof $serverId failed: ${e.message}")
             if (!isTimeoutish(e.message)) {
-                try { serverDao.recordOutcome(serverId, false, System.currentTimeMillis()) } catch (_: Exception) {}
+                scoreOutcome(serverId, false)
             } else {
                 LogCollector.i("Repository", "verifyAndProof $serverId timeout exception — neutral")
             }
@@ -730,6 +734,60 @@ class Repository(
     /** Persistent success rate 0..1; new servers (0 runs) get 0.45 neutral — slightly below failed-once, above dead. */
     fun successRate(s: Server): Double =
         if (s.probeRuns <= 0) 0.45 else s.probeWins.toDouble() / s.probeRuns.toDouble()
+
+    private val netStatDao get() = db.netStatDao()
+
+    /** Active per-net key (`cell/<MNC>` | `wifi`), or null on cold/ambiguous keys. */
+    private fun netKeyNow(): String? = try { ConfigCloud.netKeyNow() } catch (_: Exception) { null }
+
+    /**
+     * F: score one verify/proof verdict GLOBALLY and PER-NET.
+     * Timeout-neutral paths skip both (same honesty rule either side).
+     */
+    private suspend fun scoreOutcome(serverId: Long, won: Boolean, at: Long = System.currentTimeMillis()) {
+        try { serverDao.recordOutcome(serverId, won, at) } catch (_: Exception) {}
+        try { netKeyNow()?.let { netStatDao.recordOutcome(serverId, it, won, at) } } catch (_: Exception) {}
+    }
+
+    /**
+     * F: bulk verdict write — the global probe-result write PLUS the per-net
+     * upsert when a key is active (one transaction). Timeout-unknown outcomes
+     * must use updateProbeTimeout instead (neutral, no counters either side).
+     */
+    private suspend fun recordBulkBatch(writes: Map<Long, Int>, testedAt: Long, probeSource: String) {
+        val key = netKeyNow()
+        try {
+            if (key == null) {
+                serverDao.updateProbeResultsBatch(writes, testedAt, probeSource)
+            } else {
+                db.withTransaction {
+                    for ((id, latency) in writes) {
+                        serverDao.updateProbeResult(id, latency, testedAt, probeSource)
+                        try { netStatDao.recordOutcome(id, key, latency > 0, testedAt) } catch (_: Exception) {}
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * F: net-aware rate for RANKING — per-net wins/runs when the key is
+     * qualified (cell: runs>=3, wifi: runs>=5, last win within 30d), else
+     * the global rate. Cold/ambiguous keys behave exactly like today.
+     * Tie-breaks (fresh latency, id) stay with the caller.
+     */
+    suspend fun rateFor(s: Server): Double = try {
+        val key = netKeyNow()
+        if (key != null) {
+            val row = try { netStatDao.get(s.id, key) } catch (_: Exception) { null }
+            val need = if (key == "wifi") 5 else 3
+            val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+            if (row != null && row.runs >= need && row.runs > 0 && row.lastWinAt >= cutoff) {
+                return row.wins.toDouble() / row.runs.toDouble()
+            }
+        }
+        successRate(s)
+    } catch (_: Exception) { successRate(s) }
 
     /** Timeout means "unknown", not dead. RST/refused/failed-connect means dead.
      * NOTE: deepInspect rewrites pure timeouts as "timeout/RST" and refusals as

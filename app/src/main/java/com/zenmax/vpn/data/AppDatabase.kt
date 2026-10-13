@@ -9,14 +9,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.zenmax.vpn.BuildConfig
 
 @Database(
-    entities = [Profile::class, Server::class],
-    version = 3,
+    entities = [Profile::class, Server::class, NetStat::class],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun profileDao(): ProfileDao
     abstract fun serverDao(): ServerDao
+    abstract fun netStatDao(): NetStatDao
 
     companion object {
         const val DB_NAME = "zenmax.db"
@@ -176,6 +177,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Real 3->4 migration (Sec F per-net memory): brand-new net_stats
+         * table (no data to carry). Exact Room v4 shape: composite PK,
+         * FK CASCADE to servers(id), auto index. Release upgrades never
+         * wipe on this path (the DEBUG destructive fallback is dev-only).
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE net_stats (" +
+                    "\"server_id\" INTEGER NOT NULL, \"net_key\" TEXT NOT NULL, " +
+                    "\"runs\" INTEGER NOT NULL DEFAULT 0, " +
+                    "\"wins\" INTEGER NOT NULL DEFAULT 0, " +
+                    "\"last_win_at\" INTEGER NOT NULL DEFAULT 0, " +
+                    "PRIMARY KEY(\"server_id\", \"net_key\"), " +
+                    "FOREIGN KEY(\"server_id\") REFERENCES \"servers\"(\"id\") " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX index_net_stats_server_id ON net_stats(server_id)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -186,7 +209,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         private fun buildDatabase(context: Context): AppDatabase {
             val builder = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 // Downgrade (sideloaded older APK over newer DB) has no down
                 // path — wipe instead of crashing on open.
                 .fallbackToDestructiveMigrationOnDowngrade()

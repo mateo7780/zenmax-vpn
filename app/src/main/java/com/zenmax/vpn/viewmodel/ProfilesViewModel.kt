@@ -380,10 +380,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     catch (_: Exception) { true }
                 }
                 val proven = all.filter { it.probeRuns > 0 }
-                    .sortedWith(
-                        compareByDescending<com.zenmax.vpn.data.Server> { repo.successRate(it) }
-                            .thenBy { it.latencyMs ?: Int.MAX_VALUE }
-                    )
+                    .associateWith { repo.rateFor(it) }
+                    .let { rates ->
+                        rates.keys.sortedWith(
+                            compareByDescending<com.zenmax.vpn.data.Server> { rates[it] ?: 0.0 }
+                                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                        )
+                    }
                     .take(30)
                 val unknowns = all.filter { it.probeRuns <= 0 && it.latencyMs == null }
                 val explore = if (unknowns.isEmpty()) {

@@ -175,15 +175,18 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // on demand and reloads in place. In-tunnel urltest failover
         // (silent, core-owned) is untouched by this path. Spam-gating is
         // the service's SUSPECT_COOLDOWN_MS (single constant, kept).
-        val best = try {
+        // F: best by the net-aware rate excluding the dead node.
+        val cands = try {
             serversVm.servers.value
                 .filter { it.id != cur.id && !it.isFakeInfo() && (it.latencyMs ?: 0) > 0 }
-                .sortedWith(
-                    compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
-                        .thenBy { it.latencyMs ?: Int.MAX_VALUE }
-                )
-                .firstOrNull()
         } catch (_: Exception) { null }
+        val best = cands?.associateWith { serversVm.netRate(it) }
+            ?.let { rates ->
+                rates.keys.sortedWith(
+                    compareByDescending<com.zenmax.vpn.data.Server> { rates[it] ?: 0.0 }
+                        .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                ).firstOrNull()
+            }
         if (best != null) {
             serversVm.suggestDeathSwitch(cur.id, cur.name.ifEmpty { cur.host }, best)
         } else {
