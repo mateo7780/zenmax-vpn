@@ -286,6 +286,13 @@ fun HomeContent(
     ) {
         Spacer(Modifier.height(8.dp))
         StatusRow(tunnel = st.tunnel)
+        // E: detected network, non-interactive (no SSID read, no override UI).
+        st.operatorFa?.let {
+            Text(
+                it, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
+            )
+        }
         QuotaCard()
         Spacer(Modifier.height(8.dp))
         HeroButton(tunnel = st.tunnel, enabled = st.buttonEnabled, onTap = onPrimaryTap)

@@ -97,6 +97,93 @@ object ConfigCloud {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OPERATOR, op).apply()
     }
 
+    // ── E: full-auto operator detect (no picker, no override UI) ──
+
+    /**
+     * Detect decision: operator id + Persian name + source + raw MNC.
+     * transport is wifi|cell|none (active network, no SSID read — location
+     * permission is never requested). mnc is the raw SIM MNC digits
+     * ("11"), "multi", or "" when unknown — F maps it to a netKey.
+     */
+    data class OperatorDecision(
+        val operator: String,
+        val faName: String,
+        val src: String, // sim | net | multi | hint | default
+        val mnc: String,
+        val transport: String,
+    )
+
+    /** MCC+MNC ("43211") -> operator id, or null when unmapped. */
+    fun operatorForMccMnc(mccMnc: String): Pair<String, String>? {
+        if (mccMnc.length < 5) return null
+        return when (mccMnc.substring(3)) {
+            "11" -> "mci" to "11"
+            "35" -> "mtn" to "35"
+            "08" -> "sht" to "08"
+            "10" -> "sam" to "10"
+            // TODO(server mncs): /api/operators `mncs[]` replaces this map.
+            else -> null
+        }
+    }
+
+    fun faNameFor(op: String): String =
+        FALLBACK_OPERATORS.firstOrNull { it.id == op }?.nameFa ?: "عمومی"
+
+    /** Worker IP-based hint (W-track: /api/operator-hint). Null on any failure. */
+    suspend fun fetchOperatorHint(ctx: Context): String? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
+                .header("User-Agent", "ZenMax/2.0").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val op = JSONObject(resp.body?.string() ?: "").optString("operator", "")
+                if (!op.matches(Regex("[a-z0-9]{2,12}"))) null else op
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun activeTransport(ctx: Context): String = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "none"
+        when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+            else -> "none"
+        }
+    } catch (_: Exception) { "none" }
+
+    /**
+     * Full-auto detect chain (permission-free — no READ_PHONE_STATE, no
+     * location): multi-SIM indeterminable -> general; SIM MNC map; network
+     * MNC map; worker hint by request IP; general. Every decision is logged
+     * (`operator=X src=Y`) by the caller-visible path below.
+     */
+    suspend fun detectOperator(ctx: Context): OperatorDecision = withContext(Dispatchers.IO) {
+        val transport = activeTransport(ctx)
+        fun decide(op: String, src: String, mnc: String): OperatorDecision {
+            val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
+            try { setOperator(ctx, op) } catch (_: Exception) {}
+            com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
+            return d
+        }
+        try {
+            val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+            // Dual-SIM where the data sub is indeterminable without
+            // READ_PHONE_STATE (never requested) -> global fallback.
+            val phones = try { tm.phoneCount } catch (_: Exception) { 1 }
+            if (phones > 1) return@withContext decide("general", "multi", "multi")
+            val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
+            operatorForMccMnc(sim)?.let { (op, mnc) -> return@withContext decide(op, "sim", mnc) }
+            val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
+            if (net != sim) operatorForMccMnc(net)?.let { (op, mnc) -> return@withContext decide(op, "net", mnc) }
+        } catch (e: Exception) {
+            com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
+        }
+        val hint = try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
+        if (hint != null) return@withContext decide(hint, "hint", "")
+        return@withContext decide("general", "default", "")
+    }
+
     fun profileNameFor(op: Operator): String = "☁ ${op.nameFa}"
     fun profileUrlFor(base: String, opId: String, deviceId: String? = null, appVersion: String? = null): String {
         val u = "$base/api/configs?op=$opId&limit=300"

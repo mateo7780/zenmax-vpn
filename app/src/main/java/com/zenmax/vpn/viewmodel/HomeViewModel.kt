@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.cloud.BrainCache
+import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.cleanServerName
 import com.zenmax.vpn.data.isAliveFresh
@@ -69,6 +70,8 @@ data class HomeUiState(
     val quotaDays: Int = 0,
     val deadPrompt: Server? = null,
     val manualProbeConfirm: Boolean = false,
+    /** E: non-interactive detected-network label (`شبکه: <name>`). */
+    val operatorFa: String? = null,
 ) {
     val liveTunnel: Boolean get() =
         tunnel is VpnViewModel.VpnState.Connected || tunnel is VpnViewModel.VpnState.Switching
@@ -123,6 +126,47 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private var connectJob: Job? = null
     private var pendingServer: Server? = null
 
+    // E: full-auto operator (no picker, no override UI). Re-detected on
+    // attach + every network change; the tunnel is never touched.
+    private val _operator = MutableStateFlow<ConfigCloud.OperatorDecision?>(null)
+    val operator: StateFlow<ConfigCloud.OperatorDecision?> = _operator.asStateFlow()
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastOpDetectMs = 0L
+
+    fun refreshOperator() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                // 5s flap guard — capabilities flap; the label moves on change only.
+                val now = System.currentTimeMillis()
+                if (now - lastOpDetectMs < 5_000) return@launch
+                lastOpDetectMs = now
+                val d = ConfigCloud.detectOperator(ctx)
+                if (_operator.value != d) _operator.value = d
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun watchNetworkForOperator() {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { refreshOperator() }
+                override fun onLost(network: android.net.Network) { refreshOperator() }
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    caps: android.net.NetworkCapabilities,
+                ) { refreshOperator() }
+            }
+            cm.registerNetworkCallback(
+                android.net.NetworkRequest.Builder()
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                cb
+            )
+            netCallback = cb
+        } catch (_: Exception) {}
+    }
+
     fun attach(svm: ServersViewModel, pwm: ProfilesViewModel, vvm: VpnViewModel) {
         if (attached) return
         attached = true
@@ -130,11 +174,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         profilesVm = pwm
         vpnVm = vvm
         try { BrainCache.load(ctx) } catch (_: Exception) {}
+        refreshOperator()
+        watchNetworkForOperator()
         viewModelScope.launch {
             combine(
                 svm.servers, pwm.profiles, pwm.probingProfileIds,
                 pwm.isFilling, vvm.state, vvm.otherVpnActive,
-                BrainCache.flow, _deadPrompt, _manualConfirm,
+                BrainCache.flow, _deadPrompt, _manualConfirm, _operator,
             ) { flows ->
                 @Suppress("UNCHECKED_CAST")
                 val servers = flows[0] as List<Server>
@@ -145,7 +191,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val quota = flows[6] as BrainCache.Snapshot
                 val deadPrompt = flows[7] as Server?
                 val manualConfirm = flows[8] as Boolean
-                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, deadPrompt, manualConfirm)
+                val op = flows[9] as ConfigCloud.OperatorDecision?
+                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, deadPrompt, manualConfirm, op)
             }
                 // Item 14: full-list scans (fastest/basket/switch-target) run
                 // on Default, not the UI thread, and identical states never
@@ -157,6 +204,11 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            netCallback?.let { cm.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
+        netCallback = null
         super.onCleared()
     }
 
@@ -169,6 +221,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         quota: BrainCache.Snapshot,
         deadPrompt: Server?,
         manualConfirm: Boolean,
+        op: ConfigCloud.OperatorDecision?,
     ): HomeUiState {
         // C: always-manual — the hero shows the DB selection (or the first
         // row); explicit taps (sheets, rows, F3) move it. DB isTesting is
@@ -213,6 +266,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             quotaDays = quota.daysLeft,
             deadPrompt = deadPrompt,
             manualProbeConfirm = manualConfirm,
+            operatorFa = op?.let { "شبکه: ${it.faName}" },
         )
     }
 
