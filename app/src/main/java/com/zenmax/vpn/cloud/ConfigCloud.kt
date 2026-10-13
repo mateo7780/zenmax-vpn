@@ -146,15 +146,19 @@ object ConfigCloud {
         }
     }
 
-    private fun activeTransport(ctx: Context): String = try {
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "none"
-        when {
-            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
-            else -> "none"
+    private fun activeTransport(ctx: Context): String {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "none"
+            when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+                else -> "none"
+            }
+        } catch (_: Exception) {
+            "none"
         }
-    } catch (_: Exception) { "none" }
+    }
 
     /**
      * Full-auto detect chain (permission-free — no READ_PHONE_STATE, no
