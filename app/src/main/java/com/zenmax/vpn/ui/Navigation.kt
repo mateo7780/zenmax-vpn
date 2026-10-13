@@ -260,9 +260,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
     //     chain on the second clean-fail, stand down on double-ambiguous.
     //  3. confirmed death BYPASSES the user pin (A3 — the pin exists for
     //     better-server preemption, never for death) but honors the 30s
-    //     RESCUE cooldown: instant switch to the verified standby (reload
-    //     in place, ~1s), then repair the pool in the background.
-    //  4. full fallback (whole pool dead): chain a multi-sub probe as before.
+    //     RESCUE cooldown: F3 publishes a switch SUGGESTION (tap verifies
+    //     on demand, then reloads in place) — never an auto switch.
+    //  4. no candidate (whole pool dead): stay + log — the user opens
+    //     FIND explicitly. No auto chain probe (deleted in F3).
     // 2.8: runs serialize behind confirmMutex (concurrent suspects coalesce);
     // the chain stamp is written when a run STARTS, never as a gate.
     // (runConfirm defined before its caller — local funs need declaration order.)
@@ -357,24 +358,25 @@ fun NavigationRoot(app: ZenMaxApplication) {
             LogCollector.i("Watchdog", "confirm ($src): rescue cooldown holds — standing down")
             return
         }
-        // Step 3: clean fail — instant switch to the verified standby
-        // (reload in place, TUN kept, ~1s), pool repair in the background.
-        val t0 = System.currentTimeMillis()
-        val sb = try { serversVm.ensureStandby(cur.id) } catch (_: Exception) { null }
-        if (sb != null) {
+        // F3: CONFIRMED DEATH only suggests — never switches by itself.
+        // Best by score excluding the dead node; the [تعویض] tap verifies
+        // on demand and reloads in place. In-tunnel urltest failover
+        // (silent, core-owned) is untouched by this path.
+        val best = try {
+            serversVm.servers.value
+                .filter { it.id != cur.id && !it.isFakeInfo() && (it.latencyMs ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<com.zenmax.vpn.data.Server> { serversVm.successRate(it) }
+                        .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                )
+                .firstOrNull()
+        } catch (_: Exception) { null }
+        if (best != null) {
             serversVm.lastRescueMs = System.currentTimeMillis()
-            LogCollector.w("Watchdog", "death ${cur.name} -> standby ${sb.name} (switching in place, src=$src)")
-            serversVm.selectServer(sb, isAuto = true)
-            val base = if (suspectAtMs > 0) suspectAtMs else t0
-            LogCollector.w("Watchdog", "rescued by APP-to-standby ${sb.name} (detect-to-switch ${"%.1f".format((System.currentTimeMillis() - base) / 1000.0)}s, src=$src)")
-            try { profilesVm.ensureCoverage("standby-switch-repair") } catch (_: Exception) {}
-            return
+            serversVm.suggestDeathSwitch(cur.id, cur.name.ifEmpty { cur.host }, best)
+        } else {
+            LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no candidate — staying (open FIND)")
         }
-        // Step 4: fallback (whole pool dead) — chain a multi-sub probe.
-        LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no standby — chaining probe across subs (fallback-full)")
-        val next = profilesVm.nextAutoProfileId() ?: return
-        serversVm.lastRescueMs = System.currentTimeMillis()
-        profilesVm.probeProfileServers(next, autoSelectFastest = true, isAuto = true)
     }
 
     suspend fun confirmCurrentAndChain(src: String, suspectAtMs: Long = 0L) {
@@ -403,6 +405,20 @@ fun NavigationRoot(app: ZenMaxApplication) {
         kotlinx.coroutines.delay(15_000)
         retryArmed = false
         confirmCurrentAndChain("stall-retry")
+    }
+    // F3 suggestion: a confirmed dead tunnel surfaces as an explicit
+    // [تعویض] action — never an auto switch. The tap verifies the
+    // candidate on demand, then reloads in place.
+    val deathSuggest by serversVm.deathSuggest.collectAsState()
+    LaunchedEffect(deathSuggest) {
+        val sug = deathSuggest ?: return@LaunchedEffect
+        serversVm.clearDeathSuggest()
+        val res = snackState.showSnackbar(
+            message = "سرور مرد — تعویض به ${sug.bestName}؟",
+            actionLabel = "تعویض",
+            withDismissAction = true
+        )
+        if (res == SnackbarResult.ActionPerformed) serversVm.confirmDeathSwitch()
     }
     // Suspect snackbar (2.5): after 3 blocked attempts the tunnel is
     // suspicious and the user gets a visible manual retry — never silence.

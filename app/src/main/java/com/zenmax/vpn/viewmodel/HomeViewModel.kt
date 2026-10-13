@@ -89,6 +89,8 @@ sealed interface HomeEvent {
     data class Toast(val msg: String) : HomeEvent
     data object GoServers : HomeEvent
     data object GoProfiles : HomeEvent
+    /** F2: nothing fresh — open the explicit FIND sheet, never blind. */
+    data object OpenFind : HomeEvent
 }
 
 /** Raw engine errors -> friendly Persian. Raw text stays behind «جزئیات». */
@@ -365,8 +367,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.i("Home", "connect: fresh ${fresh.name} — immediate")
             return fresh
         }
-        // Basket empty: join a running fill or start one; the first verified
-        // winner auto-starts via Navigation while the tunnel is down.
+        // F2: nothing fresh — open the explicit FIND sheet, never a blind
+        // connect and never an auto fill from the tap path.
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
             if (!profilesVm.isFilling.value) profilesVm.setFilling(true)
             LogCollector.i("Home", "connect: fill already running — joining")
@@ -374,21 +376,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         if (profilesVm.isFilling.value) return null
-        val profiles = profilesVm.profiles.value
-        val pid = profiles.firstOrNull { it.isEnabled }?.id ?: profiles.firstOrNull()?.id
-        if (pid == null) {
-            routeNoServer()
-            return null
-        }
-        profilesVm.setFilling(true)
-        LogCollector.i("Home", "connect: basket empty — starting fill")
-        viewModelScope.launch { _events.emit(HomeEvent.Toast("سرور سالمی نیست — جستجو شروع شد…")) }
-        try {
-            profilesVm.probeProfileServers(pid, autoSelectFastest = true, isAuto = true)
-        } catch (e: Exception) {
-            profilesVm.setFilling(false)
-            LogCollector.e("Home", "fill start failed: ${e.message}")
-        }
+        LogCollector.i("Home", "connect: nothing fresh — opening FIND")
+        viewModelScope.launch { _events.emit(HomeEvent.OpenFind) }
         return null
     }
 

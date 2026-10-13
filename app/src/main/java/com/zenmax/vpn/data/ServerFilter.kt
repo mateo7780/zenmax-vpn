@@ -58,6 +58,18 @@ fun latencyRank(s: Server): Int {
     }
 }
 
+/**
+ * Stable dedupe identity (F1/F0): rawUri when present, else
+ * protocol|host|port|uuid-or-password. Two rows with the same key are the
+ * same config — collapse and log, never test twice.
+ */
+fun Server.dedupeKey(): String {
+    val raw = rawUri.trim()
+    if (raw.isNotEmpty()) return "uri:$raw"
+    return "hp:" + protocol.lowercase() + "|" + host.trim().lowercase() + "|" + port +
+        "|" + (uuid?.ifEmpty { null } ?: password?.ifEmpty { null } ?: "")
+}
+
 fun List<Server>.sortedByScore(rateOf: (Server) -> Double): List<Server> =
     sortedWith(
         compareByDescending<Server> { rateOf(it) }

@@ -8,6 +8,7 @@ import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
+import com.zenmax.vpn.data.dedupeKey
 import com.zenmax.vpn.data.sortedByScore
 import com.zenmax.vpn.engine.ProbeResult
 import com.zenmax.vpn.parser.SubscriptionParser
@@ -66,11 +67,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         if (servers.isEmpty()) {
                             _error.value = "Added but subscription is empty"
                         } else {
-                            db.withTransaction {
-                                serverDao.deleteByProfile(id)
-                                serverDao.insertAll(servers)
-                                profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
-                            }
+                            // F0: score-preserving merge (never a blind wipe).
+                            val repo = Repository(db, getApplication())
+                            val r = repo.syncProfileServers(id, servers)
+                            profileDao.update(Profile(id = id, name = name.trim(), url = trimmedUrl, lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "add $id: kept=${r.kept} added=${r.added}")
                         }
                     } else {
                         _error.value = "Added but fetch failed: " + (result.exceptionOrNull()?.message ?: "unknown")
@@ -123,11 +124,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     if (servers.isEmpty()) {
                         _error.value = "سابسکریپشن خالی برگشت — لیست قبلی حفظ شد"
                     } else {
-                        db.withTransaction {
-                            serverDao.deleteByProfile(profile.id)
-                            serverDao.insertAll(servers)
-                            profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
-                        }
+                        // F0: score-preserving merge (never a blind wipe).
+                        val repo = Repository(db, getApplication())
+                        val r = repo.syncProfileServers(profile.id, servers)
+                        profileDao.update(profile.copy(lastUpdated = System.currentTimeMillis(), serverCount = servers.size, contentHash = servers.hashCode().toString()))
+                        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "refresh ${profile.id}: kept=${r.kept} added=${r.added} removed=${r.removed}")
                     }
                 } else {
                     _error.value = "Refresh failed: " + (result.exceptionOrNull()?.message ?: "unknown")
@@ -514,6 +515,127 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
         com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "winner= none (top-3 unproven) lane=unified")
         return null
+    }
+
+    // ── F0 FETCH (explicit cloud refresh + pick sheet) ──────────
+
+    /** F0 sheet: proven section + K=3 explore section. */
+    data class FetchSheet(
+        val proven: List<com.zenmax.vpn.data.Server>,
+        val explore: List<com.zenmax.vpn.data.Server>,
+        val kept: Int,
+        val added: Int,
+        val removed: Int,
+    )
+
+    /** F0 state: Idle → Running → Done(sheet) / Failed(honest message). */
+    sealed interface FetchState {
+        data object Idle : FetchState
+        data class Running(val label: String) : FetchState
+        data class Done(val sheet: FetchSheet) : FetchState
+        data class Failed(val msg: String) : FetchState
+    }
+
+    private val _fetchState = MutableStateFlow<FetchState>(FetchState.Idle)
+    val fetchState: StateFlow<FetchState> = _fetchState
+    fun clearFetch() { _fetchState.value = FetchState.Idle }
+
+    private fun isOfflineNow(): Boolean = try {
+        val cm = getApplication<Application>()
+            .getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.activeNetwork == null
+    } catch (_: Exception) { false }
+
+    /**
+     * F0 `دریافت سرورها`: score-preserving sync of every enabled profile
+     * FIRST (scores/latency/selection survive; vanished rows die with
+     * their stats), then the pick sheet — proven by score + K=3 explore
+     * (`تازه‌ها`, tcping-fastest unknowns, never random). Offline →
+     * honest message. Never auto-connects, never publishes a target.
+     */
+    fun fetchServers() {
+        if (_fetchState.value is FetchState.Running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _fetchState.value = FetchState.Running("sync")
+            val repo = Repository(db, getApplication())
+            try {
+                if (isOfflineNow()) {
+                    _fetchState.value = FetchState.Failed("آفلاین هستی — اینترنت را وصل کن")
+                    com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "fetch: offline — honest stop")
+                    return@launch
+                }
+                val enabled = try { profiles.value.filter { it.isEnabled && it.url.isNotBlank() } }
+                catch (_: Exception) { emptyList() }
+                if (enabled.isEmpty()) {
+                    _fetchState.value = FetchState.Failed("پروفایل فعالی نیست — اول اشتراک اضافه کن")
+                    return@launch
+                }
+                var kept = 0; var added = 0; var removed = 0
+                var synced = 0; var failed = 0
+                for (p in enabled) {
+                    try {
+                        ensureActive()
+                        val before = repo.getServersByProfile(p.id).map { it.dedupeKey() }.toSet()
+                        val r = repo.syncSubscription(p.url, p.id)
+                        if (r.isFailure) {
+                            failed++
+                            com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "fetch: ${p.name} failed (${r.exceptionOrNull()?.message}) — old rows kept")
+                        } else {
+                            synced++
+                            val after = repo.getServersByProfile(p.id)
+                            val afterKeys = after.map { it.dedupeKey() }.toSet()
+                            kept += after.count { it.dedupeKey() in before }
+                            added += after.count { it.dedupeKey() !in before }
+                            removed += before.count { it !in afterKeys }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        failed++
+                        com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "fetch: ${p.name} threw (${e.message}) — old rows kept")
+                    }
+                }
+                if (synced == 0) {
+                    _fetchState.value = FetchState.Failed("دریافت ناموفق بود — اشتراک‌ها را بررسی کن")
+                    return@launch
+                }
+                _fetchState.value = FetchState.Running("explore")
+                val all = repo.getAllServers().filter { s ->
+                    !s.isFakeInfo() && try { profiles.value.any { it.id == s.profileId && it.isEnabled } }
+                    catch (_: Exception) { true }
+                }
+                val proven = all.filter { it.probeRuns > 0 }
+                    .sortedWith(
+                        compareByDescending<com.zenmax.vpn.data.Server> { repo.successRate(it) }
+                            .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                    )
+                    .take(30)
+                val unknowns = all.filter { it.probeRuns <= 0 && it.latencyMs == null }
+                val explore = if (unknowns.isEmpty()) {
+                    emptyList()
+                } else {
+                    try {
+                        val tcp = repo.tcping(unknowns)
+                        val msById = tcp.associate { it.serverId to it.tcpMs }
+                        unknowns.sortedWith(
+                            compareBy<com.zenmax.vpn.data.Server> { if (msById[it.id] == null) 1 else 0 }
+                                .thenBy { msById[it.id] ?: Int.MAX_VALUE }
+                                .thenBy { it.id }
+                        ).take(3)
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                        unknowns.sortedBy { it.id }.take(3)
+                    }
+                }
+                com.zenmax.vpn.log.LogCollector.i(
+                    "ProfilesViewModel",
+                    "fetch done: synced=$synced failed=$failed kept=$kept added=$added removed=$removed proven=${proven.size} explore=${explore.size}"
+                )
+                _fetchState.value = FetchState.Done(FetchSheet(proven, explore, kept, added, removed))
+            } catch (e: CancellationException) {
+                _fetchState.value = FetchState.Idle
+            } catch (e: Exception) {
+                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "fetch failed: ${e.message}")
+                _fetchState.value = FetchState.Failed("دریافت ناموفق بود — دوباره تلاش کن")
+            }
+        }
     }
 
     /**

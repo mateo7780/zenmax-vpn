@@ -194,7 +194,7 @@ fun displayName(s: Server): String {
  * A4: the ONE shared server row — identical rows/actions from both the
  * Servers and Profiles routes (select + test + delete). DB isTesting is
  * the sole spinner bit. Latency legend (labels only): testing "…",
- * untested "—", timeout "timeout" (gray), dead "failed" (red).
+ * untested blank, timeout "timeout" (gray), dead "failed" (red).
  */
 @Composable
 fun ServerRow(
@@ -203,7 +203,7 @@ fun ServerRow(
     isSpinning: Boolean,
     onSelect: () -> Unit,
     onTest: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
     var showFullName by remember { mutableStateOf(false) }
     // No-risk memo: garbled-name detection runs once per server change.
@@ -250,7 +250,9 @@ fun ServerRow(
                         Text(latencyStr, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
+                onDelete?.let { del ->
+                    IconButton(onClick = del, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) }
+                }
             }
         }
         Row(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

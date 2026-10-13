@@ -136,20 +136,57 @@ class Repository(
         }
 
         // RC-06: serialize concurrent syncs on same profile
-        mutexFor(pid).withLock {
-            db.withTransaction {
-                serverDao.deleteByProfile(pid)
-                if (servers.isNotEmpty()) {
-                    val toInsert = servers.map { it.copy(profileId = pid) }
-                    serverDao.insertAll(toInsert)
-                }
-                val hash = servers.hashCode().toString()
-                profileDao.updateSyncMeta(pid, System.currentTimeMillis(), servers.size, hash)
-            }
-        }
+        // F0 score-preserving merge: match incoming rows to stored rows by
+        // dedupeKey and CARRY scores/latency/selection — a refresh must never
+        // wipe proof. Vanished rows are deleted (+ stats die with the row).
+        val syncRes = syncProfileServers(pid, servers)
+        LogCollector.i(
+            "Repository",
+            "sync $pid: kept=${syncRes.kept} added=${syncRes.added} removed=${syncRes.removed}"
+        )
 
         Result.success(serverDao.getByProfile(pid))
     }
+
+    /** Score-preserving merge of a fresh fetch into a profile (F0). */
+    data class SyncResult(val kept: Int, val added: Int, val removed: Int)
+
+    suspend fun syncProfileServers(profileId: Long, incoming: List<Server>): SyncResult =
+        withContext(Dispatchers.IO) {
+            mutexFor(profileId).withLock {
+                val existing = serverDao.getByProfile(profileId)
+                val byKey = existing.associateBy { it.dedupeKey() }
+                var kept = 0
+                val merged = incoming.map { inc ->
+                    val old = byKey[inc.dedupeKey()]
+                    if (old == null) {
+                        inc.copy(profileId = profileId, id = 0)
+                    } else {
+                        kept++
+                        inc.copy(
+                            profileId = profileId, id = old.id,
+                            latencyMs = old.latencyMs,
+                            latencyTestedAt = old.latencyTestedAt,
+                            lastProbeSource = old.lastProbeSource,
+                            latencyDirty = old.latencyDirty,
+                            probeRuns = old.probeRuns,
+                            probeWins = old.probeWins,
+                            lastWinAt = old.lastWinAt,
+                            isSelected = old.isSelected
+                        )
+                    }
+                }
+                val incomingKeys = incoming.map { it.dedupeKey() }.toSet()
+                val removed = existing.count { it.dedupeKey() !in incomingKeys }
+                db.withTransaction {
+                    serverDao.deleteByProfile(profileId)
+                    if (merged.isNotEmpty()) serverDao.insertAll(merged)
+                    val hash = merged.hashCode().toString()
+                    profileDao.updateSyncMeta(profileId, System.currentTimeMillis(), merged.size, hash)
+                }
+                SyncResult(kept, merged.size - kept, removed)
+            }
+        }
 
     /**
      * Import raw share links / subscription text without network fetch.
@@ -236,6 +273,58 @@ class Repository(
         }
         flushSwept()
         open to refused
+    }
+
+    /**
+     * TCP ping sweep (F1/F0): raw socket connect timing per server, bounded
+     * concurrency, cancellable, with n/N progress. Returns one row per
+     * server: tcpMs = connect ms, null = refused/timeout/filtered.
+     * NEVER a verdict — TCP-open still needs the real handshake; it only
+     * ORDERS verification (tcping-fastest first).
+     */
+    data class TcpingResult(val serverId: Long, val tcpMs: Int?)
+
+    suspend fun tcping(
+        servers: List<Server>,
+        timeoutMs: Int = 3000,
+        concurrency: Int = 64,
+        onSwept: (suspend (done: Int, total: Int) -> Unit)? = null,
+    ): List<TcpingResult> = withContext(Dispatchers.IO) {
+        if (servers.isEmpty()) return@withContext emptyList()
+        val providers = dialProviders()
+        val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
+        val out = java.util.concurrent.ConcurrentHashMap<Long, Int?>()
+        val swept = java.util.concurrent.atomic.AtomicInteger(0)
+        val total = servers.size
+        supervisorScope {
+            servers.map { s ->
+                async {
+                    sem.withPermit {
+                        try {
+                            ensureActive()
+                            val dialHost = DnsBootstrap.resolveHost(s.host, providers)
+                            val start = System.nanoTime()
+                            try {
+                                java.net.Socket().use { sock ->
+                                    sock.connect(java.net.InetSocketAddress(dialHost, s.port), timeoutMs)
+                                }
+                                out[s.id] = ((System.nanoTime() - start) / 1_000_000).toInt().coerceAtLeast(1)
+                            } catch (_: Exception) {
+                                out[s.id] = null
+                            }
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                            out[s.id] = null
+                        } finally {
+                            val d = swept.incrementAndGet()
+                            try { onSwept?.invoke(d, total) } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }.forEach {
+                try { it.await() } catch (_: Exception) {}
+            }
+        }
+        servers.map { TcpingResult(it.id, out[it.id]) }
     }
 
     suspend fun testLatenciesForProfileReal(

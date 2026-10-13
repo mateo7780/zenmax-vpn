@@ -16,11 +16,17 @@ import com.zenmax.vpn.data.latencyRank
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.withPermit
 
 class ServersViewModel(app: Application) : AndroidViewModel(app) {
     private val db = (app as ZenMaxApplication).database
@@ -273,6 +279,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             try { serverDao.setTesting(listOf(serverId)) } catch (_: Exception) {}
             try {
                 val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
+                // F0 loop-closed: every verdict flows to the crowd reporter
+                // (existing ReportSync — no new reporting code).
+                try {
+                    val card = servers.value.firstOrNull { it.id == serverId }
+                    if (card != null && !card.isFakeInfo() && card.rawUri.isNotBlank()) {
+                        com.zenmax.vpn.cloud.ReportSync.pushLive(ctx, card.profileId, serverId, card.latencyMs ?: 0)
+                        com.zenmax.vpn.cloud.ReportSync.flushLive(ctx)
+                    }
+                } catch (_: Exception) {}
                 if (!ok) {
                     // Card tells dead from unknown: 0 = clean fail (dead),
                     // -2 = timeout (unknown), -1/kept ping = ambiguous.
@@ -387,6 +402,171 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         standby.ensureStandby(activeId, servers.value)
     } catch (_: Exception) {
         null
+    }
+
+    // ── F1 FIND (explicit healthy-server hunt) ──────────────────────
+
+    /** F1 progress: phase tcping|verify, done/total counters. */
+    data class FindProgress(val phase: String, val done: Int, val total: Int)
+
+    /** F1 state: Idle → Running → Done(proven, ping-sorted) / Cancelled / Failed. */
+    sealed interface FindState {
+        data object Idle : FindState
+        data class Running(val progress: FindProgress) : FindState
+        data class Done(val proven: List<Server>) : FindState
+        data object Cancelled : FindState
+        data class Failed(val msg: String) : FindState
+    }
+
+    private val _findState = MutableStateFlow<FindState>(FindState.Idle)
+    val findState: StateFlow<FindState> = _findState
+    private var findJob: Job? = null
+    fun clearFind() { _findState.value = FindState.Idle }
+    fun cancelFind() {
+        findJob?.cancel()
+        findJob = null
+    }
+
+    /**
+     * F1 `پیدا کردن سرور سالم`: dedupe by dedupeKey (log collapsed), then
+     * verify warm (runs>0, score desc) then cold (tcping order, tcping ALL
+     * with n/N progress first) on 4 parallel verify lanes, until [target]
+     * proven OR [maxAttempts] OR 3 min. Proven = verify ok + proof bytes.
+     * Cancel keeps every score (honest blanks, never fake rows).
+     */
+    fun findHealthy(target: Int = 10, maxAttempts: Int = 40) {
+        if (findJob?.isActive == true) return
+        findJob = viewModelScope.launch(Dispatchers.IO) {
+            _findState.value = FindState.Running(FindProgress("dedupe", 0, 0))
+            val repo = Repository(db, ctx)
+            try {
+                val all = servers.value.filter { !it.isFakeInfo() }
+                if (all.isEmpty()) {
+                    _findState.value = FindState.Failed("سروری نیست — اول اشتراک اضافه کن")
+                    return@launch
+                }
+                // Dedupe first — same config twice is tested once.
+                val seen = LinkedHashSet<String>()
+                val cands = all.filter { seen.add(it.dedupeKey()) }
+                if (cands.size < all.size) {
+                    LogCollector.i("ServersViewModel", "find: dedupe collapsed ${all.size}→${cands.size}")
+                }
+                val warm = cands.filter { it.probeRuns > 0 }
+                    .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
+                val cold = cands.filter { it.probeRuns <= 0 }
+                // COLD: tcping ALL for order (progress n/N, cancellable).
+                var order = warm
+                if (cold.isNotEmpty()) {
+                    val tcp = try {
+                        repo.tcping(cold, onSwept = { d, t ->
+                            _findState.value = FindState.Running(FindProgress("tcp", d, t))
+                        })
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                    val tcpMsById = tcp.associate { it.serverId to it.tcpMs }
+                    val coldOrdered = cold.sortedWith(
+                        compareBy<Server> { if (tcpMsById[it.id] == null) 1 else 0 }
+                            .thenBy { tcpMsById[it.id] ?: Int.MAX_VALUE }
+                            .thenBy { it.id }
+                    )
+                    order = warm + coldOrdered
+                }
+                // Verify top slice on 4 parallel lanes to target/attempts/3min.
+                val deadlineMs = System.currentTimeMillis() + 180_000
+                val proven = java.util.concurrent.CopyOnWriteArrayList<Server>()
+                val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+                val slots = kotlinx.coroutines.sync.Semaphore(4)
+                val app = ctx
+                kotlinx.coroutines.supervisorScope {
+                    for (s in order) {
+                        if (proven.size >= target) break
+                        if (attempts.get() >= maxAttempts) break
+                        if (System.currentTimeMillis() > deadlineMs) break
+                        ensureActive()
+                        attempts.incrementAndGet()
+                        launch {
+                            slots.withPermit {
+                                try {
+                                    ensureActive()
+                                    val (ok, bytes) = repo.verifyAndProof(s.id)
+                                    try {
+                                        val after = repo.getServer(s.id)
+                                        val lat = after?.latencyMs ?: 0
+                                        com.zenmax.vpn.cloud.ReportSync.pushLive(app, s.profileId, s.id, lat)
+                                    } catch (_: Exception) {}
+                                    if (ok && bytes > 0) {
+                                        repo.getServer(s.id)?.let { proven.add(it) }
+                                    }
+                                    val p = FindProgress("verify", proven.size.coerceAtMost(target), target)
+                                    _findState.value = FindState.Running(p)
+                                } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+                try { com.zenmax.vpn.cloud.ReportSync.flushLive(app) } catch (_: Exception) {}
+                val sorted = proven.sortedBy { it.latencyMs ?: Int.MAX_VALUE }
+                LogCollector.i(
+                    "ServersViewModel",
+                    "find done: ${sorted.size}/$target proven (${attempts.get()} attempts)"
+                )
+                _findState.value = FindState.Done(sorted)
+            } catch (e: CancellationException) {
+                try { com.zenmax.vpn.cloud.ReportSync.flushLive(ctx) } catch (_: Exception) {}
+                LogCollector.i("ServersViewModel", "find cancelled — scores kept, blanks honest")
+                _findState.value = FindState.Cancelled
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "find failed: ${e.message}")
+                _findState.value = FindState.Failed("جستجو ناموفق بود — دوباره تلاش کن")
+            } finally {
+                findJob = null
+            }
+        }
+    }
+
+    // ── F3 DEATH suggestion (passive observation → explicit tap) ────
+
+    /** F3 suggestion: dead tunnel + best-by-score replacement candidate. */
+    data class DeathSuggest(val deadId: Long, val deadName: String, val bestId: Long, val bestName: String)
+
+    private val _deathSuggest = MutableStateFlow<DeathSuggest?>(null)
+    val deathSuggest: StateFlow<DeathSuggest?> = _deathSuggest
+    fun clearDeathSuggest() { _deathSuggest.value = null }
+
+    /** Publish an F3 suggestion (Navigation watchdog owns the verdict). */
+    fun suggestDeathSwitch(deadId: Long, deadName: String, best: Server) {
+        _deathSuggest.value = DeathSuggest(deadId, deadName, best.id, best.name.ifEmpty { best.host })
+        LogCollector.w("ServersViewModel", "suggest: $deadName dead — switch to ${best.name}? (tap to verify+reload)")
+    }
+
+    /**
+     * F3 tap `[تعویض]`: verify the candidate ON DEMAND on the isolated
+     * lane (~3s); pass → reload-in-place via the connected switch path;
+     * fail → honest message, tunnel untouched.
+     */
+    fun confirmDeathSwitch() {
+        val sug = _deathSuggest.value ?: return
+        _deathSuggest.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val ok = try { verifyAndScore(sug.bestId) } catch (_: Exception) { false }
+                if (!ok) {
+                    _switchMessage.value = "تست ناموفق بود — تعویض نشد"
+                    LogCollector.w("ServersViewModel", "suggest tap: ${sug.bestName} failed on-demand verify — staying")
+                    return@launch
+                }
+                val row = try { serverDao.getById(sug.bestId) } catch (_: Exception) { null }
+                if (row == null) {
+                    _switchMessage.value = "سرور یافت نشد"
+                    return@launch
+                }
+                val auto = try { com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx) } catch (_: Exception) { false }
+                LogCollector.w("ServersViewModel", "suggest tap: verified ${row.name} — reloading in place")
+                selectServer(row, isAuto = auto, isUserTap = true)
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "suggest tap failed: ${e.message}")
+                _switchMessage.value = "تعویض ناموفق بود"
+            }
+        }
     }
 
     companion object {

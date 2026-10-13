@@ -17,6 +17,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -88,6 +91,8 @@ fun HomeScreen(
                 is HomeEvent.Toast -> Toast.makeText(ctx, e.msg, Toast.LENGTH_LONG).show()
                 HomeEvent.GoServers -> onNavigateToServers()
                 HomeEvent.GoProfiles -> onNavigateToProfiles()
+                // F2: nothing fresh — open the explicit FIND sheet, never blind.
+                HomeEvent.OpenFind -> { findTarget = 10; serversVm.clearFind(); showFind = true }
             }
         }
     }
@@ -98,6 +103,12 @@ fun HomeScreen(
             profilesVm.clearProbeError()
         }
     }
+    // F1/F0 sheets + explicit FIND entry.
+    val findState by serversVm.findState.collectAsState()
+    val fetchState by profilesVm.fetchState.collectAsState()
+    var showFind by remember { mutableStateOf(false) }
+    var showFetch by remember { mutableStateOf(false) }
+    var findTarget by remember { mutableStateOf(10) }
     // Tunnel landed: release any connect-pending fill join.
     LaunchedEffect(st.liveTunnel) { if (st.liveTunnel) homeVm.onTunnelLive() }
     // Fill settled while still down (not connecting): report once.
@@ -175,10 +186,38 @@ fun HomeScreen(
         onUseFastest = { homeVm.useFastestInstead()?.let { connectTarget(it) } },
         onConfirmManual = { homeVm.confirmManualConnect()?.let { connectTarget(it) } },
         onDismissManual = { homeVm.dismissManualConfirm() },
+        onFind = { findTarget = 10; serversVm.clearFind(); showFind = true },
+        onFetch = { showFetch = true; profilesVm.fetchServers() },
         showDetails = showDetails,
         onToggleDetails = { showDetails = !showDetails },
         onDismissDetails = { showDetails = false },
     )
+    // F1 sheet (explicit healthy hunt).
+    if (showFind) {
+        FindSheet(
+            state = findState,
+            target = findTarget,
+            onTargetChange = { findTarget = it },
+            onStart = { serversVm.findHealthy(findTarget) },
+            onCancel = { serversVm.cancelFind() },
+            onPick = { s -> showFind = false; serversVm.clearFind(); connectTarget(s) },
+            onTest = { id -> serversVm.testSingleServer(id) },
+            onDismiss = {
+                if (findState is ServersViewModel.FindState.Running) serversVm.cancelFind()
+                showFind = false
+            },
+        )
+    }
+    // F0 sheet (explicit cloud refresh + pick).
+    if (showFetch) {
+        FetchSheet(
+            state = fetchState,
+            onRetry = { profilesVm.fetchServers() },
+            onPick = { s -> showFetch = false; profilesVm.clearFetch(); connectTarget(s) },
+            onTest = { id -> serversVm.testSingleServer(id) },
+            onDismiss = { showFetch = false },
+        )
+    }
 }
 
 /** Pure renderer: everything comes from [HomeUiState], no ViewModel reads. */
@@ -197,6 +236,8 @@ fun HomeContent(
     onUseFastest: () -> Unit = {},
     onConfirmManual: () -> Unit = {},
     onDismissManual: () -> Unit = {},
+    onFind: () -> Unit = {},
+    onFetch: () -> Unit = {},
     showDetails: Boolean = false,
     onToggleDetails: () -> Unit = {},
     onDismissDetails: () -> Unit = {},
@@ -283,6 +324,15 @@ fun HomeContent(
         }
         ServerHeroCard(server = st.server, hasServers = st.hasServers, onTap = onServerTap, onTestPing = onTestPing)
         Spacer(Modifier.height(8.dp))
+        // F1/F0 explicit flows (Sec B): find healthy / fetch servers.
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onFind, modifier = Modifier.weight(1f)) {
+                Text("پیدا کردن سرور سالم", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(onClick = onFetch, modifier = Modifier.weight(1f)) {
+                Text("دریافت سرورها", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         // Secondary switch row, live-tunnel only; spacer keeps height.
         Box(modifier = Modifier.fillMaxWidth().height(SWITCH_H), contentAlignment = Alignment.Center) {
             if (live && st.switchTargetName != null) {
@@ -587,6 +637,176 @@ private fun galleryBase(tunnel: VpnViewModel.VpnState) = HomeUiState(
     switchTargetName = "سرور نمونه فنلاند", hasServers = true,
     quotaMax = 100L * 1073741824, quotaRemain = 62L * 1073741824, quotaDays = 18
 )
+
+// ── F1/F0 sheets (Sec B explicit flows) ─────────────────────────
+
+/** F1 sheet: count selector + progress + proven list (#1 `پیشنهاد`), tap connects. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FindSheet(
+    state: ServersViewModel.FindState,
+    target: Int,
+    onTargetChange: (Int) -> Unit,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onPick: (Server) -> Unit,
+    onTest: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("پیدا کردن سرور سالم", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            // Count selector (default 10).
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(5, 10, 15, 20, 30, 50).forEach { n ->
+                    FilterChip(
+                        selected = target == n,
+                        onClick = { onTargetChange(n) },
+                        label = { Text("$n") },
+                        enabled = state is ServersViewModel.FindState.Idle ||
+                            state is ServersViewModel.FindState.Done ||
+                            state is ServersViewModel.FindState.Cancelled ||
+                            state is ServersViewModel.FindState.Failed
+                    )
+                }
+            }
+            when (state) {
+                is ServersViewModel.FindState.Idle -> {
+                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("شروع جستجو") }
+                }
+                is ServersViewModel.FindState.Running -> {
+                    val p = state.progress
+                    Text(
+                        if (p.phase == "tcp") "تست TCP ‏${p.done}/${p.total}…"
+                        else "تأیید ${p.done}/${p.total}…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("لغو") }
+                }
+                is ServersViewModel.FindState.Done -> {
+                    Text(
+                        if (state.proven.isEmpty()) "سرور سالمی پیدا نشد"
+                        else "${state.proven.size} سرور سالم پیدا شد",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(state.proven) { idx, s ->
+                            Column {
+                                if (idx == 0) {
+                                    Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("پیشنهاد") }
+                                    Spacer(Modifier.height(4.dp))
+                                }
+                                ServerRow(
+                                    s = s, stableNumber = idx + 1, isSpinning = s.isTesting,
+                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("جستجوی دوباره") }
+                }
+                is ServersViewModel.FindState.Cancelled -> {
+                    Text("لغو شد — امتیازها حفظ شد", style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("جستجوی دوباره") }
+                }
+                is ServersViewModel.FindState.Failed -> {
+                    Text(state.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("تلاش دوباره") }
+                }
+            }
+        }
+    }
+}
+
+/** F0 sheet: proven section + K=3 explore section, tap connects. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FetchSheet(
+    state: ProfilesViewModel.FetchState,
+    onRetry: () -> Unit,
+    onPick: (Server) -> Unit,
+    onTest: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("دریافت سرورها", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            when (state) {
+                is ProfilesViewModel.FetchState.Idle,
+                is ProfilesViewModel.FetchState.Running -> {
+                    val label = if (state is ProfilesViewModel.FetchState.Running) state.label else "sync"
+                    Text(if (label == "explore") "آماده‌سازی تازه‌ها…" else "همگام‌سازی اشتراک‌ها…", style = MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is ProfilesViewModel.FetchState.Failed -> {
+                    Text(state.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("تلاش دوباره") }
+                }
+                is ProfilesViewModel.FetchState.Done -> {
+                    val sheet = state.sheet
+                    Text(
+                        "همگام شد: ${sheet.kept} حفظ، ${sheet.added} جدید، ${sheet.removed} حذف",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item(key = "proven-h") {
+                            Text("سالم‌ها (${sheet.proven.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+                        if (sheet.proven.isEmpty()) {
+                            item(key = "proven-empty") {
+                                Text("سرور اثبات‌شده‌ای نیست — «پیدا کردن سرور سالم» را بزن", style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            items(sheet.proven, key = { "p-${it.id}" }) { s ->
+                                ServerRow(
+                                    s = s, stableNumber = 0, isSpinning = s.isTesting,
+                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                )
+                            }
+                        }
+                        item(key = "explore-h") {
+                            Text(
+                                "تازه‌ها — با تست تو امتیاز می‌گیرند",
+                                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (sheet.explore.isEmpty()) {
+                            item(key = "explore-empty") {
+                                Text("تازه‌ای نیست", style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            items(sheet.explore, key = { "e-${it.id}" }) { s ->
+                                ServerRow(
+                                    s = s, stableNumber = 0, isSpinning = s.isTesting,
+                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun HomePreviewGallery() {
