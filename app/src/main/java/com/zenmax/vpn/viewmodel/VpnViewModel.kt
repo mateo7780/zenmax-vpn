@@ -48,7 +48,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     fun clearWatchdogSuspect() { _watchdogSuspect.value = null }
 
     val isConnected: Boolean get() = _state.value is VpnState.Connected
-    val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting || _state.value is VpnState.Switching
+    // Switching is NOT busy for the user: the tunnel is live and Disconnect
+    // must stay tappable (single isBusy def shared with all screens).
+    val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting
 
     @Volatile private var lastActionMs = 0L
     private val debounceMs = 900L
@@ -169,6 +171,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDisconnecting() {
         _state.value = VpnState.Disconnecting
+    }
+
+    /** Back to idle (connect cancelled before the service ever started). */
+    fun setDisconnected() {
+        _state.value = VpnState.Disconnected
     }
 
     override fun onCleared() {

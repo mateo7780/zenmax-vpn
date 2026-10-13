@@ -150,6 +150,16 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probingProfileIds = MutableStateFlow<Set<Long>>(emptySet())
     val probingProfileIds: StateFlow<Set<Long>> = _probingProfileIds
 
+    /**
+     * Connect-pending fill join (Home basket path). Survives rotation and
+     * tab-switch — unlike a composable remember flag — so the button lock +
+     * progress can't be lost mid-probe. Set by Home, cleared when the tunnel
+     * lands, the fill ends, auto turns off, or the user cancels.
+     */
+    private val _isFilling = MutableStateFlow(false)
+    val isFilling: StateFlow<Boolean> = _isFilling.asStateFlow()
+    fun setFilling(v: Boolean) { _isFilling.value = v }
+
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 

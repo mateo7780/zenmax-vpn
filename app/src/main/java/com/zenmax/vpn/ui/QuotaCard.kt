@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zenmax.vpn.cloud.BrainCache
 
@@ -15,35 +16,30 @@ private fun fmtGB(b: Long): String {
 }
 
 /**
- * QuotaCard — remaining volume + days left from the last /api/brain verdict.
- * Advisory only (gate is live at connect). Hidden until the first verdict.
+ * QuotaCard — thin fixed-height quota line under the status.
+ * Same 20dp slot whether the quota is known or not (skeleton Box, never an
+ * early return) so showing up never shifts the layout.
  */
+private val QUOTA_HEIGHT = 20.dp
+
 @Composable
 fun QuotaCard() {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { try { BrainCache.load(ctx) } catch (_: Exception) {} }
     val snap by BrainCache.flow.collectAsState()
-    if (snap.max <= 0) return
-    val remain = (snap.max - snap.used).coerceAtLeast(0)
-    val frac = (snap.used.toDouble() / snap.max.toDouble()).coerceIn(0.0, 1.0).toFloat()
-    val barColor = when {
-        frac >= 1.0 -> MaterialTheme.colorScheme.error
-        frac >= 0.8 || snap.warn -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
-    }
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "حجم باقی‌مانده: ${fmtGB(remain)} از ${fmtGB(snap.max)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text("${snap.daysLeft} روز", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth(), color = barColor)
+    Box(
+        modifier = Modifier.fillMaxWidth().height(QUOTA_HEIGHT),
+        contentAlignment = Alignment.Center
+    ) {
+        if (snap.max > 0) {
+            val remain = (snap.max - snap.used).coerceAtLeast(0)
+            Text(
+                "حجم باقی‌مانده: ${fmtGB(remain)} از ${fmtGB(snap.max)} • ${snap.daysLeft} روز",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
-    Spacer(Modifier.height(12.dp))
 }

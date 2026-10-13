@@ -57,10 +57,15 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * tunnel to the new server without disconnecting (Karing-style) by sending
      * ACTION_SWITCH_SERVER with the surrounding pool. When disconnected, only
      * the DB selection changes (takes effect on next connect).
+     *
+     * @param isAuto auto's own switch — keeps Auto ON.
+     * @param isUserTap explicit user tap (defaults to !isAuto). An auto-ON
+     * user switch keeps Auto ON but still stamps the manual-tap cooldown so
+     * the watchdog doesn't instantly override the user's pick.
      */
-    fun selectServer(server: Server, isAuto: Boolean = false) {
+    fun selectServer(server: Server, isAuto: Boolean = false, isUserTap: Boolean = !isAuto) {
         lastManualSelectMs = System.currentTimeMillis()
-        if (!isAuto) lastManualTapMs = lastManualSelectMs
+        if (isUserTap) lastManualTapMs = lastManualSelectMs
         val autoOffNotice: String? = if (!isAuto) {
             // Only manual taps disable Auto — auto's own switches keep Auto ON.
             // Announced (not silent): user must know why Auto went off.
@@ -263,7 +268,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun toVpnServer(s: Server): SingBoxManager.VpnServer {
+    /** Server -> engine descriptor (shared with Home connect path). */
+    fun toVpnServer(s: Server): SingBoxManager.VpnServer {
         val proto = when (s.normalizedProtocol.lowercase()) {
             "vless" -> SingBoxManager.Protocol.VLESS
             "vmess" -> SingBoxManager.Protocol.VMESS
