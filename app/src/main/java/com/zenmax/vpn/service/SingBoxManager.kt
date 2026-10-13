@@ -231,6 +231,12 @@ class SingBoxManager(private val context: Context) {
         allServers: List<VpnServer> = emptyList(),
         enableDpiBypass: Boolean = false,
         dnsProvider: DnsBootstrap.Provider = DnsBootstrap.CLOUDFLARE,
+        // Pool contract (failover ownership): Auto OFF = single-member config,
+        // no urltest group — the user's manual pick must stick, the core gets
+        // nowhere to switch to. Auto ON = urltest group as before (core owns
+        // instant in-pool failover, app owns pool membership). No death
+        // detection here — composition only.
+        autoPool: Boolean = true,
     ): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
@@ -332,7 +338,10 @@ class SingBoxManager(private val context: Context) {
 
         // Outbounds: proxy (+ optional Karing-style urltest pool) + direct + block.
         config.put("outbounds", JSONArray().apply {
-            val pool = allServers.ifEmpty { listOf(server) }
+            val pool = if (autoPool) allServers.ifEmpty { listOf(server) } else listOf(server)
+            if (!autoPool && allServers.size > 1) {
+                LogCollector.i(TAG, "Manual mode — single-member config (pool of ${allServers.size} suppressed, no urltest)")
+            }
             if (pool.size > 1) {
                 // Karing/mihomo model: the LIVE config carries a urltest group.
                 // The core health-checks members on `interval` and sends traffic

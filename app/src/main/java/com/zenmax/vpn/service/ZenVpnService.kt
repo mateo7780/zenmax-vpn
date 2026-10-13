@@ -224,10 +224,15 @@ class ZenVpnService : VpnService() {
                 val resolvedPool = coroutineScope {
                     pool.map { s -> async { resolveVpn(s) } }.awaitAll()
                 }
-                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, resolvedPool, flags.enableDpiBypass, dnsProv)
+                // Pool contract: Auto OFF = single-member config (no urltest),
+                // even if the intent carried a stale pool.
+                val autoOn = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
+                val effPool = if (autoOn) resolvedPool else emptyList()
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = autoOn)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
+                TunnelProbeBridge.attach(singBoxManager!!.currentRunner())
 
                 launch(Dispatchers.Main) {
                     updateNotification("Connected — ${notifyLabel(targetServer)}")
@@ -320,6 +325,7 @@ class ZenVpnService : VpnService() {
         stopWatchdog()
         try {
             singBoxManager?.runnerStopBlocking()
+            TunnelProbeBridge.attach(null)
         } catch (e: Exception) {
             Log.e(TAG, "stopVpnSync error", e)
             LogCollector.e(TAG, "stopVpnSync error: ${e.message}")
@@ -328,6 +334,8 @@ class ZenVpnService : VpnService() {
 
     private suspend fun stopEngine() {
         try { singBoxManager?.stop() } catch (e: Exception) { Log.e(TAG, "stop sing-box", e) }
+        try { TunnelProbeBridge.detach(singBoxManager?.currentRunner()) } catch (_: Exception) {}
+        TunnelProbeBridge.attach(null)
     }
 
     // ------------------------------------------------------------------
@@ -394,7 +402,8 @@ class ZenVpnService : VpnService() {
                     val config = singBoxManager!!.generateConfig(
                         resolveSw(server), flags.enableFragment,
                         coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() },
-                        flags.enableDpiBypass, dnsProvSw)
+                        flags.enableDpiBypass, dnsProvSw,
+                        autoPool = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true })
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
                         if (pool.isNotEmpty()) currentPool = pool
@@ -449,15 +458,93 @@ class ZenVpnService : VpnService() {
     private var sentUp = -1L
     private var sentDown = -1L
 
+    // ── Push-based death detection (3-5s) ─────────────────────────────
+    // The legacy 15s-pull watchdog below stays as fallback. This collector
+    // listens to the core's PUSHED connStats/status instead of pulling:
+    // a death wave (fast-dying connections) inside a 5s window = suspect
+    // in seconds, not a minute. Frozen totals WITHOUT a wave = idle user,
+    // never suspect, no log spam. Shared 90s cooldown across both paths.
+    private var pushJob: Job? = null
+    @Volatile private var lastSuspectMs = 0L
+    @Volatile private var pushLastMoveMs = 0L
+    private data class ConnSample(val t: Long, val failed: Long, val closed: Long, val bytes: Long)
+
+    /**
+     * Shared suspect gate (push + legacy fallback). 90s cooldown: at most
+     * one suspect per window, so a flapping tunnel can't spam chains.
+     * Same broadcast as before — Navigation needs no change to listen.
+     */
+    private fun emitSuspect(src: String, detail: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastSuspectMs < 90_000) return false
+        lastSuspectMs = now
+        LogCollector.w(TAG, "Suspect ($src): $detail — broadcast watchdog_suspect")
+        broadcastStatus("watchdog_suspect", "")
+        return true
+    }
+
+    private fun startPushCollector() {
+        pushJob?.cancel()
+        pushJob = serviceScope.launch(Dispatchers.IO) {
+            val mgr = singBoxManager ?: return@launch
+            if (mgr.isRunning() != true) return@launch
+            val runner = mgr.currentRunner() ?: return@launch
+            LogCollector.i(TAG, "PushCollector live — 5s death-wave window")
+            // Traffic-movement tracker: any totals change = the tunnel carried
+            // traffic at least once (distinguishes dead from idle).
+            launch {
+                var lastUp = -1L
+                var lastDown = -1L
+                try {
+                    runner.status.collect { st ->
+                        if (st == null) return@collect
+                        if (lastUp >= 0 && (st.upTotal != lastUp || st.downTotal != lastDown)) {
+                            pushLastMoveMs = System.currentTimeMillis()
+                        }
+                        lastUp = st.upTotal
+                        lastDown = st.downTotal
+                    }
+                } catch (_: Exception) { }
+            }
+            // Death-wave tracker: deltas inside a rolling 5s window.
+            val window = ArrayDeque<ConnSample>()
+            try {
+                runner.connStats.collect { cs ->
+                    if (cs == null) return@collect
+                    val now = System.currentTimeMillis()
+                    window.addLast(ConnSample(now, cs.failedFast, cs.closed, cs.bytes))
+                    while (window.isNotEmpty() && now - window.first().t > 5_000) window.removeFirst()
+                    if (window.size < 2) return@collect
+                    val first = window.first()
+                    val dFailed = cs.failedFast - first.failed
+                    val dClosed = cs.closed - first.closed
+                    val dBytes = cs.bytes - first.bytes
+                    // Conservative anti-flap gate (ALL required):
+                    //  - a real wave: >=4 fast deaths, or >=8 closes with ~0 bytes
+                    //    (a single fail is NEVER enough)
+                    //  - the tunnel had traffic before (or is still young —
+                    //    stillborn tunnels never moved anything yet)
+                    // Frozen totals alone (no wave) = idle, hands off.
+                    val wave = dFailed >= 4 || (dClosed >= 8 && dBytes <= 8_192)
+                    if (!wave) return@collect
+                    val tunnelYoung = now - tunnelBornMs < 180_000
+                    if (pushLastMoveMs == 0L && !tunnelYoung) return@collect
+                    emitSuspect("push", "death wave failedΔ=$dFailed closedΔ=$dClosed bytesΔ=$dBytes")
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
     /** Started after every successful connect; stopped with the tunnel. */
     private fun startWatchdog() {
         watchdogJob?.cancel()
         tunnelBornMs = System.currentTimeMillis()
+        pushLastMoveMs = 0L
+        startPushCollector()
         watchdogJob = serviceScope.launch(Dispatchers.IO) {
             var lastUp = -1L
             var lastDown = -1L
             var lastMoveMs = 0L
-            var suspectSentMs = 0L
             var loggedAvail: Boolean? = null
             var prevFailedFast = -1L
             var prevClosed = -1L
@@ -530,13 +617,8 @@ class ZenVpnService : VpnService() {
                             val dFailed = cs.failedFast - prevFailedFast
                             val dClosed = cs.closed - prevClosed
                             val dBytes = cs.bytes - prevConnBytes
-                            val nowW = System.currentTimeMillis()
-                            if ((dFailed >= 5 || (dClosed >= 10 && dBytes <= 0)) &&
-                                nowW - suspectSentMs > 600_000
-                            ) {
-                                suspectSentMs = nowW
-                                LogCollector.w(TAG, "Watchdog: death wave (fast=$dFailed closed=$dClosed bytes=$dBytes) — suspect dead tunnel")
-                                broadcastStatus("watchdog_suspect", "")
+                            if (dFailed >= 5 || (dClosed >= 10 && dBytes <= 0)) {
+                                emitSuspect("watchdog-wave", "death wave (fast=$dFailed closed=$dClosed bytes=$dBytes)")
                             }
                         }
                         prevFailedFast = cs.failedFast
@@ -555,10 +637,8 @@ class ZenVpnService : VpnService() {
                 }
                 // Frozen. Never had traffic = idle user, not a dead tunnel.
                 if (lastMoveMs == 0L) continue
-                if (now - lastMoveMs > 45_000 && now - suspectSentMs > 600_000) {
-                    suspectSentMs = now
-                    LogCollector.w(TAG, "Watchdog: totals frozen ${now - lastMoveMs}ms — suspect dead tunnel")
-                    broadcastStatus("watchdog_suspect", "")
+                if (now - lastMoveMs > 45_000) {
+                    emitSuspect("watchdog-freeze", "totals frozen ${now - lastMoveMs}ms")
                 }
             }
         }
@@ -567,6 +647,8 @@ class ZenVpnService : VpnService() {
     private fun stopWatchdog() {
         try { watchdogJob?.cancel() } catch (_: Exception) {}
         watchdogJob = null
+        try { pushJob?.cancel() } catch (_: Exception) {}
+        pushJob = null
     }
 
     private fun broadcastStatus(status: String, message: String) {

@@ -255,6 +255,41 @@ class LibboxRunner(
     }
 
     /**
+     * Live health snapshot of the `proxy` group, measured by the core itself.
+     *
+     * Runs on the caller's coroutine (the live tunnel's context — never a new
+     * core, never a bulk slot, never throws). Triggers one core-side url-test
+     * of the `proxy` group and returns the pushed outbounds + selectedTag
+     * snapshot, waiting at most ~1s for the push callbacks to land.
+     *
+     * Failure (tunnel not live, client down, timeout) = caller falls back to
+     * the isolated verify lane — never guess, always verify.
+     */
+    data class ProxyHealth(val outbounds: List<OutboundInfo>, val selectedTag: String?)
+
+    suspend fun refreshProxyHealth(): Result<ProxyHealth> {
+        val client = commandClient
+        if (client == null || !commandClientConnected || !running.get()) {
+            return Result.failure(IllegalStateException("tunnel not live"))
+        }
+        return try {
+            val snap = kotlinx.coroutines.withTimeoutOrNull(1_000) {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        client.urlTest("proxy")
+                    }
+                } catch (_: Exception) { /* urlTest throw = still return last snapshot */ }
+                // Let the writeOutbounds/writeGroups pushes land.
+                try { kotlinx.coroutines.delay(250) } catch (_: Exception) {}
+                ProxyHealth(_outbounds.value.toList(), _selectedTag.value)
+            }
+            if (snap == null) Result.failure(java.util.concurrent.TimeoutException("proxy health timeout"))
+            else Result.success(snap)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    /**
      * Hot-swap: switch the selected member of a selector group WITHOUT
      * restarting the tunnel (Karing-style node switch). No-op failure when
      * the CommandClient is not connected (e.g. engine stopped mid-call).

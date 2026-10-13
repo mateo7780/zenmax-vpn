@@ -204,15 +204,33 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // fun can't launch coroutines itself on this toolchain, so the retry
     // lives in a LaunchedEffect, not inside confirmCurrentAndChain.
     var watchdogRetryNonce by remember { mutableStateOf(0) }
-    // Watchdog: service suspects a dead tunnel (frozen totals) OR periodic
-    // fallback (fork without totals). Confirm cheaply on the selected server
-    // only — dead (card now 0) chains a multi-sub probe; timeout-ambiguous
-    // (card untouched) stands down. A signal blocked by a running fill is
-    // retried once in 15s, never dropped (v1.1.12 lost it and sat 2min on
-    // a dead guess while the fill found healthy servers).
-    suspend fun confirmCurrentAndChain(src: String) {
+    // App-side chain cooldown (90s, mirrors the service gate): one chain per
+    // window, no flap-chains on a flapping tunnel.
+    var lastChainMs by remember { mutableStateOf(0L) }
+    // Watchdog: service suspects a dead tunnel (push death-wave in ~3-5s, or
+    // legacy frozen-totals fallback). Decision order:
+    //  1. core-side fast path — did sing-box already re-pick inside the pool?
+    //     If so, only sync UI, NEVER app-switch over it.
+    //  2. verify the active node on the isolated lane (useVerify). Success or
+    //     timeout-ambiguous = stand down (prefer false negatives). Only a
+    //     clean fail (card latency 0) proceeds.
+    //  3. instant switch to the verified standby (reload in place, ~1s), then
+    //     repair the pool in the background.
+    //  4. full fallback (whole pool dead): chain a multi-sub probe as before.
+    // Manual picks stick: inside MANUAL_COOLDOWN after an explicit user tap,
+    // Auto never overrides.
+    suspend fun confirmCurrentAndChain(src: String, suspectAtMs: Long = 0L) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
+        val nowC = System.currentTimeMillis()
+        if (nowC - lastChainMs < 90_000) {
+            LogCollector.i("Watchdog", "confirm ($src) in cooldown — skip")
+            return
+        }
+        if (nowC - serversVm.lastManualTapMs < ServersViewModel.MANUAL_COOLDOWN_MS) {
+            LogCollector.i("Watchdog", "confirm ($src) skipped — recent manual pick sticks")
+            return
+        }
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
             if (!src.endsWith("-retry")) {
                 LogCollector.i("Watchdog", "confirm ($src) blocked — probe running, retry in 15s")
@@ -222,7 +240,26 @@ fun NavigationRoot(app: ZenMaxApplication) {
             }
             return
         }
+        lastChainMs = nowC
         val cur = servers.firstOrNull { it.isSelected } ?: return
+        // Step 1: core-side fast path (~0.5-1s). Ask the core for ITS health,
+        // then read ITS pick. A changed in-pool pick = the core already
+        // rescued the tunnel — sync UI only, no app switch, done.
+        try {
+            val health = com.zenmax.vpn.service.TunnelProbeBridge.refreshProxyHealth().getOrNull()
+            val liveTag = health?.selectedTag
+                ?: com.zenmax.vpn.service.TunnelProbeBridge.selectedTag()
+            if (liveTag != null && liveTag != serversVm.stableTagOf(cur)) {
+                val picked = servers.firstOrNull { serversVm.stableTagOf(it) == liveTag }
+                if (picked != null) {
+                    val lagS = if (suspectAtMs > 0) (System.currentTimeMillis() - suspectAtMs) / 1000.0 else -1.0
+                    LogCollector.w("Watchdog", "death ${cur.name} -> rescued ${picked.name} by CORE auto (detect-to-notice ${"%.1f".format(lagS)}s, src=$src)")
+                    serversVm.noteCorePick(picked)
+                    return
+                }
+            }
+        } catch (_: Exception) { /* core unreachable — fall through to verify */ }
+        // Step 2: confirm the death on the isolated verify lane (never bulk).
         val ok = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
         if (ok) {
             LogCollector.i("Watchdog", "confirm ($src): ${cur.name} still alive — standing down")
@@ -233,15 +270,29 @@ fun NavigationRoot(app: ZenMaxApplication) {
             LogCollector.i("Watchdog", "confirm ($src): ambiguous (timeout?) — no chain")
             return
         }
-        LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead — chaining probe across subs")
+        // Step 3: clean fail — instant switch to the verified standby
+        // (reload in place, TUN kept, ~1s), pool repair in the background.
+        val t0 = System.currentTimeMillis()
+        val sb = try { serversVm.ensureStandby(cur.id) } catch (_: Exception) { null }
+        if (sb != null) {
+            LogCollector.w("Watchdog", "death ${cur.name} -> standby ${sb.name} (switching in place, src=$src)")
+            serversVm.selectServer(sb, isAuto = true)
+            val base = if (suspectAtMs > 0) suspectAtMs else t0
+            LogCollector.w("Watchdog", "rescued by APP-to-standby ${sb.name} (detect-to-switch ${"%.1f".format((System.currentTimeMillis() - base) / 1000.0)}s, src=$src)")
+            try { profilesVm.ensureCoverage("standby-switch-repair") } catch (_: Exception) {}
+            return
+        }
+        // Step 4: fallback (whole pool dead) — chain a multi-sub probe.
+        LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no standby — chaining probe across subs (fallback-full)")
         val next = profilesVm.nextAutoProfileId() ?: return
         profilesVm.probeProfileServers(next, autoSelectFastest = true, isAuto = true)
     }
     val watchdogSuspect by vpnVm.watchdogSuspect.collectAsState()
     LaunchedEffect(watchdogSuspect) {
         if (watchdogSuspect == null) return@LaunchedEffect
+        val at = watchdogSuspect ?: 0L
         vpnVm.clearWatchdogSuspect()
-        confirmCurrentAndChain("stall")
+        confirmCurrentAndChain("stall", at)
     }
     // Watchdog retry (item 3): a signal blocked by a running fill re-checks
     // once after 15s instead of being lost. The retry drops if still blocked.

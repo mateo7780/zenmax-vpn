@@ -31,6 +31,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     var vpnVm: VpnViewModel? = null
         private set
 
+    /** Ready-verified replacement node (see StandbyManager). */
+    val standby: StandbyManager by lazy { StandbyManager(ctx, this) }
+
     init {
         // Keep all nodes including fakes — fake selected is allowed but its Use button is disabled.
         // No auto-correction here; isolation is via pool exclusion, not DB deletion.
@@ -57,6 +60,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun selectServer(server: Server, isAuto: Boolean = false) {
         lastManualSelectMs = System.currentTimeMillis()
+        if (!isAuto) lastManualTapMs = lastManualSelectMs
         val autoOffNotice: String? = if (!isAuto) {
             // Only manual taps disable Auto — auto's own switches keep Auto ON.
             // Announced (not silent): user must know why Auto went off.
@@ -309,8 +313,46 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile var lastManualSelectMs: Long = 0L
         private set
+    /** Last EXPLICIT user tap (auto switches don't touch this — manual cooldown guard). */
+    @Volatile var lastManualTapMs: Long = 0L
+        private set
     @Volatile var lastSwitchMs: Long = 0L
         private set
+
+    /** Core-side pool tag of [s] — for matching the core's live pick. */
+    fun stableTagOf(s: Server): String = try {
+        SingBoxManager.stableTag(toVpnServer(s))
+    } catch (_: Exception) {
+        ""
+    }
+
+    /**
+     * The core hot-switched inside the pool by itself (urltest re-pick).
+     * Sync the DB selection SILENTLY: no intent, no reload, no Auto change —
+     * the app must never re-switch what the core already switched.
+     */
+    fun noteCorePick(server: Server) {
+        viewModelScope.launch {
+            try {
+                db.withTransaction {
+                    serverDao.clearSelection()
+                    serverDao.selectById(server.id)
+                }
+                standby.invalidate()
+                _switchMessage.value = "سوئیچ خودکار هسته: ${server.name.ifEmpty { server.host }}"
+                LogCollector.i("ServersViewModel", "noteCorePick: DB synced to core pick ${server.name}")
+            } catch (e: Exception) {
+                LogCollector.w("ServersViewModel", "noteCorePick failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Verified standby for [activeId] (see StandbyManager). Never throws. */
+    suspend fun ensureStandby(activeId: Long): Server? = try {
+        standby.ensureStandby(activeId, servers.value)
+    } catch (_: Exception) {
+        null
+    }
 
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
