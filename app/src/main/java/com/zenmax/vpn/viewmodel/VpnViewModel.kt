@@ -57,7 +57,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     /** A3: same-direction anti-double-tap window. Disconnect + connect-cancel
      * are ALWAYS exempt (they never call canAct — the service ignores
      * redundant stops, so double taps are harm-free). */
-    private const val SAME_DIR_DEBOUNCE_MS = 300L
+    private val SAME_DIR_DEBOUNCE_MS = 300L
     /** User taps disconnect here — auto-start stays quiet shortly after. */
     @Volatile var lastUserDisconnectMs = 0L
     /** User taps connect here — an explicit tap overrides the post-disconnect
