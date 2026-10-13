@@ -145,7 +145,7 @@ class SubscriptionParser(
         }
     }
 
-    private class TooLargeException : java.io.IOException("Subscription body exceeds 5MB")}
+    private class TooLargeException : java.io.IOException("Subscription body exceeds 5MB")
 
     // ── Latency ─────────────────────────────────────────────────
 
