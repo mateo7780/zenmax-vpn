@@ -517,7 +517,20 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             // Navigation auto-starts the VPN from it when disconnected.
                             if (isAuto) _autoTarget.value = winner
                         } else if (earlyStands) {
-                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner stands — no republish, no second switch")
+                            // Item B: no-republish assumes a LIVE tunnel (avoids
+                            // a double switch). Tunnel DOWN + standing verified
+                            // winner + nobody auto-starting = silence with a
+                            // healthy basket — republish so the standard
+                            // auto-start flow fires.
+                            val tunnelUpB = try {
+                                com.zenmax.vpn.service.ZenVpnService.isRunning(getApplication())
+                            } catch (_: Exception) { true }
+                            if (!tunnelUpB && isAuto) {
+                                earlyWinner?.let { _autoTarget.value = it }
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: tunnel down — republishing early winner for auto-start")
+                            } else {
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: early winner stands — no republish, no second switch")
+                            }
                         }
                         } // end if (!earlyStands) — early winner keeps its mid-probe publish
                     } catch (e: CancellationException) {
@@ -604,6 +617,36 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 // No chaining — a dead round just ends, next trigger retries later.
                 if (completedOk && isAuto && errored == null && _autoTarget.value == null) {
                     com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fill done on $profileId — single pass, no chain")
+                    // Item G (consumer side of B): tunnel DOWN + auto ON +
+                    // standing results but no target (fast-path keep or an
+                    // early-stands case B missed) — publish the best verified
+                    // so the standard auto-start flow fires within seconds.
+                    try {
+                        val appCtx = getApplication<Application>()
+                        val downG = try {
+                            !com.zenmax.vpn.service.ZenVpnService.isRunning(appCtx)
+                        } catch (_: Exception) { false }
+                        val autoOnG = try {
+                            com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(appCtx)
+                        } catch (_: Exception) { false }
+                        if (downG && autoOnG) {
+                            val nowG = System.currentTimeMillis()
+                            val enabledG = try {
+                                profiles.value.filter { it.isEnabled }.map { it.id }.toSet()
+                            } catch (_: Exception) { emptySet() }
+                            val bestG = repo.getAllServers()
+                                .filter { it.profileId in enabledG && !it.isFakeInfo() && it.isAliveFresh(nowG) }
+                                .sortedWith(
+                                    compareByDescending<com.zenmax.vpn.data.Server> { repo.successRate(it) }
+                                        .thenBy { it.latencyMs }
+                                )
+                                .firstOrNull()
+                            if (bestG != null) {
+                                _autoTarget.value = bestG
+                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto: tunnel down — publishing best verified ${bestG.name} for auto-start")
+                            }
+                        }
+                    } catch (_: Exception) {}
                 }
             }
             }

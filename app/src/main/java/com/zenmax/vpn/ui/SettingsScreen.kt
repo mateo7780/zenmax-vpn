@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import com.zenmax.vpn.BuildConfig
 import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.service.SingBoxManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 object AppSettings {
     const val PREFS = "zenmax_settings"
@@ -82,6 +85,12 @@ object AppSettings {
             .edit().putBoolean(SingBoxManager.KEY_QUIC_ALLOWED, enabled).apply()
     }
 
+    fun isFakeDnsEnabled(ctx: Context): Boolean = SingBoxManager.isFakeDnsEnabled(ctx)
+
+    fun setFakeDnsEnabled(ctx: Context, enabled: Boolean) {
+        SingBoxManager.setFakeDnsEnabled(ctx, enabled)
+    }
+
     fun getDnsProvider(ctx: Context): String = DnsBootstrap.getProviderId(ctx)
     fun setDnsProvider(ctx: Context, id: String) = DnsBootstrap.setProviderId(ctx, id)
     fun getDnsCustomUrl(ctx: Context): String = DnsBootstrap.getCustomUrl(ctx)
@@ -127,6 +136,13 @@ fun SettingsScreen() {
     var dnsCustomUrl by remember { mutableStateOf(AppSettings.getDnsCustomUrl(ctx)) }
     var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
+    var fakeDns by remember { mutableStateOf(AppSettings.isFakeDnsEnabled(ctx)) }
+    // DNS test (5.3): one sample lookup through the ACTIVE system path
+    // (which is the tunnel while VPN is up) + result line. Cancellable.
+    var dnsTestResult by remember { mutableStateOf<String?>(null) }
+    var dnsTesting by remember { mutableStateOf(false) }
+    var dnsTestJob by remember { mutableStateOf<Job?>(null) }
+    val dnsScope = rememberCoroutineScope()
     // Cloud operator row: current fa name + change dialog.
     var showOperatorPicker by remember { mutableStateOf(false) }
     var cloudOpName by remember {
@@ -152,6 +168,7 @@ fun SettingsScreen() {
                 SingBoxManager.KEY_QUIC_ALLOWED -> quicAllowed = AppSettings.isQuicAllowed(ctx)
                 DnsBootstrap.KEY_DNS_PROVIDER -> { dnsProvider = AppSettings.getDnsProvider(ctx); dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx) }
                 DnsBootstrap.KEY_DNS_CUSTOM_URL -> dnsCustomUrl = AppSettings.getDnsCustomUrl(ctx)
+                SingBoxManager.KEY_FAKE_DNS -> fakeDns = AppSettings.isFakeDnsEnabled(ctx)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -461,6 +478,86 @@ fun SettingsScreen() {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            // Fake DNS toggle (5.1/5.2) + in-app DNS test (5.3).
+            Text("Fake DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Fake DNS (مثل v2rayNG)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "جواب واقعی DNS را از اپ‌ها قایم می‌کند و مسمومیت را خنثی می‌کند؛ اگر بانک/پرتال هتل باز نشد خاموش کن. از اتصال بعدی اعمال می‌شود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = fakeDns,
+                            onCheckedChange = {
+                                fakeDns = it
+                                AppSettings.setFakeDnsEnabled(ctx, it)
+                            }
+                        )
+                    }
+                    Divider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("تست DNS", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "یک دامنه نمونه از مسیر فعال می‌پرسد: با تونل روشن از داخل تونل، وگرنه مستقیم (مقایسه).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            dnsTestResult?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Button(onClick = {
+                            if (dnsTesting) {
+                                dnsTestJob?.cancel()
+                                return@Button
+                            }
+                            dnsTesting = true
+                            dnsTestResult = null
+                            dnsTestJob = dnsScope.launch {
+                                try {
+                                    val viaTunnel = try {
+                                        com.zenmax.vpn.service.ZenVpnService.isRunning(ctx)
+                                    } catch (_: Exception) { false }
+                                    val ip = kotlinx.coroutines.withTimeout(5_000) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            okhttp3.Dns.SYSTEM.lookup("www.gstatic.com")
+                                                .firstOrNull { !it.isLoopbackAddress }?.hostAddress
+                                        }
+                                    }
+                                    val verdict = when {
+                                        ip == null -> "پاسخی نیامد"
+                                        ip.startsWith("198.18.") || ip.startsWith("198.19.") ->
+                                            "$ip (FakeDNS فعال است)"
+                                        else -> "$ip (IP واقعی)"
+                                    }
+                                    dnsTestResult = if (viaTunnel) verdict else "بدون تونل (مقایسه): $verdict"
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    dnsTestResult = "لغو شد"
+                                } catch (_: Exception) {
+                                    dnsTestResult = "خطا — ۵ ثانیه گذشت"
+                                } finally {
+                                    dnsTesting = false
+                                }
+                            }
+                        }) { Text(if (dnsTesting) "لغو" else "تست") }
                     }
                 }
             }

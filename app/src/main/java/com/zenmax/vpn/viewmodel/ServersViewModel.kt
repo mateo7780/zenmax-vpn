@@ -141,24 +141,37 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * a Persian message and refuses; the verdict snapshot is cached for the
      * quota indicator.
      */
-    fun connectToServer(server: Server) {
-        val vm = vpnVm ?: return
-        // NOTE: no canAct() here — the only caller (Navigation auto-start)
-        // already consumed the debounce slot; a second consuming check would
-        // always see a fresh slot and deadlock auto-connect. isBusy is a
-        // non-consuming peek: double-tap during Connecting is still blocked.
-        if (vm.isBusy) {
-            LogCollector.w("ServersViewModel", "connect refused — busy")
-            return
-        }
-        // Permission is checked HERE (not by callers): every present and
-        // future start path is covered, never silently skipped.
-        if (android.net.VpnService.prepare(ctx) != null) {
-            LogCollector.i("ServersViewModel", "connect refused — no VPN permission yet")
-            _switchMessage.value = "برای اتصال، مجوز VPN را تأیید کنید"
-            return
-        }
-        viewModelScope.launch {
+    /**
+     * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
+     * as the Home connect button). Permission + busy-state are checked here;
+     * debounce (canAct) lives with the caller.
+     *
+     * Item 2.7: suspending, returns true ONLY when the start intent was
+     * actually sent — the caller consumes the auto-target after success
+     * instead of before the permission/busy checks.
+     *
+     * Brain gate: /api/brain is asked first (fail-open). Explicit deny shows
+     * a Persian message and refuses; the verdict snapshot is cached for the
+     * quota indicator.
+     */
+    suspend fun connectToServer(server: Server): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val vm = vpnVm ?: return@withContext false
+            // NOTE: no canAct() here — the only caller (Navigation auto-start)
+            // already consumed the debounce slot; a second consuming check would
+            // always see a fresh slot and deadlock auto-connect. isBusy is a
+            // non-consuming peek: double-tap during Connecting is still blocked.
+            if (vm.isBusy) {
+                LogCollector.w("ServersViewModel", "connect refused — busy")
+                return@withContext false
+            }
+            // Permission is checked HERE (not by callers): every present and
+            // future start path is covered, never silently skipped.
+            if (android.net.VpnService.prepare(ctx) != null) {
+                LogCollector.i("ServersViewModel", "connect refused — no VPN permission yet")
+                _switchMessage.value = "برای اتصال، مجوز VPN را تأیید کنید"
+                return@withContext false
+            }
             val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
             catch (_: Exception) { null }
             if (verdict != null) {
@@ -168,31 +181,32 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     _switchMessage.value = if (verdict.reason == "blocked")
                         "⛔ دسترسی این دستگاه توسط مدیر قطع شده است"
                     else "اتصال مجاز نیست (${verdict.reason})"
-                    return@launch
+                    return@withContext false
                 }
             }
             vm.setConnecting()
-        try {
-            // Item 3: join the probe teardown before the start intent —
-            // a lingering probe core holds the CommandServer socket.
-            try { profilesVm?.cancelProbeAndJoin() } catch (_: Exception) {}
-            // Auto path carries the same proven pool as the Home button:
-            // live config gets a urltest group -> core-side hot select.
-            val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
-            val pool = if (auto) buildPool(server.id) else emptyList()
-            val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), pool)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(ctx, intent)
-            } else {
-                ctx.startService(intent)
+            try {
+                // Item 3: join the probe teardown before the start intent —
+                // a lingering probe core holds the CommandServer socket.
+                try { profilesVm?.cancelProbeAndJoin() } catch (_: Exception) {}
+                // Auto path carries the same proven pool as the Home button:
+                // live config gets a urltest group -> core-side hot select.
+                val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
+                val pool = if (auto) buildPool(server.id) else emptyList()
+                val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), pool)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(ctx, intent)
+                } else {
+                    ctx.startService(intent)
+                }
+                LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) pool=${pool.size}")
+                true
+            } catch (e: Exception) {
+                LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
+                vm.setFailed(e.message ?: "connect failed")
+                false
             }
-            LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) pool=${pool.size}")
-        } catch (e: Exception) {
-            LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
-            vm.setFailed(e.message ?: "connect failed")
         }
-        } // end brain-gate launch
-    }
 
     /** Quick verify for the connect ladder (~2s, 1 sample). Never throws. */
     suspend fun quickVerify(serverId: Long): Boolean {

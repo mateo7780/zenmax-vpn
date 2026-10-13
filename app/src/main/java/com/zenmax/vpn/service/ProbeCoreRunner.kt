@@ -337,6 +337,19 @@ class ProbeCoreRunner(private val context: Context) {
      * kills a working one. Throws on failure (pool detaches the slot).
      */
     suspend fun attach(config: String) {
+        // Item E: probe cores have no VPN network monitor — without this,
+        // `local` DNS SERVFAILs while the VPN is down and poisons urlTests
+        // toward dead. Seed from the current active network when unset.
+        if (ZenLocalResolver.defaultNetwork == null) {
+            try {
+                val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                    as android.net.ConnectivityManager
+                ZenLocalResolver.defaultNetwork = cm.activeNetwork
+                LogCollector.d(TAG, "defaultNetwork seeded for probe: ${ZenLocalResolver.defaultNetwork}")
+            } catch (e: Exception) {
+                LogCollector.w(TAG, "probe defaultNetwork seed failed: ${e.message}")
+            }
+        }
         if (config == activeConfig && isAlive()) return
         // Drop stale per-config state before (re)load.
         delayMap.clear()
@@ -539,9 +552,21 @@ class ProbeCoreRunner(private val context: Context) {
     private fun buildProbeConfigInternal(targets: List<ProbeTarget>, inboundPort: Int): String {
         val outbounds = JSONArray()
         val probeTags = mutableListOf<String>()
+        // Item D: same skip-bad discipline as the VPN pool path — one bad
+        // node (bad key, bad uuid, unknown fp) must never fail checkConfig
+        // for its whole chunk. Tags only added on success.
         for (t in targets) {
-            outbounds.put(buildOutbound(t))
-            probeTags.add("p${t.serverId}")
+            try {
+                outbounds.put(buildOutbound(t))
+                probeTags.add("p${t.serverId}")
+            } catch (e: Exception) {
+                LogCollector.w(TAG, "Probe skips bad node ${t.serverId} (${t.name}): ${e.message}")
+            }
+        }
+        // All-invalid chunk: fail loudly here (per-chunk catch isolates the
+        // run) instead of a cryptic empty-group checkConfig failure.
+        if (probeTags.isEmpty()) {
+            throw IllegalStateException("Probe chunk: all ${targets.size} nodes invalid, skipped")
         }
         // urltest group that wraps all probe outbounds — this is what urlTest() actually tests.
         // Without it, calling urlTest on a single vmess/vless outbound has no URL to fetch

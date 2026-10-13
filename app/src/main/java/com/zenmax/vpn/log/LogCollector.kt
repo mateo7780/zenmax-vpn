@@ -120,7 +120,19 @@ object LogCollector {
         "dns: lookup succeed",
         "strategy rejected",
         "dns: match",
+        // 5.3: FakeIP mapping lines visible in debug (proof the toggle
+        // does something); release still filters them.
+        "found fakeip domain",
     )
+
+    /** FakeIP mappings seen (any build). Reset per connect, drained at stop. */
+    @Volatile private var fakeipHits = 0
+    fun resetFakeipHits() { fakeipHits = 0 }
+    fun drainFakeipHits(): Int {
+        val n = fakeipHits
+        fakeipHits = 0
+        return n
+    }
 
     private val SPAM_SUBSTRINGS = listOf(
         "connection download closed",
@@ -133,7 +145,6 @@ object LogCollector {
         "pre-match",
         "found user id",
         "found package name",
-        "found fakeip domain",
         "inbound connection from",
         "inbound connection to",
         "unavailable:",
@@ -142,6 +153,16 @@ object LogCollector {
     private fun add(level: String, tag: String, msg: String) {
         val entry = Entry(time = sdf.format(Date()), tag = tag, level = level, message = msg)
         try { Log.println(if (level == "E") Log.ERROR else Log.INFO, tag, msg) } catch (_: Exception) {}
+        // 5.3: count mappings even when the line itself is filtered.
+        if (msg.contains("found fakeip domain")) {
+            val n = ++fakeipHits
+            if (DNS_DEBUG && n % 50 == 0) {
+                val summary = Entry(time = entry.time, tag = "FakeDNS", level = "D", message = "mappings so far: $n")
+                entries.add(summary)
+                while (entries.size > MAX_ENTRIES) entries.removeAt(0)
+                writeFileAsync(summary.format() + "\n")
+            }
+        }
         if (level == "D" && (msg.startsWith("findConnectionOwner:") || isLogSpam(level, msg))) return
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)

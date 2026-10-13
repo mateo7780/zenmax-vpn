@@ -233,6 +233,17 @@ class SubscriptionParser(
             val rawTag = o.optString("ps", "$host:$port").ifEmpty { "$host:$port" }
             val rawDecoded = if (rawTag.contains("%")) decodeTag(rawTag) else rawTag
             val tag = sanitizeTag(rawDecoded, "$host:$port")
+            // Item D: same chunk-killer guard as vless (reality keys).
+            val vmessPk = sanitizeRealityKey(o.optString("pbk", ""))
+            val vmessSid = o.optString("sid", "").ifEmpty { null }
+            if (!validRealityKey(vmessPk)) {
+                LogCollector.w("SubscriptionParser", "Dropping vmess $host:$port — bad reality public_key")
+                return null
+            }
+            if (!validHexId(vmessSid)) {
+                LogCollector.w("SubscriptionParser", "Dropping vmess $host:$port — bad reality short_id")
+                return null
+            }
             Server(
                 protocol = Server.PROTOCOL_VMESS,
                 name = tag,
@@ -248,8 +259,8 @@ class SubscriptionParser(
                 sni = o.optString("sni", "").ifEmpty { o.optString("host", "").ifEmpty { null } },
                 alpn = o.optString("alpn", "").ifEmpty { null },
                 fingerprint = o.optString("fp", "").ifEmpty { null },
-                publicKey = sanitizeRealityKey(o.optString("pbk", "")),
-                shortId = o.optString("sid", "").ifEmpty { null },
+                publicKey = vmessPk,
+                shortId = vmessSid,
                 spiderX = o.optString("spx", "").ifEmpty { null },
                 rawUri = uri
             )
@@ -270,6 +281,18 @@ class SubscriptionParser(
             if (uuid.isEmpty() || hostPort.isEmpty()) return null
             val (host, port) = splitHostPort(hostPort, 443) ?: return null
             val params = parseQuery(queryPart)
+            // Item D: undecodable reality keys kill the whole chunk at
+            // checkConfig — drop this node here with a log instead.
+            val vlessPk = sanitizeRealityKey(params["pbk"])
+            val vlessSid = params["sid"]
+            if (!validRealityKey(vlessPk)) {
+                LogCollector.w("SubscriptionParser", "Dropping vless $host:$port — bad reality public_key")
+                return null
+            }
+            if (!validHexId(vlessSid)) {
+                LogCollector.w("SubscriptionParser", "Dropping vless $host:$port — bad reality short_id")
+                return null
+            }
 
             Server(
                 protocol = Server.PROTOCOL_VLESS,
@@ -281,8 +304,8 @@ class SubscriptionParser(
                 security = params["security"],
                 sni = params["sni"],
                 fingerprint = params["fp"],
-                publicKey = sanitizeRealityKey(params["pbk"]),
-                shortId = params["sid"],
+                publicKey = vlessPk,
+                shortId = vlessSid,
                 spiderX = params["spx"],
                 flow = params["flow"],
                 encryption = params["encryption"],
@@ -532,6 +555,28 @@ class SubscriptionParser(
         } catch (_: Exception) {
             rawTag
         }
+    }
+
+    /**
+     * Item D: keys that sing-box decodes STRICTLY (reality public_key as
+     * base64, short_id as hex) must be valid HERE. One undecodable key fails
+     * checkConfig for the WHOLE chunk (10 servers lost with `decode key`
+     * errors). Invalid -> drop the NODE with a log, never emit it.
+     */
+    private fun validRealityKey(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return true // absent = plain TLS path
+        return try {
+            Base64.decode(raw.trim(), Base64.DEFAULT)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun validHexId(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return true
+        val t = raw.trim()
+        return t.isNotEmpty() && t.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
     }
 
     /**

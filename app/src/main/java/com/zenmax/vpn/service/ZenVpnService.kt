@@ -91,6 +91,13 @@ class ZenVpnService : VpnService() {
             false
         }
 
+        /** Shared suspect-gate window (3.4): ONE constant — push collector +
+         * legacy watchdog share lastSuspectMs through emitSuspect(). Never
+         * duplicate this literal elsewhere. */
+        const val SUSPECT_COOLDOWN_MS = 90_000L
+        /** Idle windows for the idle-check probe (3.2). */
+        const val IDLE_FREEZE_MS = 180_000L
+
         /** Hot-swap intent: switch the LIVE tunnel to [server] without disconnecting. */
         fun switchServerIntent(
             context: android.content.Context,
@@ -230,19 +237,20 @@ class ZenVpnService : VpnService() {
                 // DoH bootstrap + tunnel DNS provider (fail-open; cached).
                 val dnsProv = DnsBootstrap.tunnelProvider(this@ZenVpnService)
                 val dialProvs = listOf(dnsProv)
+                // Item A revision: tiered, NEVER fail-closed. doh_ok /
+                // tainted / passthrough counted per connect below.
+                val tierCounts = mutableMapOf<DnsBootstrap.DnsTier, Int>()
                 suspend fun resolveVpn(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer {
                     if (DnsBootstrap.isIpLiteral(s.address)) return s
-                    // A6: strict — total DoH failure aborts the connect with a
-                    // clear message. A poisonable hostname must never reach
-                    // sing-box's system-DNS fallback silently.
-                    val ip = DnsBootstrap.resolveHostStrict(s.address, dialProvs)
-                        ?: throw java.io.IOException("DNS bootstrap failed for ${s.address} — all DoH providers unreachable, connect aborted (not falling back to poisonable system DNS)")
-                    return s.copy(address = ip)
+                    val r = DnsBootstrap.resolveHostTiered(s.address, dialProvs, this@ZenVpnService)
+                    tierCounts[r.tier] = (tierCounts[r.tier] ?: 0) + 1
+                    return s.copy(address = r.address)
                 }
                 val resolvedTarget = resolveVpn(targetServer)
                 val resolvedPool = coroutineScope {
                     pool.map { s -> async { resolveVpn(s) } }.awaitAll()
                 }
+                LogCollector.i(TAG, "bootstrap tiers: doh_ok=${tierCounts[DnsBootstrap.DnsTier.DOH_OK] ?: 0} tainted=${tierCounts[DnsBootstrap.DnsTier.SYSTEM_TAINTED] ?: 0} passthrough=${tierCounts[DnsBootstrap.DnsTier.PASSTHROUGH] ?: 0}")
                 // Pool contract: Auto OFF = single-member config (no urltest),
                 // even if the intent carried a stale pool.
                 val autoOn = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
@@ -252,11 +260,13 @@ class ZenVpnService : VpnService() {
                 // so matching them against unresolved intent hostnames could
                 // never hit and the notification stuck on the launch server.
                 currentPool = listOf(resolvedTarget) + effPool
-                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = autoOn)
+                val fakeIp = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = autoOn, enableFakeIp = fakeIp)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
                 TunnelProbeBridge.attach(singBoxManager!!.currentRunner())
+                LogCollector.resetFakeipHits()
 
                 launch(Dispatchers.Main) {
                     updateNotification("Connected — ${notifyLabel(targetServer)}")
@@ -358,6 +368,10 @@ class ZenVpnService : VpnService() {
 
     private suspend fun stopEngine() {
         try { singBoxManager?.stop() } catch (e: Exception) { Log.e(TAG, "stop sing-box", e) }
+        try {
+            val mappings = LogCollector.drainFakeipHits()
+            if (mappings > 0) LogCollector.i(TAG, "FakeDNS mappings this session: $mappings")
+        } catch (_: Exception) {}
         try { TunnelProbeBridge.detach(singBoxManager?.currentRunner()) } catch (_: Exception) {}
         TunnelProbeBridge.attach(null)
     }
@@ -420,18 +434,21 @@ class ZenVpnService : VpnService() {
                     val effPool = pool.ifEmpty { listOf(server) }
                     // DoH bootstrap + tunnel DNS provider (cached hits are instant; keeps switch ~1s).
                     val dnsProvSw = DnsBootstrap.tunnelProvider(this@ZenVpnService)
+                    val tierCountsSw = mutableMapOf<DnsBootstrap.DnsTier, Int>()
                     suspend fun resolveSw(s: SingBoxManager.VpnServer): SingBoxManager.VpnServer {
                         if (DnsBootstrap.isIpLiteral(s.address)) return s
-                        val ip = DnsBootstrap.resolveHostStrict(s.address, listOf(dnsProvSw))
-                            ?: throw java.io.IOException("DNS bootstrap failed for ${s.address} — switch aborted (not falling back to poisonable system DNS)")
-                        return s.copy(address = ip)
+                        val r = DnsBootstrap.resolveHostTiered(s.address, listOf(dnsProvSw), this@ZenVpnService)
+                        tierCountsSw[r.tier] = (tierCountsSw[r.tier] ?: 0) + 1
+                        return s.copy(address = r.address)
                     }
                     val resolvedSwTarget = resolveSw(server)
                     val resolvedSwPool = coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() }
+                    LogCollector.i(TAG, "switch bootstrap tiers: doh_ok=${tierCountsSw[DnsBootstrap.DnsTier.DOH_OK] ?: 0} tainted=${tierCountsSw[DnsBootstrap.DnsTier.SYSTEM_TAINTED] ?: 0} passthrough=${tierCountsSw[DnsBootstrap.DnsTier.PASSTHROUGH] ?: 0}")
                     val autoSw = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
+                    val fakeIpSw = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                     val config = singBoxManager!!.generateConfig(
                         resolvedSwTarget, flags.enableFragment, resolvedSwPool,
-                        flags.enableDpiBypass, dnsProvSw, autoPool = autoSw)
+                        flags.enableDpiBypass, dnsProvSw, autoPool = autoSw, enableFakeIp = fakeIpSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
                         // Item 1: store what the config was built from
@@ -506,7 +523,7 @@ class ZenVpnService : VpnService() {
      */
     private fun emitSuspect(src: String, detail: String): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastSuspectMs < 90_000) return false
+        if (now - lastSuspectMs < SUSPECT_COOLDOWN_MS) return false
         lastSuspectMs = now
         LogCollector.w(TAG, "Suspect ($src): $detail — broadcast watchdog_suspect")
         broadcastStatus("watchdog_suspect", "")
@@ -579,7 +596,9 @@ class ZenVpnService : VpnService() {
             var prevFailedFast = -1L
             var prevClosed = -1L
             var prevConnBytes = -1L
+            var prevOpened = -1L
             var loggedConn = false
+            var lastIdleCheckMs = 0L
             while (isActive) {
                 delay(15_000)
                 val mgr = singBoxManager ?: break
@@ -631,8 +650,9 @@ class ZenVpnService : VpnService() {
                 // Death wave (Connections API): several fast-dying closes in
                 // one tick = the tunnel is failing NOW, no 45s wait. Same
                 // cooldown as the freeze path. Needs prior traffic (else idle).
+                val csTick = try { mgr.connStatsFlow()?.value } catch (_: Exception) { null }
                 try {
-                    val cs = mgr.connStatsFlow()?.value
+                    val cs = csTick
                     if (cs != null) {
                         if (!loggedConn) {
                             loggedConn = true
@@ -654,19 +674,56 @@ class ZenVpnService : VpnService() {
                         prevFailedFast = cs.failedFast
                         prevClosed = cs.closed
                         prevConnBytes = cs.bytes
+                        prevOpened = cs.opened
                     }
                 } catch (_: Exception) {}
-                // Fork doesn't feed totals: app-side periodic verify owns it.
-                if (!st.trafficAvailable) break
+                // 3.1: trafficAvailable=false must NOT kill this loop (the old
+                // `break` ended usage/brain/wave forever on forked cores) —
+                // skip the freeze rule this tick, keep everything else alive.
+                if (!st.trafficAvailable) continue
                 val now = System.currentTimeMillis()
-                if (st.upTotal != lastUp || st.downTotal != lastDown) {
-                    lastUp = st.upTotal
-                    lastDown = st.downTotal
+                // 3.3: trickle is not movement. A few keepalive bytes must not
+                // reset the freeze timer — only a real chunk (>8KB/tick) or a
+                // newly opened connection counts. Baselines still track so a
+                // slow bleed eventually trips the byte gate honestly.
+                val dTickBytes = if (lastUp >= 0) {
+                    (st.upTotal - lastUp).coerceAtLeast(0) + (st.downTotal - lastDown).coerceAtLeast(0)
+                } else 0L
+                val dTickOpened = if (csTick != null && prevOpened >= 0) {
+                    (csTick.opened - prevOpened).coerceAtLeast(0)
+                } else 0L
+                lastUp = st.upTotal
+                lastDown = st.downTotal
+                if (dTickBytes > 8 * 1024 || dTickOpened > 0) {
                     lastMoveMs = now
+                    prevOpened = csTick?.opened ?: prevOpened
                     continue
                 }
-                // Frozen. Never had traffic = idle user, not a dead tunnel.
-                if (lastMoveMs == 0L) continue
+                prevOpened = csTick?.opened ?: prevOpened
+                // Frozen. Never had traffic = idle user, not a dead tunnel —
+                // unless old enough for the idle-check below.
+                if (lastMoveMs == 0L) {
+                    // 3.2: idle death probe. Never-moved + tunnel older than
+                    // the window + no recent check: ONE core-side health probe
+                    // (~1s, no new engine, NEVER a switch on idle alone).
+                    // Fail -> suspect; ok -> alive-idle, timers reset.
+                    if (now - tunnelBornMs > IDLE_FREEZE_MS && now - lastIdleCheckMs > IDLE_FREEZE_MS) {
+                        lastIdleCheckMs = now
+                        val healthy = try {
+                            mgr.currentRunner()?.refreshProxyHealth()?.isSuccess == true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (!healthy) {
+                            emitSuspect("idle-check", "idle tunnel failed core health probe")
+                        } else {
+                            lastMoveMs = now
+                            pushLastMoveMs = now
+                            LogCollector.i(TAG, "idle-check ok — alive-idle, timers reset")
+                        }
+                    }
+                    continue
+                }
                 if (now - lastMoveMs > 45_000) {
                     emitSuspect("watchdog-freeze", "totals frozen ${now - lastMoveMs}ms")
                 }

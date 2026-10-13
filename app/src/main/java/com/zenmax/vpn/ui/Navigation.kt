@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.isAliveFresh
+import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
@@ -146,6 +147,16 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // NOTE: while CONNECTED the core-side urltest pool owns switching —
     // app-level selectServer here would trigger a clean-reconnect teardown
     // (the exact drop the pool exists to avoid). So live arrivals only clear.
+    // Item F: per-server last cheap-rescue timestamp (rescue-to-self guard).
+    val selfRescueAt = remember { mutableMapOf<Long, Long>() }
+    // Item 2.8: serialize confirm runs; concurrent suspects coalesce.
+    val confirmMutex = remember { kotlinx.coroutines.sync.Mutex() }
+    // Item 2.5: bounded suspect retries (3 x 15s, one timer, never reset by
+    // new arrivals) then a visible snackbar instead of a silent drop.
+    var suspectAttempts by remember { mutableStateOf(0) }
+    var retryArmed by remember { mutableStateOf(false) }
+    var suspectSnack by remember { mutableStateOf(false) }
+    val snackState = remember { SnackbarHostState() }
     val autoTarget by profilesVm.autoTarget.collectAsState()
     LaunchedEffect(autoTarget, vpnState, isAutoEnabled) {
         val t = autoTarget ?: return@LaunchedEffect
@@ -171,6 +182,21 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
                 return@LaunchedEffect
             }
+            // Item F: rescue-to-self — the winner IS the (dead) selected node.
+            // Reloading to the same id is the EPODONIOS loop. Skip the reload;
+            // at most one cheap re-verify per 5 min per server, never a switch.
+            if (t.id == sel?.id) {
+                val nowF = System.currentTimeMillis()
+                val lastSelf = selfRescueAt[t.id] ?: 0L
+                if (nowF - lastSelf < 300_000) {
+                    LogCollector.i("AutoSwap", "rescue-to-self suppressed for ${t.name} (checked recently)")
+                } else {
+                    selfRescueAt[t.id] = nowF
+                    LogCollector.i("AutoSwap", "rescue target is selected ${t.name} — cheap re-verify only, no reload")
+                    launch { try { serversVm.verifyAndScore(t.id) } catch (_: Exception) {} }
+                }
+                return@LaunchedEffect
+            }
             LogCollector.i("AutoSwap", "Auto-target arrived, selected dead/stale — rescue via reload to ${t.name}")
             serversVm.selectServer(t, isAuto = true)
             return@LaunchedEffect
@@ -185,9 +211,15 @@ fun NavigationRoot(app: ZenMaxApplication) {
             LogCollector.i("AutoSwap", "auto-start suppressed — recent user disconnect")
             return@LaunchedEffect
         }
-        profilesVm.clearAutoTarget()
+        // DB always follows the verified winner. Item 2.7: the TARGET clears
+        // only after the start intent goes out (see below) — refusals keep it.
         serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
-        if (android.net.VpnService.prepare(ctx) != null) return@LaunchedEffect // no VPN permission yet — user taps once
+        if (android.net.VpnService.prepare(ctx) != null) {
+            // Item 2.7: refusal keeps the target (no early consume) — the
+            // next state change retries instead of silently dropping it.
+            LogCollector.i("AutoSwap", "auto-start deferred — no VPN permission yet")
+            return@LaunchedEffect
+        }
         if (!vpnVm.canAct()) return@LaunchedEffect
         // OOM guard: the winner may arrive mid-probe (early/rate lane) while
         // 3 probe cores run. VPN engine + 3 cores = 4 engines -> LMK kill
@@ -195,7 +227,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         // verified + persisted, so stop the bulk before starting the tunnel.
         LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name} — stopping bulk probe first")
         try { profilesVm.cancelProbe() } catch (_: Exception) {}
-        serversVm.connectToServer(t)
+        // Item 2.7: consume-after-success — the target clears only when the
+        // start intent actually went out (refusals keep it for the next run).
+        if (serversVm.connectToServer(t)) profilesVm.clearAutoTarget()
     }
     // Manual post-connect check: REMOVED per user rule — a manual tunnel
     // lives until the user kills it. No verify, no auto-drop, no Toast.
@@ -205,43 +239,67 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // fun can't launch coroutines itself on this toolchain, so the retry
     // lives in a LaunchedEffect, not inside confirmCurrentAndChain.
     var watchdogRetryNonce by remember { mutableStateOf(0) }
-    // App-side chain cooldown (90s, mirrors the service gate): one chain per
-    // window, no flap-chains on a flapping tunnel.
+    // Chain stamp (2.8): written when a run STARTS, observability only — the
+    // shared service gate owns suspect rate-limiting; confirmed death
+    // bypasses app-side cooldowns (2.3).
     var lastChainMs by remember { mutableStateOf(0L) }
     // Watchdog: service suspects a dead tunnel (push death-wave in ~3-5s, or
-    // legacy frozen-totals fallback). Decision order:
+    // legacy frozen-totals fallback, or idle-check). Decision order:
     //  1. core-side fast path — did sing-box already re-pick inside the pool?
     //     If so, only sync UI, NEVER app-switch over it.
-    //  2. verify the active node on the isolated lane (useVerify). Success or
-    //     timeout-ambiguous = stand down (prefer false negatives). Only a
-    //     clean fail (card latency 0) proceeds.
-    //  3. instant switch to the verified standby (reload in place, ~1s), then
-    //     repair the pool in the background.
+    //  2. verify the active node on the isolated lane (useVerify). Success =
+    //     stand down. Ambiguous = EXACTLY ONE immediate re-verify (2.6);
+    //     chain on the second clean-fail, stand down on double-ambiguous.
+    //  3. confirmed death BYPASSES manual + 90s cooldowns (2.3 — cooldowns
+    //     exist for better-server preemption, never for death): instant
+    //     switch to the verified standby (reload in place, ~1s), then repair
+    //     the pool in the background.
     //  4. full fallback (whole pool dead): chain a multi-sub probe as before.
-    // Manual picks stick: inside MANUAL_COOLDOWN after an explicit user tap,
-    // Auto never overrides.
+    // 2.8: runs serialize behind confirmMutex (concurrent suspects coalesce);
+    // the chain stamp is written when a run STARTS, never as a gate.
     suspend fun confirmCurrentAndChain(src: String, suspectAtMs: Long = 0L) {
+        if (!confirmMutex.tryLock()) {
+            LogCollector.i("Watchdog", "confirm ($src) coalesced — run in flight")
+            return
+        }
+        try {
+            runConfirm(src, suspectAtMs)
+        } finally {
+            try { confirmMutex.unlock() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun runConfirm(src: String, suspectAtMs: Long = 0L) {
         if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
-        val nowC = System.currentTimeMillis()
-        if (nowC - lastChainMs < 90_000) {
-            LogCollector.i("Watchdog", "confirm ($src) in cooldown — skip")
-            return
-        }
-        if (nowC - serversVm.lastManualTapMs < ServersViewModel.MANUAL_COOLDOWN_MS) {
-            LogCollector.i("Watchdog", "confirm ($src) skipped — recent manual pick sticks")
-            return
-        }
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-            if (!src.endsWith("-retry")) {
-                LogCollector.i("Watchdog", "confirm ($src) blocked — probe running, retry in 15s")
-                watchdogRetryNonce++
+            // 2.5: bounded retries on ONE timer. Arrivals while armed don't
+            // re-arm (the timer never resets); after the 3rd the snackbar
+            // surfaces instead of a silent drop. The budget resets only when
+            // a real run starts below — never on this path.
+            if (suspectAttempts < 3) {
+                suspectAttempts++
+                if (!retryArmed) {
+                    retryArmed = true
+                    LogCollector.i("Watchdog", "confirm ($src) blocked — probe running, retry ${suspectAttempts}/3 in 15s")
+                    watchdogRetryNonce++
+                } else {
+                    LogCollector.i("Watchdog", "confirm ($src) blocked — retry armed (${suspectAttempts}/3)")
+                }
             } else {
-                LogCollector.i("Watchdog", "confirm ($src) still blocked — dropping")
+                suspectAttempts = 0
+                retryArmed = false
+                suspectSnack = true
+                LogCollector.w("Watchdog", "confirm ($src) blocked 3x — snackbar, manual retry offered")
             }
             return
         }
-        lastChainMs = nowC
+        // A real run starts: budget resets, timer disarms, chain stamp (2.8).
+        suspectAttempts = 0
+        retryArmed = false
+        lastChainMs = System.currentTimeMillis()
+        val nowC = lastChainMs
+        val inManualWindow = nowC - serversVm.lastManualTapMs < ServersViewModel.MANUAL_COOLDOWN_MS
         val cur = servers.firstOrNull { it.isSelected } ?: return
         // Step 1: core-side fast path (~0.5-1s). Ask the core for ITS health,
         // then read ITS pick. A changed in-pool pick = the core already
@@ -260,16 +318,35 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 }
             }
         } catch (_: Exception) { /* core unreachable — fall through to verify */ }
-        // Step 2: confirm the death on the isolated verify lane (never bulk).
-        val ok = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
-        if (ok) {
+        // Step 2: confirm on the isolated verify lane (never bulk).
+        val ok1 = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
+        if (ok1) {
             LogCollector.i("Watchdog", "confirm ($src): ${cur.name} still alive — standing down")
             return
         }
-        val fresh = serversVm.servers.value.firstOrNull { it.id == cur.id }
-        if (fresh != null && fresh.latencyMs > 0) {
-            LogCollector.i("Watchdog", "confirm ($src): ambiguous (timeout?) — no chain")
-            return
+        var card = serversVm.servers.value.firstOrNull { it.id == cur.id }
+        var dead = card == null || card.latencyMs == 0
+        if (!dead) {
+            // 2.6: ambiguous (Iranian timeouts read as unknown) gets EXACTLY
+            // ONE immediate re-verify — then we commit to a verdict.
+            LogCollector.i("Watchdog", "confirm ($src): ambiguous — one immediate re-verify")
+            val ok2 = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
+            if (ok2) {
+                LogCollector.i("Watchdog", "confirm ($src): alive on 2nd attempt — standing down")
+                return
+            }
+            card = serversVm.servers.value.firstOrNull { it.id == cur.id }
+            dead = card == null || card.latencyMs == 0
+            if (dead) {
+                LogCollector.w("Watchdog", "confirm ($src): clean fail on 2nd attempt — chaining")
+            } else {
+                LogCollector.i("Watchdog", "confirm ($src): double-ambiguous — standing down")
+                return
+            }
+        }
+        // Step 3+4: CONFIRMED DEATH bypasses manual + chain cooldowns (2.3).
+        if (inManualWindow) {
+            LogCollector.w("Watchdog", "confirm ($src): death bypasses manual cooldown")
         }
         // Step 3: clean fail — instant switch to the verified standby
         // (reload in place, TUN kept, ~1s), pool repair in the background.
@@ -295,12 +372,26 @@ fun NavigationRoot(app: ZenMaxApplication) {
         vpnVm.clearWatchdogSuspect()
         confirmCurrentAndChain("stall", at)
     }
-    // Watchdog retry (item 3): a signal blocked by a running fill re-checks
-    // once after 15s instead of being lost. The retry drops if still blocked.
+    // Watchdog retry (2.5): ONE timer per blocked run; arrivals while armed
+    // coalesce instead of restarting it. Still blocked after 15s counts as
+    // the next attempt inside the run (max 3, then snackbar).
     LaunchedEffect(watchdogRetryNonce) {
         if (watchdogRetryNonce == 0) return@LaunchedEffect
         kotlinx.coroutines.delay(15_000)
+        retryArmed = false
         confirmCurrentAndChain("stall-retry")
+    }
+    // Suspect snackbar (2.5): after 3 blocked attempts the tunnel is
+    // suspicious and the user gets a visible manual retry — never silence.
+    LaunchedEffect(suspectSnack) {
+        if (!suspectSnack) return@LaunchedEffect
+        suspectSnack = false
+        val res = snackState.showSnackbar(
+            message = "تونل مشکوک است",
+            actionLabel = "تلاش مجدد",
+            withDismissAction = true
+        )
+        if (res == SnackbarResult.ActionPerformed) confirmCurrentAndChain("snackbar-retry")
     }
     // Periodic fallback: 1 cheap verify per 5 min while connected+auto.
     LaunchedEffect(isConnected, isAutoEnabled) {
@@ -313,7 +404,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
         }
     }
 
-    Scaffold(bottomBar = { ZenBottomBar(navController) }) { innerPadding ->
+    Scaffold(
+        bottomBar = { ZenBottomBar(navController) },
+        snackbarHost = { SnackbarHost(snackState) }
+    ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
             AppNavHost(navController, vpnVm, serversVm, profilesVm)
         }

@@ -52,6 +52,23 @@ class SingBoxManager(private val context: Context) {
             ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
                 .getBoolean(KEY_QUIC_ALLOWED, true)
 
+        /**
+         * FakeDNS toggle (default ON, v2rayNG parity). ON = the byte-identical
+         * modern sing-box shape (fakeip server entry — NOT the legacy
+         * top-level object removed in 1.14 — + A/AAAA rule + store_fakeip).
+         * OFF = no fakeip entry/rule, answers come real from `final: remote`,
+         * store_fakeip=false (cache_file itself stays enabled).
+         */
+        const val KEY_FAKE_DNS = "fake_dns"
+        fun isFakeDnsEnabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .getBoolean(KEY_FAKE_DNS, true)
+
+        fun setFakeDnsEnabled(ctx: Context, on: Boolean) {
+            ctx.getSharedPreferences("zenmax_settings", Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_FAKE_DNS, on).apply()
+        }
+
         /** Stable outbound tag from server identity — order-independent.
          *  MUST include every field that changes the outbound JSON, otherwise two
          *  servers with same host:port:uuid but different path/sni/flow would share
@@ -237,6 +254,9 @@ class SingBoxManager(private val context: Context) {
         // instant in-pool failover, app owns pool membership). No death
         // detection here — composition only.
         autoPool: Boolean = true,
+        // FakeDNS toggle (5.1): default follows the pref (ON). OFF removes
+        // the fakeip entry + rule; everything resolves real via final.
+        enableFakeIp: Boolean = true,
     ): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
@@ -251,7 +271,7 @@ class SingBoxManager(private val context: Context) {
             put("cache_file", JSONObject().apply {
                 put("enabled", true)
                 put("path", java.io.File(context.cacheDir, "vpn-cache.db").absolutePath)
-                put("store_fakeip", true)
+                put("store_fakeip", enableFakeIp)
             })
             put("clash_api", JSONObject().apply {
                 put("external_controller", "127.0.0.1:0")
@@ -304,22 +324,28 @@ class SingBoxManager(private val context: Context) {
                 // DNS answers can never be poisoned and connections always stay
                 // inside the tunnel. The legacy top-level `dns.fakeip` object was
                 // removed in 1.14 — must be a server entry, NOT a `fakeip` object.
-                put(JSONObject().apply {
-                    put("type", "fakeip")
-                    put("tag", "fakeip")
-                    put("inet4_range", "198.18.0.0/15")
-                    put("inet6_range", "fc00::/18")
-                })
+                // OFF (toggle): entry omitted entirely — see rules below.
+                if (enableFakeIp) {
+                    put(JSONObject().apply {
+                        put("type", "fakeip")
+                        put("tag", "fakeip")
+                        put("inet4_range", "198.18.0.0/15")
+                        put("inet6_range", "fc00::/18")
+                    })
+                }
             })
             put("rules", JSONArray().apply {
                 // Resolve A/AAAA via FakeIP — everything else (HTTPS/SVCB etc.)
                 // goes to `final` (remote, in-tunnel) so clients get no real IPs.
-                put(JSONObject().apply {
-                    put("query_type", JSONArray().apply {
-                        put("A"); put("AAAA")
+                // OFF: no rule — all queries go to `final: remote` (real IPs).
+                if (enableFakeIp) {
+                    put(JSONObject().apply {
+                        put("query_type", JSONArray().apply {
+                            put("A"); put("AAAA")
+                        })
+                        put("server", "fakeip")
                     })
-                    put("server", "fakeip")
-                })
+                }
             })
             put("final", "remote")
             // prefer_ipv4 (A4): coherent with the dual-stack FakeIP ranges +

@@ -135,6 +135,37 @@ object DnsBootstrap {
     private const val HOST_CACHE_TTL_MS = 10 * 60 * 1000L
 
     /**
+     * Provider health (log-proven: whole-provider outages with hundreds of
+     * consecutive `via <id> failed`). N consecutive DoH failures of a provider
+     * temporarily appends the built-in alternatives to that call's order +
+     * one visible warning per episode. A success resets the counter.
+     */
+    private val consecutiveFails = ConcurrentHashMap<String, Int>()
+    private const val PROVIDER_SICK_AFTER = 5
+    private val sickWarned = ConcurrentHashMap<String, Boolean>()
+
+    private fun noteProviderFail(id: String) {
+        consecutiveFails.merge(id, 1, Int::plus)
+    }
+
+    private fun noteProviderOk(id: String) {
+        if (consecutiveFails.remove(id) != null && sickWarned.remove(id) != null) {
+            LogCollector.i("DnsBootstrap", "DNS provider $id recovered")
+        }
+    }
+
+    /** Effective order: sick explicit providers get alternatives appended. */
+    private fun withFallback(providers: List<Provider>): List<Provider> {
+        if (providers.size != 1) return providers
+        val only = providers[0]
+        if ((consecutiveFails[only.id] ?: 0) < PROVIDER_SICK_AFTER) return providers
+        if (sickWarned.putIfAbsent(only.id, true) == null) {
+            LogCollector.w("DnsBootstrap", "پرووایدر DNS قطع است (${only.id}) — جایگزین امتحان می‌شود")
+        }
+        return providers + listOf(CLOUDFLARE, GOOGLE).filter { it.id != only.id }
+    }
+
+    /**
      * Resolve a proxy hostname via DoH (ordered providers). IP literals pass
      * through untouched. Results cached per process with a 10-min TTL.
      * Fail-open: original host (bulk probe path resilience).
@@ -146,12 +177,14 @@ object DnsBootstrap {
             if (now - at < HOST_CACHE_TTL_MS) return ip
             hostCache.remove(host)
         }
-        for (p in providers) {
+        for (p in withFallback(providers)) {
             val ip = dohARecord(p, host)
             if (ip == null) {
                 LogCollector.w("DnsBootstrap", "resolve $host via ${p.id} failed")
+                noteProviderFail(p.id)
                 continue
             }
+            noteProviderOk(p.id)
             hostCache[host] = ip to now
             return ip
         }
@@ -159,30 +192,73 @@ object DnsBootstrap {
         return host
     }
 
-    /**
-     * Strict variant for the CONNECT path: null when every provider failed.
-     * Callers must abort with a clear message — never silently hand a
-     * poisonable hostname to sing-box's system-DNS fallback.
-     */
-    suspend fun resolveHostStrict(host: String, providers: List<Provider>): String? {
-        if (host.isEmpty()) return null
-        if (isIpLiteral(host)) return host
-        val now = System.currentTimeMillis()
-        hostCache[host]?.let { (ip, at) ->
-            if (now - at < HOST_CACHE_TTL_MS) return ip
-            hostCache.remove(host)
-        }
-        for (p in providers) {
-            val ip = dohARecord(p, host)
-            if (ip == null) {
-                LogCollector.w("DnsBootstrap", "resolve $host via ${p.id} failed")
-                continue
+    /** Tiered-bootstrap verdict (item A revision): connect attempts are NEVER
+     * blocked by a DNS-provider outage. TIER 1 DoH -> pinned IP; TIER 2 all
+     * DoH down -> system/local DNS answer (tainted: poisonable, so verify /
+     * proof gates traffic truth later); TIER 3 system also down -> raw
+     * hostname through (the core resolves via default_domain_resolver). */
+    enum class DnsTier { DOH_OK, SYSTEM_TAINTED, PASSTHROUGH }
+
+    data class ResolvedHost(val address: String, val tier: DnsTier) {
+        val tainted: Boolean get() = tier == DnsTier.SYSTEM_TAINTED
+    }
+
+    suspend fun resolveHostTiered(host: String, providers: List<Provider>, ctx: Context?): ResolvedHost =
+        withContext(Dispatchers.IO) {
+            if (host.isEmpty()) return@withContext ResolvedHost(host, DnsTier.PASSTHROUGH)
+            if (isIpLiteral(host)) return@withContext ResolvedHost(host, DnsTier.DOH_OK)
+            val now = System.currentTimeMillis()
+            hostCache[host]?.let { (ip, at) ->
+                if (now - at < HOST_CACHE_TTL_MS) return@withContext ResolvedHost(ip, DnsTier.DOH_OK)
+                hostCache.remove(host)
             }
-            hostCache[host] = ip to now
-            return ip
+            for (p in withFallback(providers)) {
+                val ip = dohARecord(p, host)
+                if (ip == null) {
+                    LogCollector.w("DnsBootstrap", "resolve $host via ${p.id} failed")
+                    noteProviderFail(p.id)
+                    continue
+                }
+                noteProviderOk(p.id)
+                hostCache[host] = ip to now
+                return@withContext ResolvedHost(ip, DnsTier.DOH_OK)
+            }
+            // TIER 2: DoH is dead (observed: whole-provider outages while
+            // system DNS resolves fine). A system answer may be poisoned, so
+            // it is marked tainted — verify/proof fails closed LATER on a lie,
+            // instead of refusing to try NOW for every healthy server too.
+            if (ctx != null) {
+                val sys = resolveViaSystem(host, ctx)
+                if (sys != null) {
+                    LogCollector.w("DnsBootstrap", "bootstrap tainted for $host (all DoH down) — connecting with system answer, verify will confirm")
+                    return@withContext ResolvedHost(sys, DnsTier.SYSTEM_TAINTED)
+                }
+            }
+            // TIER 3: hand the hostname to the core unresolved.
+            LogCollector.w("DnsBootstrap", "bootstrap passthrough for $host (system DNS also failed) — core resolves via default_domain_resolver")
+            ResolvedHost(host, DnsTier.PASSTHROUGH)
         }
-        LogCollector.e("DnsBootstrap", "resolve $host failed on all providers (${providers.map { it.id }}) — refusing fail-open")
-        return null
+
+    /** System-DNS answer on the default network (blocking — IO only). */
+    private fun resolveViaSystem(host: String, ctx: Context): String? = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val addrs = if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val net = cm.activeNetwork ?: return null
+            try {
+                net.getAllByName(host)
+            } catch (_: Exception) {
+                return null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            java.net.InetAddress.getAllByName(host)
+        }
+        val usable = addrs.filter { !it.isLoopbackAddress }
+        // Prefer IPv4 literals for dial speed; v6 only if nothing else.
+        usable.firstOrNull { it.hostAddress?.contains(":") != true }?.hostAddress
+            ?: usable.firstOrNull()?.hostAddress
+    } catch (_: Exception) {
+        null
     }
 
     private var raceWinner: Provider? = null

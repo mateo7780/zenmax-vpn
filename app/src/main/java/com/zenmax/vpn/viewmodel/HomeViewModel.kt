@@ -427,16 +427,24 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun doStartEngine(s: Server, auto: Boolean) {
         // OOM invariant + item 3: never start the engine while probe cores
-        // run — JOIN the teardown (socket free) before the start intent.
+        // run - JOIN the teardown (socket free) before the start intent.
         // Post-connect ensureCoverage restarts the fill if still needed.
         try { profilesVm.cancelProbeAndJoin() } catch (_: Exception) {}
         LogCollector.i("Home", "start: ${s.name} (${s.host}:${s.port}) auto=$auto")
+        // Item C: launch-tier substitution. A passthrough-only launch (raw
+        // hostname, nothing resolved anywhere) falls through to the next pool
+        // member by rate/ping order; the urltest group still owns the final
+        // pick. Manual picks never substitute (the tap sticks).
+        val launch = pickLaunchByTier(s, auto)
+        if (launch.id != s.id) {
+            LogCollector.w("Home", "launch ${s.name} passthrough-only — substituted ${launch.name}")
+        }
         // Explicit user tap: keep Auto as-is but stamp the manual cooldown so
         // the watchdog doesn't instantly override this pick.
-        serversVm.selectServer(s, isAuto = auto, isUserTap = true)
+        serversVm.selectServer(launch, isAuto = auto, isUserTap = true)
         vpnVm.setConnecting()
-        val pool = if (auto) serversVm.buildPool(s.id) else emptyList()
-        val intent = ZenVpnService.connectIntent(ctx, serversVm.toVpnServer(s), pool)
+        val pool = if (auto) serversVm.buildPool(launch.id) else emptyList()
+        val intent = ZenVpnService.connectIntent(ctx, serversVm.toVpnServer(launch), pool)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(ctx, intent)
@@ -448,6 +456,31 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.e("Home", "Failed to start VPN service: ${e.message}", e)
             try { vpnVm.setFailed("خطا در شروع سرویس") } catch (_: Exception) {}
             viewModelScope.launch { _events.emit(HomeEvent.Toast("شروع نشد — جزئیات در گزارش‌ها")) }
+        }
+    }
+
+    private suspend fun pickLaunchByTier(s: Server, auto: Boolean): Server {
+        if (!auto) return s
+        return try {
+            val provs = com.zenmax.vpn.data.DnsBootstrap.dialProviders(ctx)
+            val first = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(s.host, provs, ctx)
+            if (first.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return s
+            val now = System.currentTimeMillis()
+            val alts = serversVm.servers.value.asSequence()
+                .filter { it.id != s.id && !it.isFakeInfo() && it.isAliveFresh(now) }
+                .sortedWith(
+                    compareByDescending<Server> { serversVm.successRate(it) }
+                        .thenBy { it.latencyMs }
+                )
+                .take(4)
+                .toList()
+            for (a in alts) {
+                val r = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(a.host, provs, ctx)
+                if (r.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return a
+            }
+            s
+        } catch (_: Exception) {
+            s
         }
     }
 

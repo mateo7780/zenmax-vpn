@@ -433,6 +433,10 @@ class LibboxRunner(
         try { commandServer?.close() } catch (_: Exception) {}
         commandServer = null
         unregisterNetworkMonitor()
+        // Item E: the monitor owned defaultNetwork while up — a stale
+        // non-null network would SERVFAIL probes after stop. Clear it so the
+        // next VPN start (LibboxRunner seed) or probe attach re-seeds fresh.
+        ZenLocalResolver.defaultNetwork = null
         LogCollector.i(TAG, "Cleanup complete")
     }
 
