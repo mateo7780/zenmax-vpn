@@ -29,17 +29,53 @@ object LogCollector {
     private val sdf = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private var filesDir: File? = null
 
+    /**
+     * File writes never run on caller threads (item 10): a single background
+     * thread owns the file + rotation. Log.println stays synchronous (visible
+     * in logcat instantly); the file follows milliseconds behind. Bounded
+     * queue with drop-oldest — a log storm can never OOM or block the UI.
+     */
+    private val fileWriter: java.util.concurrent.ThreadPoolExecutor =
+        java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 60L, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue<Runnable>(2000),
+            { r -> Thread(r, "zenmax-log").apply { isDaemon = true } },
+            java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
+        )
+
+    private fun writeFileAsync(line: String) {
+        try {
+            fileWriter.execute { appendLine(line) }
+        } catch (_: Exception) {}
+    }
+
+    private fun appendLine(line: String) {
+        try {
+            val f = filesDir?.let { File(it, LOG_FILE) } ?: return
+            if (f.exists() && f.length() > 500 * 1024) {
+                val lines = f.readLines().takeLast(2000)
+                f.writeText(lines.joinToString("\n") + "\n")
+            }
+            f.appendText(line)
+        } catch (_: Exception) {}
+    }
+
     fun init(context: Context) {
         filesDir = context.filesDir
-        // Load previous crash log if exists
+        // Previous crash log loads on the writer thread, never on the
+        // caller's (init runs on the cold-start path — item 11).
         try {
-            val f = File(filesDir, LOG_FILE)
-            if (f.exists() && f.length() > 0) {
-                val lines = f.readLines().takeLast(MAX_ENTRIES)
-                for (line in lines) {
-                    // Re-parse as entry for display
-                    entries.add(Entry(time = "", tag = "CRASH-LOG", level = "E", message = line))
-                }
+            fileWriter.execute {
+                try {
+                    val f = File(filesDir, LOG_FILE)
+                    if (f.exists() && f.length() > 0) {
+                        val lines = f.readLines().takeLast(MAX_ENTRIES)
+                        for (line in lines) {
+                            // Re-parse as entry for display
+                            entries.add(Entry(time = "", tag = "CRASH-LOG", level = "E", message = line))
+                        }
+                    }
+                } catch (_: Exception) {}
             }
         } catch (_: Exception) {}
         // Global crash handler
@@ -64,8 +100,6 @@ object LogCollector {
         add("E", tag, msg)
         if (t != null) add("E", tag, t.stackTraceToString().take(4000))
     }
-
-    private val fileLock = Any()
 
     /** D-level noise that must never consume the buffer (chunk summaries and
      * errors stay; these repeat per connection/member and drown real signal).
@@ -111,17 +145,8 @@ object LogCollector {
         if (level == "D" && (msg.startsWith("findConnectionOwner:") || isLogSpam(level, msg))) return
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)
-        synchronized(fileLock) {
-            try {
-                val f = filesDir?.let { File(it, LOG_FILE) } ?: return
-                val line = entry.format() + "\n"
-                if (f.exists() && f.length() > 500 * 1024) {
-                    val lines = f.readLines().takeLast(2000)
-                    f.writeText(lines.joinToString("\n") + "\n")
-                }
-                f.appendText(line)
-            } catch (_: Exception) {}
-        }
+        // File follows async on the single writer thread (never the caller).
+        writeFileAsync(entry.format() + "\n")
     }
 
     private fun flushSync() {
@@ -143,7 +168,11 @@ object LogCollector {
 
     fun clear() {
         entries.clear()
-        try { filesDir?.let { File(it, LOG_FILE).delete() } } catch (_: Exception) {}
+        try {
+            fileWriter.execute {
+                try { filesDir?.let { File(it, LOG_FILE).delete() } } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
     }
 
     fun size(): Int = entries.size

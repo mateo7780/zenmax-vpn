@@ -405,7 +405,16 @@ class SingBoxManager(private val context: Context) {
                 })
                 LogCollector.i(TAG, "URLTest pool: ${memberTags.size} unique, first=$launchedTag (core-side hot select)")
             } else {
-                put(buildOutbound(server, enableFragment, enableDpiBypass))
+                // Item 8: same skip-bad discipline as the pool path — but a
+                // single has no alternative member, so a bad outbound fails
+                // THIS connect loudly (server identity in the message) instead
+                // of dying later inside checkConfig with no context.
+                try {
+                    put(buildOutbound(server, enableFragment, enableDpiBypass))
+                } catch (e: Exception) {
+                    LogCollector.e(TAG, "Single outbound ${server.address}:${server.port} (${server.name}) invalid: ${e.message}")
+                    throw IllegalArgumentException("Server '${server.name}' is invalid (${e.message})")
+                }
             }
             put(JSONObject().apply {
                 put("type", "direct")

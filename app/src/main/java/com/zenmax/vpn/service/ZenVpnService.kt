@@ -140,7 +140,15 @@ class ZenVpnService : VpnService() {
                 // Pool travels with the intent — remember it for config generation
                 val pool = intentToPool(intent)
                 if (pool.isNotEmpty()) currentPool = pool
-                startVpn(server)
+                // Item 2: a second CONNECT while the engine is up is a SWITCH,
+                // not a parallel start. vpnJob is one-shot (false after start
+                // completes) — only engine state is truth.
+                if (singBoxManager?.isRunning() == true) {
+                    LogCollector.i(TAG, "CONNECT while engine up — routing to switch path")
+                    switchServer(server, pool)
+                } else {
+                    startVpn(server)
+                }
             }
             ACTION_DISCONNECT -> {
                 LogCollector.i(TAG, "DISCONNECT requested")
@@ -188,10 +196,15 @@ class ZenVpnService : VpnService() {
                 return
             }
             lastStartMs = now
-            if (vpnJob?.isActive == true) {
-                LogCollector.w(TAG, "VPN already running — ignoring")
-                return
-            }
+        }
+        // Defense in depth for item 2 (primary route is onStartCommand):
+        // engine up here means a raced start — switch, never parallel-start
+        // (LibboxRunner would early-return "Already running" and drop the
+        // new config while the UI shows the new server).
+        if (singBoxManager?.isRunning() == true) {
+            LogCollector.i(TAG, "startVpn: engine already up — routing to switch path")
+            switchServer(server, currentPool)
+            return
         }
 
         LogCollector.i(TAG, "Starting VPN for ${server?.let { notifyLabel(it) } ?: "unknown"}...")
@@ -234,6 +247,11 @@ class ZenVpnService : VpnService() {
                 // even if the intent carried a stale pool.
                 val autoOn = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                 val effPool = if (autoOn) resolvedPool else emptyList()
+                // Item 1: currentPool is the RESOLVED source the config was
+                // built from — the core's live tags embed resolved addresses,
+                // so matching them against unresolved intent hostnames could
+                // never hit and the notification stuck on the launch server.
+                currentPool = listOf(resolvedTarget) + effPool
                 val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = autoOn)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
@@ -408,14 +426,17 @@ class ZenVpnService : VpnService() {
                             ?: throw java.io.IOException("DNS bootstrap failed for ${s.address} — switch aborted (not falling back to poisonable system DNS)")
                         return s.copy(address = ip)
                     }
+                    val resolvedSwTarget = resolveSw(server)
+                    val resolvedSwPool = coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() }
+                    val autoSw = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                     val config = singBoxManager!!.generateConfig(
-                        resolveSw(server), flags.enableFragment,
-                        coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() },
-                        flags.enableDpiBypass, dnsProvSw,
-                        autoPool = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true })
+                        resolvedSwTarget, flags.enableFragment, resolvedSwPool,
+                        flags.enableDpiBypass, dnsProvSw, autoPool = autoSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
-                        if (pool.isNotEmpty()) currentPool = pool
+                        // Item 1: store what the config was built from
+                        // (resolved), not the raw intent pool.
+                        currentPool = listOf(resolvedSwTarget) + resolvedSwPool
                         LogCollector.i(TAG, "SWITCH reloaded in place, TUN kept (pool=${effPool.size})")
                         launch(Dispatchers.Main) { updateNotification("Connected — ${notifyLabel(server)}") }
                         broadcastStatus("connected", notifyLabel(server))

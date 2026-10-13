@@ -31,6 +31,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     var vpnVm: VpnViewModel? = null
         private set
 
+    /** Attached alongside [vpnVm] — probe teardown join before engine start. */
+    @Volatile
+    var profilesVm: ProfilesViewModel? = null
+        private set
+
     /** Ready-verified replacement node (see StandbyManager). */
     val standby: StandbyManager by lazy { StandbyManager(ctx, this) }
 
@@ -122,6 +127,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         vpnVm = vm
     }
 
+    /** Called next to [attachVpnViewModel] to share ProfilesViewModel. */
+    fun attachProfilesVm(vm: ProfilesViewModel) {
+        profilesVm = vm
+    }
+
     /**
      * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
      * as the Home connect button). Permission + busy-state are checked here;
@@ -163,6 +173,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             }
             vm.setConnecting()
         try {
+            // Item 3: join the probe teardown before the start intent —
+            // a lingering probe core holds the CommandServer socket.
+            try { profilesVm?.cancelProbeAndJoin() } catch (_: Exception) {}
             // Auto path carries the same proven pool as the Home button:
             // live config gets a urltest group -> core-side hot select.
             val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)

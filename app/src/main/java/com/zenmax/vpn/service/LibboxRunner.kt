@@ -443,10 +443,13 @@ class LibboxRunner(
         try {
             val builder = vpnService.Builder()
                 .setSession("ZenMax VPN")
-                // Cap to 1280 (RFC 8200 minimum-path MTU): Iranian carriers filter
-                // ICMP Fragmentation-Needed → 1500B packets silently drop and big
-                // uploads stall (PMTUD black hole). 1280 always fits any path.
-                .setMtu(if (options.getMTU() > 0 && options.getMTU() <= 1280) options.getMTU() else 1280)
+                // Item 4 — ONE rule: the user's MTU setting (1280..1500,
+                // default 1280) is honored, clamped to the same range the
+                // Settings slider promises. No silent second cap here: the
+                // old `<= 1280 else 1280` made 1500 a dead promise.
+                .setMtu(options.getMTU().let { m -> if (m in 1280..1500) m else 1280 }.also {
+                    LogCollector.i(TAG, "TUN MTU $it (setting ${options.getMTU()}, clamped 1280..1500)")
+                })
 
             forEachPrefix(options.getInet4Address()) { prefix ->
                 builder.addAddress(prefix.address(), prefix.prefix())

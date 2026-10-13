@@ -42,9 +42,13 @@ object ReportSync {
             try {
                 val app = appCtx as ZenMaxApplication
                 val repo = Repository(app.database, appCtx)
-                if (liveOp == null) {
-                    val profile = repo.getProfile(profileId)
-                    liveOp = extractOpFromUrl(profile?.url) ?: ConfigCloud.getOperator(appCtx)
+                // Item 12: liveOp resolved outside the lock (DB call), stored
+                // under it — concurrent probes can no longer corrupt attribution.
+                var op = synchronized(liveLock) { liveOp }
+                if (op == null) {
+                    val resolved = extractOpFromUrl(repo.getProfile(profileId)?.url)
+                        ?: ConfigCloud.getOperator(appCtx)
+                    op = synchronized(liveLock) { liveOp ?: resolved.also { liveOp = it } }
                 }
                 val s = repo.getServer(serverId) ?: return@launch
                 if (s.isFakeInfo() || s.rawUri.isBlank()) return@launch
@@ -63,8 +67,8 @@ object ReportSync {
                 }
                 val toSend = batch
                 if (toSend != null) {
-                    val sent = ConfigCloud.sendReports(appCtx, toSend, liveOp)
-                    Log.i(TAG, "live profile=$profileId op=$liveOp sent=$sent/${toSend.size}")
+                    val sent = ConfigCloud.sendReports(appCtx, toSend, op)
+                    Log.i(TAG, "live profile=$profileId op=$op sent=$sent/${toSend.size}")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "pushLive failed: ${e.message}")
@@ -83,8 +87,9 @@ object ReportSync {
                     b
                 }
                 if (batch.isEmpty()) return@launch
-                val sent = ConfigCloud.sendReports(appCtx, batch, liveOp ?: ConfigCloud.getOperator(appCtx))
-                Log.i(TAG, "flush op=$liveOp sent=$sent/${batch.size}")
+                val op = synchronized(liveLock) { liveOp } ?: ConfigCloud.getOperator(appCtx)
+                val sent = ConfigCloud.sendReports(appCtx, batch, op)
+                Log.i(TAG, "flush op=$op sent=$sent/${batch.size}")
             } catch (e: Exception) {
                 Log.w(TAG, "flushLive failed: ${e.message}")
             } finally {

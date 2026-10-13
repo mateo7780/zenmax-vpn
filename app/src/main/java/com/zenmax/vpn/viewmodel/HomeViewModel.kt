@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
 /** Slim probe progress for the bar above the hero button. */
@@ -140,7 +142,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val deadPrompt = flows[10] as Server?
                 val manualConfirm = flows[11] as Boolean
                 buildState(servers, probingIds, probeIsAuto, fillingJoin, singleIds, tunnel, otherVpn, auto, quota, deadPrompt, manualConfirm)
-            }.collect { _uiState.value = it }
+            }
+                // Item 14: full-list scans (fastest/basket/switch-target) run
+                // on Default, not the UI thread, and identical states never
+                // emit (no recompose on no-op probe batches).
+                .flowOn(kotlinx.coroutines.Dispatchers.Default)
+                .distinctUntilChanged()
+                .collect { _uiState.value = it }
         }
     }
 
@@ -417,9 +425,11 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun doStartEngine(s: Server, auto: Boolean) {
-        // OOM invariant: never start the engine while probe cores run.
-        try { profilesVm.cancelProbe() } catch (_: Exception) {}
+    private suspend fun doStartEngine(s: Server, auto: Boolean) {
+        // OOM invariant + item 3: never start the engine while probe cores
+        // run — JOIN the teardown (socket free) before the start intent.
+        // Post-connect ensureCoverage restarts the fill if still needed.
+        try { profilesVm.cancelProbeAndJoin() } catch (_: Exception) {}
         LogCollector.i("Home", "start: ${s.name} (${s.host}:${s.port}) auto=$auto")
         // Explicit user tap: keep Auto as-is but stamp the manual cooldown so
         // the watchdog doesn't instantly override this pick.
@@ -441,15 +451,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Disconnect is never locked by probes; Connecting bypasses debounce. */
+    /**
+     * Disconnect is never locked by probes or debounce (item 5): an offline
+     * user stuck in Connecting must exit in <1s. Double taps are harmless —
+     * the service ignores redundant stops.
+     */
     fun disconnectFlow() {
         vpnVm.lastUserDisconnectMs = System.currentTimeMillis()
         connectJob?.cancel()
         connectJob = null
-        if (vpnVm.state.value !is VpnViewModel.VpnState.Switching && !vpnVm.canAct()) {
-            viewModelScope.launch { _events.emit(HomeEvent.Toast("لطفاً صبر کنید…")) }
-            return
-        }
         // Cancelled before the service existed: just go idle, no intent storm.
         if (vpnVm.state.value is VpnViewModel.VpnState.Connecting) {
             try { vpnVm.setDisconnected() } catch (_: Exception) {}

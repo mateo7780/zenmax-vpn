@@ -11,7 +11,15 @@ class ZenMaxApplication : Application() {
         super.onCreate()
         LogCollector.init(this)
         LogCollector.i("App", "ZenMax started — Build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) sha=${BuildConfig.GIT_SHA}")
-        logPreviousExit()
+        // Item 11: exit-reason + logcat forensics run off the main thread —
+        // onCreate must return immediately (slow start / ANR otherwise).
+        Thread({
+            try {
+                logPreviousExit()
+            } catch (e: Exception) {
+                try { LogCollector.w("App", "background exit forensics failed: ${e.message}") } catch (_: Exception) {}
+            }
+        }, "zenmax-startup").apply { isDaemon = true }.start()
     }
 
     private fun logPreviousExit() {

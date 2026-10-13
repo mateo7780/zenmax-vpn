@@ -2,6 +2,7 @@ package com.zenmax.vpn.parser
 
 import android.util.Base64
 import com.zenmax.vpn.data.Server
+import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -95,17 +96,56 @@ class SubscriptionParser(
                 .header("Accept", "*/*")
                 .get()
                 .build()
-            val resp = client.newCall(request).execute()
-            if (!resp.isSuccessful) {
-                return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
+            // Bonus: .use{} closes on every path (old code leaked error/null
+            // bodies) + 5MB cap before parse/insertAll (unbounded .string()
+            // on a hostile giant body = OOM).
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
+                }
+                val declared = resp.header("Content-Length")?.toLongOrNull()
+                if (declared != null && declared > MAX_SUB_BYTES) {
+                    return@withContext Result.failure(Exception("Subscription too large ($declared bytes)"))
+                }
+                val body = try {
+                    readCapped(resp)
+                } catch (e: TooLargeException) {
+                    return@withContext Result.failure(e)
+                }
+                if (body.isEmpty()) return@withContext Result.failure(Exception("Empty response"))
+                Result.success(parseContent(body))
             }
-            val body = resp.body?.string() ?: return@withContext Result.failure(Exception("Empty response"))
-            resp.close()
-            Result.success(parseContent(body))
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    companion object {
+        /** Refuse subscription bodies larger than this (parse + insertAll guard). */
+        const val MAX_SUB_BYTES = 5L * 1024 * 1024
+    }
+
+    /** Stream the body with a hard cap; empty string on empty/error. */
+    private fun readCapped(resp: okhttp3.Response): String {
+        return try {
+            val source = resp.body?.source() ?: return ""
+            val buf = okio.Buffer()
+            var total = 0L
+            while (!source.exhausted()) {
+                val read = source.read(buf, 8192)
+                if (read == -1L) break
+                total += read
+                if (total > MAX_SUB_BYTES) throw TooLargeException()
+            }
+            buf.readUtf8()
+        } catch (e: TooLargeException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private class TooLargeException : java.io.IOException("Subscription body exceeds 5MB")}
 
     // ── Latency ─────────────────────────────────────────────────
 
@@ -247,7 +287,7 @@ class SubscriptionParser(
                 flow = params["flow"],
                 encryption = params["encryption"],
                 hostHeader = params["host"],
-                path = params["path"]?.let { URLDecoder.decode(it, "UTF-8") },
+                path = params["path"],
                 headerType = params["headerType"] ?: params["type"],
                 alpn = params["alpn"],
                 rawUri = uri
@@ -263,7 +303,7 @@ class SubscriptionParser(
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authority = beforeFragment.substringBefore("?")
-            val password = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
+            val password = decodeComponent(authority.substringBefore("@"))
             val hostPort = authority.substringAfter("@")
             if (password.isEmpty() || hostPort.isEmpty()) return null
             val (host, port) = splitHostPort(hostPort, 443) ?: return null
@@ -279,7 +319,7 @@ class SubscriptionParser(
                 sni = params["sni"] ?: params["peer"],
                 network = params["type"],
                 hostHeader = params["host"],
-                path = params["path"]?.let { URLDecoder.decode(it, "UTF-8") },
+                path = params["path"],
                 security = params["security"],
                 alpn = params["alpn"],
                 fingerprint = params["fp"],
@@ -333,14 +373,19 @@ class SubscriptionParser(
 
             val (host, port) = splitHostPort(hostPort, 8388) ?: return null
 
-            // Try SIP002 base64 decode; fallback to plain SIP022
+            // Try SIP002 base64 decode; fallback to plain SIP022.
+            // Item 7: a decoded blob is only method:password when the method
+            // is a KNOWN SS cipher — any base64 can decode to garbage with a
+            // ':' (e.g. plain "aes-256-gcm" userInfos), which previously
+            // produced a wrong method/password and a silently dead server.
             val decoded = base64DecodeToString(userInfo)
-            val (method, password) = if (decoded != null && decoded.contains(":")) {
+            val decodedMethod = decoded?.substringBefore(':')?.takeIf { decoded.contains(':') }?.lowercase()
+            val (method, password) = if (decoded != null && decodedMethod in KNOWN_SS_METHODS) {
                 val c = decoded.indexOf(':')
                 decoded.substring(0, c) to decoded.substring(c + 1)
             } else {
                 // Plain SIP022: URL-decode userInfo
-                val plain = URLDecoder.decode(userInfo, "UTF-8")
+                val plain = decodeComponent(userInfo)
                 val c = plain.indexOf(':')
                 if (c == -1) return null
                 plain.substring(0, c) to plain.substring(c + 1)
@@ -354,7 +399,7 @@ class SubscriptionParser(
                 method = method,
                 password = password,
                 plugin = params["plugin"]?.substringBefore(";"),
-                pluginOpts = params["plugin"]?.let { URLDecoder.decode(it, "UTF-8") },
+                pluginOpts = params["plugin"],
                 rawUri = uri
             )
         } catch (_: Exception) { null }
@@ -368,7 +413,7 @@ class SubscriptionParser(
             val beforeFragment = withoutScheme.substringBefore("#")
             val queryPart = beforeFragment.substringAfter("?", "")
             val authority = beforeFragment.substringBefore("?")
-            val auth = URLDecoder.decode(authority.substringBefore("@"), "UTF-8")
+            val auth = decodeComponent(authority.substringBefore("@"))
             val hostPort = authority.substringAfter("@")
             if (hostPort.isEmpty()) return null
             val (host, port) = splitHostPort(hostPort, 443) ?: return null
@@ -408,10 +453,10 @@ class SubscriptionParser(
             val password: String
             val colonIdx = userInfo.indexOf(':')
             if (colonIdx != -1) {
-                uuid = URLDecoder.decode(userInfo.substring(0, colonIdx), "UTF-8")
-                password = URLDecoder.decode(userInfo.substring(colonIdx + 1), "UTF-8")
+                uuid = decodeComponent(userInfo.substring(0, colonIdx))
+                password = decodeComponent(userInfo.substring(colonIdx + 1))
             } else {
-                uuid = URLDecoder.decode(userInfo, "UTF-8")
+                uuid = decodeComponent(userInfo)
                 password = ""
             }
 
@@ -440,6 +485,8 @@ class SubscriptionParser(
     /**
      * Split a `host:port` authority tail, handling bracketed IPv6 (`[::1]:443`).
      * Returns null when the host is empty/unparseable — callers map that to null (skip line).
+     * Item 8: ports coerce to 1..65535 — 0/negative/99999 are dropped with a
+     * log instead of poisoning checkConfig for the whole connect.
      */
     private fun splitHostPort(hostPort: String, defaultPort: Int): Pair<String, Int>? {
         if (hostPort.isEmpty()) return null
@@ -448,15 +495,33 @@ class SubscriptionParser(
             if (end == -1) return null
             val host = hostPort.substring(1, end)
             if (host.isEmpty()) return null
-            val port = hostPort.substring(end + 1).substringAfter(":", "").substringBefore("/").toIntOrNull() ?: defaultPort
+            val port = validPort(hostPort.substring(end + 1).substringAfter(":", "").substringBefore("/"), defaultPort, hostPort)
+                ?: return null
             return host to port
         }
         // Unbracketed bare IPv6 (multiple colons) is ambiguous — skip instead of truncating.
         if (hostPort.count { it == ':' } > 1) return null
         val host = hostPort.substringBefore(":").substringBefore("/").trim()
         if (host.isEmpty()) return null
-        val port = hostPort.substringAfter(":", defaultPort.toString()).substringBefore("/").toIntOrNull() ?: defaultPort
+        val port = validPort(hostPort.substringAfter(":", ""), defaultPort, hostPort) ?: return null
         return host to port
+    }
+
+    /**
+     * Port text -> 1..65535. Empty (no explicit port) and non-numeric fall
+     * back to the protocol default; out-of-range is invalid (null = skip
+     * line). Note: `substringAfter` without default returns "" when absent —
+     * callers rely on "" meaning "no port given".
+     */
+    private fun validPort(raw: String, defaultPort: Int, hostPort: String): Int? {
+        val text = raw.substringBefore("/").trim()
+        if (text.isEmpty()) return defaultPort
+        val port = text.toIntOrNull() ?: return defaultPort
+        if (port !in 1..65535) {
+            LogCollector.w("SubscriptionParser", "Skipping bad port $port in '$hostPort'")
+            return null
+        }
+        return port
     }
 
     private fun decodeTag(rawTag: String): String {
@@ -468,6 +533,31 @@ class SubscriptionParser(
             rawTag
         }
     }
+
+    /**
+     * Item 6 — the SAME '+' guard as decodeTag, for every password / userinfo
+     * / path / query decode. Bare URLDecoder turns '+' (legal in base64
+     * passwords and ws paths) into a space and auth breaks silently.
+     */
+    private fun decodeComponent(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return try {
+            URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
+    /** Item 7 — known Shadowsocks methods (SIP002 + 2022 editions). */
+    private val KNOWN_SS_METHODS = setOf(
+        "aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+        "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+        "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
+        "aes-128-cfb", "aes-192-cfb", "aes-256-cfb",
+        "bf-cfb", "chacha20", "chacha20-ietf", "salsa20", "rc4-md5",
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305", "none", "plain",
+    )
 
     private fun isValidDisplayName(s: String): Boolean {
         if (s.isEmpty()) return false
@@ -534,9 +624,11 @@ class SubscriptionParser(
         return query.split("&")
             .mapNotNull { part ->
                 val eq = part.indexOf('=')
-                if (eq == -1) part to "" else {
-                    val k = URLDecoder.decode(part.substring(0, eq), "UTF-8")
-                    val v = URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                // Item 6: values (path/host/sni/...) go through the guarded
+                // decode — a '+' in a ws path or sni is data, not a space.
+                if (eq == -1) decodeComponent(part) to "" else {
+                    val k = decodeComponent(part.substring(0, eq))
+                    val v = decodeComponent(part.substring(eq + 1))
                     k to v
                 }
             }.toMap()

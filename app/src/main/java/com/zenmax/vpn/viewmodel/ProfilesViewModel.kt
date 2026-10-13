@@ -643,6 +643,41 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         autoRetryUsed = false
         retryInFlight = false
     }
+
+    /**
+     * Item 3 — joinable cancel for the probe->VPN handoff. Same teardown as
+     * [cancelProbe] but awaited: jobs are cancelled AND joined, then pooled
+     * cores are closed and testing flags cleared, all under the probe guard
+     * mutex so no new probe sneaks in mid-teardown. The caller (engine start)
+     * resumes only when the CommandServer socket is free — no more
+     * "bind: address already in use" on the first tap after a probe.
+     */
+    suspend fun cancelProbeAndJoin() {
+        try { com.zenmax.vpn.cloud.ReportSync.cancelLive() } catch (_: Exception) {}
+        val jobs = probeGuardMutex.withLock {
+            val js = activeJobs.values.toList() + listOfNotNull(activeProbeJob)
+            activeJobs.clear()
+            activeProbeJob = null
+            _isProbing.value = false
+            _probingProfileIds.value = emptySet()
+            currentProbeIsAuto = false
+            _probeIsAuto.value = false
+            autoRetryUsed = false
+            retryInFlight = false
+            js
+        }
+        jobs.forEach { try { it.cancel() } catch (_: Exception) {} }
+        try { ProbeScope.cancelAll() } catch (_: Exception) {}
+        ProbeScope.groupProbing = false
+        jobs.forEach { try { it.join() } catch (_: Exception) {} }
+        try { com.zenmax.vpn.service.ProbeCoreRunner.closeAll() } catch (_: Exception) {}
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                serverDao.clearAllTesting()
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun onCleared() {
         cancelProbe()
         super.onCleared()

@@ -91,7 +91,10 @@ object DnsBootstrap {
     }
 
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
-    private fun clientFor(p: Provider): OkHttpClient = clients.getOrPut(p.id) {
+    // Item 13: keyed by full provider identity, not the fixed id — editing a
+    // custom URL kept id "custom" and silently reused the OLD host pin.
+    private fun clientKey(p: Provider): String = "${p.id}|${p.host}|${p.path}"
+    private fun clientFor(p: Provider): OkHttpClient = clients.getOrPut(clientKey(p)) {
         OkHttpClient.Builder()
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> =

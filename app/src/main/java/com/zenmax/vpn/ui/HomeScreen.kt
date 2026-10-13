@@ -79,6 +79,7 @@ fun HomeScreen(
 
     LaunchedEffect(serversVm, profilesVm, vpnVm) {
         serversVm.attachVpnViewModel(vpnVm)
+        serversVm.attachProfilesVm(profilesVm)
         homeVm.attach(serversVm, profilesVm, vpnVm)
     }
     LaunchedEffect(Unit) {

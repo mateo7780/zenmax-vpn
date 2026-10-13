@@ -95,7 +95,8 @@ fun NavigationRoot(app: ZenMaxApplication) {
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
     // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
-    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
+    // Item 3: attach profilesVm too so auto-connect joins probe teardown.
+    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm); serversVm.attachProfilesVm(profilesVm) }
 
     // ── Auto-probe (scenarios 1 & 3 + guard 6) ──────────────────────
     //  1: VPN ON + Auto OFF->ON  => auto test active profile

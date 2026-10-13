@@ -25,6 +25,10 @@ object BrainCheck {
         OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
+            // Item 5: hard total bound — the check runs inside a cancellable
+            // job, but the blocking execute() itself must also return even if
+            // the coroutine lingers (write default would be 10s).
+            .callTimeout(7, TimeUnit.SECONDS)
             .build()
     }
 

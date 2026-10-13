@@ -180,8 +180,13 @@ object ConfigCloud {
         val appVer = try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
         } catch (_: Exception) { "" }
+        val batch = reports.take(REPORT_LIMIT_PER_SYNC)
+        // Item 12: one batched POST first (up to 50 verdicts, one round-trip
+        // instead of 50). Unknown endpoint or any transport error falls back
+        // to the legacy sequential loop below — server decides by status.
+        if (sendReportsBatch(ctx, batch, op, dev, appVer)) return@withContext batch.size
         var sent = 0
-        for (r in reports.take(REPORT_LIMIT_PER_SYNC)) {
+        for (r in batch) {
             try {
                 val json = JSONObject()
                     .put("config_hash", r.configHash)
@@ -206,6 +211,43 @@ object ConfigCloud {
             }
         }
         sent
+    }
+
+    /**
+     * Batched crowd reports: POST /api/reports with one JSON array.
+     * True only when the server accepts the batch (2xx). 404/5xx/timeout =
+     * false and the caller falls back to sequential /api/report.
+     */
+    private suspend fun sendReportsBatch(
+        ctx: Context,
+        batch: List<Report>,
+        op: String,
+        dev: String,
+        appVer: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val arr = org.json.JSONArray()
+            for (r in batch) {
+                arr.put(
+                    org.json.JSONObject()
+                        .put("config_hash", r.configHash)
+                        .put("success", if (r.success) 1 else 0)
+                        .put("delay_ms", r.delayMs)
+                )
+            }
+            val json = org.json.JSONObject()
+                .put("operator", op)
+                .put("device_id", dev)
+                .put("app_version", appVer)
+                .put("reports", arr)
+                .toString()
+            val req = Request.Builder().url("${baseUrl(ctx)}/api/reports")
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "ZenMax/2.0").build()
+            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun sendUsage(ctx: Context, up: Long, down: Long): Boolean = withContext(Dispatchers.IO) {
