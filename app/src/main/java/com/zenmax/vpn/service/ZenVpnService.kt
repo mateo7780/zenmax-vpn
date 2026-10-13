@@ -247,17 +247,17 @@ class ZenVpnService : VpnService() {
                     pool.map { s -> async { resolveVpn(s) } }.awaitAll()
                 }
                 LogCollector.i(TAG, "bootstrap tiers: doh_ok=${tierCounts[DnsBootstrap.DnsTier.DOH_OK] ?: 0} tainted=${tierCounts[DnsBootstrap.DnsTier.SYSTEM_TAINTED] ?: 0} passthrough=${tierCounts[DnsBootstrap.DnsTier.PASSTHROUGH] ?: 0}")
-                // Pool contract: Auto OFF = single-member config (no urltest),
-                // even if the intent carried a stale pool.
-                val autoOn = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
-                val effPool = if (autoOn) resolvedPool else emptyList()
+                // Pool contract (always-manual): every config carries the
+                // proven pool as an in-tunnel urltest group (silent
+                // core-owned failover for survival).
+                val effPool = resolvedPool
                 // Item 1: currentPool is the RESOLVED source the config was
                 // built from — the core's live tags embed resolved addresses,
                 // so matching them against unresolved intent hostnames could
                 // never hit and the notification stuck on the launch server.
                 currentPool = listOf(resolvedTarget) + effPool
                 val fakeIp = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
-                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = autoOn, enableFakeIp = fakeIp)
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = true, enableFakeIp = fakeIp)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
@@ -440,11 +440,10 @@ class ZenVpnService : VpnService() {
                     val resolvedSwTarget = resolveSw(server)
                     val resolvedSwPool = coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() }
                     LogCollector.i(TAG, "switch bootstrap tiers: doh_ok=${tierCountsSw[DnsBootstrap.DnsTier.DOH_OK] ?: 0} tainted=${tierCountsSw[DnsBootstrap.DnsTier.SYSTEM_TAINTED] ?: 0} passthrough=${tierCountsSw[DnsBootstrap.DnsTier.PASSTHROUGH] ?: 0}")
-                    val autoSw = try { AppSettings.isAutoConnectEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                     val fakeIpSw = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                     val config = singBoxManager!!.generateConfig(
                         resolvedSwTarget, flags.enableFragment, resolvedSwPool,
-                        flags.enableDpiBypass, dnsProvSw, autoPool = autoSw, enableFakeIp = fakeIpSw)
+                        flags.enableDpiBypass, dnsProvSw, autoPool = true, enableFakeIp = fakeIpSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
                         // Item 1: store what the config was built from

@@ -89,7 +89,6 @@ fun HomeScreen(
 
     LaunchedEffect(serversVm, profilesVm, vpnVm) {
         serversVm.attachVpnViewModel(vpnVm)
-        serversVm.attachProfilesVm(profilesVm)
         homeVm.attach(serversVm, profilesVm, vpnVm)
     }
     LaunchedEffect(Unit) {
@@ -179,7 +178,6 @@ fun HomeScreen(
         onCancelFill = { homeVm.cancelFill() },
         onSwitch = { homeVm.switchServer() },
         onTestPing = { homeVm.testPing() },
-        onAutoChange = { homeVm.setAuto(it) },
         onServerTap = { if (st.hasServers) onNavigateToServers() else onNavigateToProfiles() },
         onManageTap = onNavigateToProfiles,
         onClearDead = { homeVm.clearDeadPrompt() },
@@ -229,7 +227,6 @@ fun HomeContent(
     onCancelFill: () -> Unit = {},
     onSwitch: () -> Unit = {},
     onTestPing: () -> Unit = {},
-    onAutoChange: (Boolean) -> Unit = {},
     onServerTap: () -> Unit = {},
     onManageTap: () -> Unit = {},
     onClearDead: () -> Unit = {},
@@ -347,7 +344,7 @@ fun HomeContent(
             }
         }
         Spacer(Modifier.height(8.dp))
-        AutoRow(auto = st.autoEnabled, fastestName = st.fastestName, readyCount = st.readyCount, onChange = onAutoChange)
+        AutoRow(fastestName = st.fastestName, readyCount = st.readyCount)
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onManageTap) { Text("مدیریت پروفایل‌ها و سرورها") }
         Text(
@@ -600,7 +597,8 @@ private fun PingBars(latencyMs: Int?) {
 }
 
 @Composable
-private fun AutoRow(auto: Boolean, fastestName: String?, readyCount: Int, onChange: (Boolean) -> Unit) {
+private fun AutoRow(fastestName: String?, readyCount: Int) {
+    // C: toggle deleted (always-manual) — readiness line stays until H.
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(AUTO_H).padding(horizontal = 14.dp),
@@ -608,16 +606,14 @@ private fun AutoRow(auto: Boolean, fastestName: String?, readyCount: Int, onChan
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Text("اتصال خودکار", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("وضعیت سرورها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
-                    if (auto) fastestName?.let { "سریع‌ترین: $it" }
-                        ?: if (readyCount > 0) "$readyCount سرور آماده" else "سرور سالمی نیست"
-                    else "خاموش — انتخاب دستی",
+                    fastestName?.let { "سریع‌ترین: $it" }
+                        ?: if (readyCount > 0) "$readyCount سرور آماده" else "سرور سالمی نیست",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            Switch(checked = auto, onCheckedChange = onChange)
         }
     }
 }
@@ -633,7 +629,7 @@ private fun fakeServer(ping: Int?, testing: Boolean = false) = Server(
 )
 
 private fun galleryBase(tunnel: VpnViewModel.VpnState) = HomeUiState(
-    tunnel = tunnel, server = fakeServer(96), autoEnabled = true,
+    tunnel = tunnel, server = fakeServer(96),
     fastestName = "سرور نمونه آلمان", readyCount = 12,
     switchTargetName = "سرور نمونه فنلاند", hasServers = true,
     quotaMax = 100L * 1073741824, quotaRemain = 62L * 1073741824, quotaDays = 18

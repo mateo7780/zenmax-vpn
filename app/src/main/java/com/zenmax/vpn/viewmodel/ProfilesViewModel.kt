@@ -165,107 +165,32 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeError = MutableStateFlow<String?>(null)
     val probeError: StateFlow<String?> = _probeError
 
-    /** Auto-probe verified target — Navigation auto-starts VPN when disconnected. Set only for auto probes. */
-    private val _autoTarget = MutableStateFlow<com.zenmax.vpn.data.Server?>(null)
-    val autoTarget: StateFlow<com.zenmax.vpn.data.Server?> = _autoTarget
-    fun clearAutoTarget() { _autoTarget.value = null }
-    /** Last probe start (any kind) — AutoProbe scenarios skip when fresh (<30s). */
+    /** Last probe start — informational only (logs). */
     @Volatile var lastProbeStartMs: Long = 0L
         private set
-
-    /** Last probe start per profile — auto round-robins least-recent first. */
-    private val lastProbeAtMap = java.util.concurrent.ConcurrentHashMap<Long, Long>()
-
-    /** Least-recently-probed enabled profile (null when none enabled). */
-    fun nextAutoProfileId(): Long? {
-        val enabled = try { profiles.value.filter { it.isEnabled } } catch (_: Exception) { emptyList() }
-        if (enabled.isEmpty()) return null
-        return enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }?.id
-    }
-
-    companion object {
-        /** Shared basket: below MIN fill once up to CAP, 5..20 is fine, one pass only. */
-        const val BASKET_MIN = 5
-        const val BASKET_CAP = 20
-        const val FRESH_WINDOW_MS = 600_000L
-    }
-
-    /**
-     * Unified background engine: one shared basket. If global fresh count < target,
-     * probe the stalest enabled profile (oldest probe time). No per-sub quota.
-     */
-    fun ensureCoverage(reason: String) {
-        val enabled = try { profiles.value.filter { it.isEnabled } } catch (_: Exception) { emptyList() }
-        if (enabled.isEmpty()) return
-        if (probingProfileIds.value.isNotEmpty()) {
-            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): probe running — skip")
-            return
-        }
-        ProbeScope.scope.launch {
-            try {
-                // Fresh-alive only: a latencyMs>0 from hours ago is a rumor —
-                // count via isAliveFresh (same helper as pool/rate lane).
-                val now = System.currentTimeMillis()
-                var globalFresh = 0
-                for (p in enabled) {
-                    try { globalFresh += serverDao.getByProfile(p.id).count { it.isAliveFresh(now) } } catch (_: Exception) {}
-                }
-                if (globalFresh >= BASKET_MIN) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket ok ($globalFresh, min=$BASKET_MIN) — sleep")
-                    return@launch
-                }
-                // Stalest profile first — no quota, just oldest probe age.
-                val target = enabled.minByOrNull { lastProbeAtMap[it.id] ?: 0L }
-                if (target != null) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "ensureCoverage ($reason): basket low ($globalFresh<$BASKET_MIN) — one fill on ${target.name}")
-                    probeProfileServers(target.id, autoSelectFastest = true, isAuto = true)
-                }
-            } catch (e: Exception) {
-                com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "ensureCoverage failed: ${e.message}")
-            }
-        }
-    }
 
     // RC-04: per-profile job map — no shared mutable Job refs
     private var activeProbeJob: Job? = null
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val probeGuardMutex = Mutex()
-    @Volatile private var currentProbeIsAuto: Boolean = false
-    // Home needs to tell auto-counting (locks button) from a manual test
-    // (must NOT touch the button). Synced with currentProbeIsAuto below.
-    private val _probeIsAuto = MutableStateFlow(false)
-    val probeIsAuto: StateFlow<Boolean> = _probeIsAuto.asStateFlow()
-    // Auto retry-once: a failed AUTO probe retries itself a single time so one
-    // transient core error doesn't strand the user on Home with no winner.
-    // Manual probes never retry (user is watching and decides).
-    @Volatile private var autoRetryUsed = false
-    // Marks a retry run so its start doesn't reopen the retry budget (one retry ever per failure).
-    @Volatile private var retryInFlight = false
 
+    /**
+     * Manual probe of one profile (explicit ⚡ tap or F1/F0 engine).
+     * Single-test globally: a second tap while one runs is refused with
+     * an honest message — never queued, never merged.
+     */
     fun probeProfileServers(
         profileId: Long,
         timeoutMs: Long = 3_000,
-        autoSelectFastest: Boolean = false,
-        isAuto: Boolean = autoSelectFastest,
-        chainedIds: Set<Long> = emptySet(),
     ) {
-        // Single-test globally — atomic with priority: auto can cancel manual
+        // Single-test globally: a second tap while one runs is refused
+        // with an honest message — never queued, never merged.
         ProbeScope.scope.launch {
             var shouldRun = false
-            var shouldCancelManual = false
-            var manualJobToCancel: Job? = null
             probeGuardMutex.withLock {
-                val currentlyProbing = _probingProfileIds.value.isNotEmpty()
-                val isManualRunning = currentlyProbing && !currentProbeIsAuto
-                if (!currentlyProbing) {
+                if (_probingProfileIds.value.isEmpty()) {
                     _probingProfileIds.value = _probingProfileIds.value + profileId
-                    currentProbeIsAuto = isAuto
-                    _probeIsAuto.value = isAuto
                     shouldRun = true
-                } else if (isAuto && isManualRunning) {
-                    // Manual is boss: auto waits, will reuse manual's fresh results after it finishes
-                    _probeError.value = "تست دستی در حال اجراست — خودکار صبر می‌کند"
-                    shouldRun = false
                 } else if (_probingProfileIds.value.contains(profileId)) {
                     // Same profile already probing
                     shouldRun = false
@@ -275,42 +200,24 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     shouldRun = false
                 }
             }
-            if (shouldCancelManual) {
-                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "Auto preempts manual — cancelling previous")
-                try { manualJobToCancel?.cancel() } catch (_: Exception) {}
-                // Clear previous probing set except new one, and clear testing flags
-                try { serverDao.clearAllTesting() } catch (_: Exception) {}
-                // Give core 150ms to stop
-                kotlinx.coroutines.delay(300)
-            }
             if (!shouldRun) {
-                if (!shouldCancelManual) {
-                    val msg = if (_probingProfileIds.value.contains(profileId)) "Guard 6: already probing $profileId — skip" else "Single-test: blocked $profileId while ${_probingProfileIds.value} running"
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", msg)
-                }
+                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "single-test: blocked $profileId while ${_probingProfileIds.value} running")
                 return@launch
             }
             val job = launch {
             _isProbing.value = true
             ProbeScope.groupProbing = true
             _probeError.value = null
-            // A retry run consumes the budget; only a fresh run reopens it.
-            if (retryInFlight) retryInFlight = false else autoRetryUsed = false
-            _autoTarget.value = null
             lastProbeStartMs = System.currentTimeMillis()
-            lastProbeAtMap[profileId] = System.currentTimeMillis()
             val app = getApplication<Application>() as ZenMaxApplication
             val repo = Repository(db, app)
             val results = mutableListOf<ProbeResult>()
             var errored: String? = null
             var completedOk = false
             try {
-                // A1 unified probe: the bulk test below streams results; ONE
-                // early trigger verifies the best once mid-probe; the
-                // end-of-probe findWinner (lane=unified) owns the final
-                // target. No current fast path, no rate lane, no gate round.
-                val earlyTargetRef = java.util.concurrent.atomic.AtomicReference<com.zenmax.vpn.data.Server?>(null)
-                val earlyFired = java.util.concurrent.atomic.AtomicBoolean(false)
+                // Manual bulk test: streams results + crowd verdicts. No
+                // winner lanes, no target publishes — the sheets (F1/F0)
+                // and the manager rows consume DB freshness explicitly.
                 // Real protocol probing: ProbeCoreRunner does full handshakes via a
                 // temp sing-box core. Works with VPN on or off (see v1.0.45 notes).
                 try {
@@ -328,41 +235,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         // Cloud live report: every verdict counts even if the
                         // probe is cancelled later. Fire-and-forget, never blocks.
                         try { com.zenmax.vpn.cloud.ReportSync.pushLive(getApplication(), profileId, res.serverId, res.latencyMs) } catch (_: Exception) {}
-                        // A1 ONE early trigger: at the first moment >=3 alive
-                        // exist mid-probe, verify the best (score rank) once
-                        // on the verify lane; pass -> publish immediately.
-                        // Single trigger per probe — never retried, never
-                        // republished; the end-of-probe rule owns the final.
-                        if (autoSelectFastest && isAuto && earlyTargetRef.get() == null) {
-                            val aliveIds = synchronized(results) { results.filter { it.latencyMs > 0 }.map { it.serverId }.toSet() }
-                            if (aliveIds.size >= 3 && earlyFired.compareAndSet(false, true)) {
-                                val best = try {
-                                    repo.getServersByProfile(profileId)
-                                        .filter { it.id in aliveIds }
-                                        .sortedByScore { repo.successRate(it) }
-                                        .firstOrNull()
-                                } catch (_: Exception) { null }
-                                if (best != null) {
-                                    try {
-                                        coroutineContext.ensureActive()
-                                        val (ok, pb) = withTimeoutOrNull(6_000) { repo.verifyAndProof(best.id) } ?: (false to 0L)
-                                        if (ok && pb > 0) {
-                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early: ${best.name} verified mid-probe — publishing target")
-                                            earlyTargetRef.set(best)
-                                            if (isAuto) _autoTarget.value = best
-                                        } else if (!ok) {
-                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early: ${best.name} failed verify — unified end-of-probe decides")
-                                        } else {
-                                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "early: ${best.name} failed proof — unified end-of-probe decides")
-                                        }
-                                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "early failed: ${e.message}")
-                                    }
-                                } else {
-                                    com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "early: 3+ alive but no candidate row — unified end-of-probe decides")
-                                }
-                            }
-                        }
                     }
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     // ProbeCoreRunner failed — no cold fallback. Surface the real libbox error.
@@ -373,49 +245,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                         throw IllegalStateException("Server test failed: $msg", e)
                     }
                 }
-                // A1 unified end of probe (auto only): findWinner verifies
-                // the top-3 sequentially on the verify lane. The early target
-                // stands unless the winner is strictly better — higher score,
-                // or same score with latency >=40ms better (anti-19:08:33).
-                // Manual probes need no winner (nothing connects from them).
-                if (autoSelectFastest && isAuto) {
-                    try {
-                        val w = findWinner(profileId)
-                        val early = earlyTargetRef.get()
-                        if (early != null && w != null && w.id != early.id) {
-                            val fresh = try { repo.getServersByProfile(profileId) } catch (_: Exception) { emptyList() }
-                            val er = fresh.firstOrNull { it.id == early.id }
-                            val wr = fresh.firstOrNull { it.id == w.id }
-                            val re = if (er != null) repo.successRate(er) else 0.0
-                            val rw = if (wr != null) repo.successRate(wr) else 0.0
-                            val el = er?.latencyMs ?: Int.MAX_VALUE
-                            val wl = wr?.latencyMs ?: Int.MAX_VALUE
-                            if (rw > re || (rw == re && el - wl >= 40)) {
-                                if (isAuto) _autoTarget.value = w
-                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "end-of-probe: ${w.name} strictly better than early ${early.name} — replacing target")
-                            } else {
-                                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "end-of-probe: keeping early ${early.name} over ${w.name} (early stands)")
-                            }
-                        } else if (w != null && early == null) {
-                            if (isAuto) _autoTarget.value = w
-                        } else if (w != null) {
-                            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "end-of-probe: winner confirms early ${early?.name} (single publish kept)")
-                        }
-                        // w == null: findWinner already logged winner= none; a
-                        // published early target (if any) stands as-is.
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "unified end-of-probe failed: ${e.message}")
-                    }
-                }
-                if (autoSelectFastest) {
-                    // Smart-Connect: DB selection is NOT touched here. While
-                    // connected the core-side urltest pool owns switching;
-                    // while disconnected the autoTarget effect starts the VPN
-                    // (its config carries the pool, so launch lands on the
-                    // best member without an app-level switch).
-                }
+                // Manual probes touch no selection: the manager rows and the
+                // F1/F0 sheets read DB freshness explicitly. While connected
+                // the core-side urltest pool owns switching; while
+                // disconnected the user taps an explicit row.
                 completedOk = true
                 // Cloud live reports already flowed per-verdict via pushLive
                 // (+flushLive in finally). No end-of-probe sample: it would
@@ -436,7 +269,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 ProbeScope.groupProbing = false
                 probeGuardMutex.withLock {
                     _probingProfileIds.value = _probingProfileIds.value - profileId
-                    if (_probingProfileIds.value.isEmpty()) { currentProbeIsAuto = false; _probeIsAuto.value = false }
                 }
                 _isProbing.value = _probingProfileIds.value.isNotEmpty()
                 if (errored != null) _probeError.value = errored
@@ -445,24 +277,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 synchronized(results) {
                     probeResults.value = (results + probeResults.value).distinctBy { it.serverId }
                 }
-                // One automatic retry for AUTO probes only: a transient core
-                // failure shouldn't strand Home with no winner and no error path.
-                // Cancelled runs (errored == null) and manual runs never retry.
-                if (errored != null && isAuto && !autoRetryUsed) {
-                    autoRetryUsed = true
-                    retryInFlight = true
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto probe failed ($errored) — one retry")
-                    try {
-                        kotlinx.coroutines.delay(1000)
-                        probeProfileServers(profileId, timeoutMs, autoSelectFastest, isAuto, chainedIds)
-                    } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-                }
-                // Single pass only: one fill per trigger, whatever it finds is accepted.
-                // No chaining — a dead round just ends, next trigger retries later.
-                // (A1: the tunnel-down publish lives in the unified end-of-probe
-                // above — a verified winner publishes whenever auto is on.)
-                if (completedOk && isAuto && errored == null && _autoTarget.value == null) {
-                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "auto fill done on $profileId — single pass, no chain")
+                // Single pass only: one test per tap, whatever it finds is accepted.
+                // No chaining, no retry — a dead round just ends, the user taps again.
+                if (completedOk && errored == null) {
+                    com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "probe done on $profileId — single pass, no chain")
                 }
             }
             }
@@ -472,50 +290,9 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * A1 unified winner (lane=unified): rank alive-fresh non-fake servers by
-     * score desc, then fresh latencyMs, then id; take the top-3; verify
-     * SEQUENTIALLY on the verify lane with a HARD 6s budget each (a timeout
-     * counts as fail-fast, never as an ambiguous hang); TOTAL budget 15s,
-     * then best-effort (first proven or null). Proven = verify ok AND proof
-     * bytes > 0. Logs exactly one `winner=` line per call. The same function
-     * serves launch, watchdog rescue and switch — no per-entry lanes.
-     */
-    suspend fun findWinner(profileId: Long): com.zenmax.vpn.data.Server? {
-        val repo = Repository(db, getApplication())
-        val now = System.currentTimeMillis()
-        val cands = try {
-            repo.getServersByProfile(profileId)
-                .filter { !it.isFakeInfo() && it.isAliveFresh(now) }
-                .sortedByScore { repo.successRate(it) }
-                .take(3)
-        } catch (_: Exception) { emptyList() }
-        if (cands.isEmpty()) {
-            com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "winner= none (no alive candidates) lane=unified")
-            return null
-        }
-        val deadlineMs = System.currentTimeMillis() + 15_000
-        for (c in cands) {
-            if (System.currentTimeMillis() > deadlineMs) {
-                com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "winner= none (15s total budget spent) lane=unified")
-                return null
-            }
-            try {
-                currentCoroutineContext().ensureActive()
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            val (ok, bytes) = try {
-                withTimeoutOrNull(6_000) { repo.verifyAndProof(c.id) } ?: (false to 0L)
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { false to 0L }
-            if (ok && bytes > 0) {
-                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "winner= ${c.name} lane=unified")
-                return c
-            } else {
-                com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "unified: ${c.name} not proven — next")
-            }
-        }
-        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "winner= none (top-3 unproven) lane=unified")
-        return null
-    }
+    // C: unified-winner machinery deleted with the auto publish
+    // machines — the explicit sheets (F1/F0) and manager rows verify
+    // on demand instead.
 
     // ── F0 FETCH (explicit cloud refresh + pick sheet) ──────────
 
@@ -663,10 +440,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         }
         _isProbing.value = false
         _probingProfileIds.value = emptySet()
-        currentProbeIsAuto = false
-        _probeIsAuto.value = false
-        autoRetryUsed = false
-        retryInFlight = false
     }
 
     /**
@@ -685,10 +458,6 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
             activeProbeJob = null
             _isProbing.value = false
             _probingProfileIds.value = emptySet()
-            currentProbeIsAuto = false
-            _probeIsAuto.value = false
-            autoRetryUsed = false
-            retryInFlight = false
             js
         }
         jobs.forEach { try { it.cancel() } catch (_: Exception) {} }

@@ -52,14 +52,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     // must stay tappable (single isBusy def shared with all screens).
     val isBusy: Boolean get() = _state.value is VpnState.Connecting || _state.value is VpnState.Disconnecting
 
-    @Volatile private var lastActionMs = 0L
-    @Volatile private var lastActionDir = ""
-    /** A3: same-direction anti-double-tap window. Disconnect + connect-cancel
-     * are ALWAYS exempt (they never call canAct — the service ignores
-     * redundant stops, so double taps are harm-free). */
-    private val SAME_DIR_DEBOUNCE_MS = 300L
-    /** User taps disconnect here — auto-start stays quiet shortly after. */
-    @Volatile var lastUserDisconnectMs = 0L
+    @Volatile var lastUserDisconnectMs: Long = 0L
     /** User taps connect here — an explicit tap overrides the post-disconnect
      * quiet window (the tap is newer than the disconnect, so it is a fresh
      * request, not a resurrection). */
@@ -148,28 +141,6 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 LogCollector.w("VpnViewModel", "reconcile failed: ${e.message}")
             }
         }
-    }
-
-    /**
-     * A3: 300ms same-direction anti-double-tap. Opposite directions (connect
-     * vs disconnect intent paths) never block each other; disconnect and
-     * connect-cancel never call here at all (always exempt). Busy
-     * (Connecting/Disconnecting) still blocks connects — that is engine
-     * state, not a cooldown.
-     */
-    fun canAct(dir: String = "connect"): Boolean {
-        if (isBusy) {
-            LogCollector.w("VpnViewModel", "blocked: busy $_state")
-            return false
-        }
-        val now = System.currentTimeMillis()
-        if (dir == lastActionDir && now - lastActionMs < SAME_DIR_DEBOUNCE_MS) {
-            LogCollector.w("VpnViewModel", "blocked: same-direction double-tap ${now - lastActionMs}ms")
-            return false
-        }
-        lastActionDir = dir
-        lastActionMs = now
-        return true
     }
 
     fun setConnecting() {

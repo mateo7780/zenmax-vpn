@@ -16,12 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.data.sortedForDisplay
 import com.zenmax.vpn.ui.latencyLabel
@@ -36,22 +34,6 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
-    val ctx = LocalContext.current
-    var autoEnabled by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
-    // A2: the ONE pick owns the header (top-score alive, not min-ping).
-    val fastest = remember(servers) {
-        servers.sortedForDisplay({ vm.successRate(it) }).firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
-    }
-
-    DisposableEffect(ctx) {
-        val prefs = ctx.getSharedPreferences(AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-        autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == AppSettings.KEY_AUTO_CONNECT) autoEnabled = AppSettings.isAutoConnectEnabled(ctx)
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
 
     // Stable per-profile numbering: each profile's servers numbered 1..N by id ASC, stable across sorts
     val idToStableNumber = remember(servers) {
@@ -87,43 +69,8 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
             }
         } else {
             LazyColumn(modifier = Modifier.padding(padding), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "auto_header") {
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = if (autoEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    if (autoEnabled) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("ON") }
-                                }
-                                Text(
-                                    fastest?.let { displayName(it) + " • ${it.latencyMs}ms • ${it.protocol}" } ?: "Turn on Auto to select fastest automatically",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Switch(checked = autoEnabled, onCheckedChange = {
-                                    autoEnabled = it
-                                    AppSettings.setAutoConnectEnabled(ctx, it)
-                                })
-                                if (fastest != null) {
-                                    Button(
-                                        onClick = { vm.selectServer(fastest) },
-                                        enabled = !fastest.isSelected,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) { Text(if (fastest.isSelected) "Selected" else "Use Fastest", style = MaterialTheme.typography.labelSmall) }
-                                }
-                            }
-                        }
-                    }
-                }
+                // C: auto header card deleted (always-manual). The top pick
+                // stays reachable as the first row (ONE score sort).
                 items(displayedServers, key = { it.id }) { s ->
                     ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting, onSelect = { vm.selectServer(s) }, onTest = { vm.testSingleServer(s.id) }, onDelete = { confirmDelete = s })
                 }

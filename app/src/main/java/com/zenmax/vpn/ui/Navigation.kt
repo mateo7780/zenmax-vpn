@@ -21,10 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.zenmax.vpn.data.isAliveFresh
-import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
@@ -52,105 +49,26 @@ val bottomNavItems = listOf(Screen.Home, Screen.Servers, Screen.Profiles, Screen
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
     val navController = rememberNavController()
-    val ctx = LocalContext.current
-    // Cloud operator gate: first run (or operator reset) forces the Persian
-    // picker BEFORE Home. Synced flag persists in the same prefs.
-    var cloudReady by remember {
-        mutableStateOf(
-            ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-                .getBoolean("cloud_operator_synced", false)
-        )
-    }
-    if (!cloudReady) {
-        com.zenmax.vpn.ui.OperatorPickerScreen(
-            onOperatorSynced = { _, _ -> },
-            onDismiss = {
-                ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-                    .edit().putBoolean("cloud_operator_synced", true).apply()
-                cloudReady = true
-            }
-        )
-        return
-    }
     val vpnVm: VpnViewModel = viewModel()
     val serversVm: ServersViewModel = viewModel()
     val profilesVm: ProfilesViewModel = viewModel()
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val servers by serversVm.servers.collectAsState()
-    val profiles by profilesVm.profiles.collectAsState()
-    val probingIds by profilesVm.probingProfileIds.collectAsState()
-    var isAutoEnabled by remember { mutableStateOf(com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) }
-    // Keep isAutoEnabled reactive — STRONG ref via DisposableEffect (fixes WeakReference GC bug)
-    androidx.compose.runtime.DisposableEffect(ctx) {
-        val prefs = ctx.getSharedPreferences(com.zenmax.vpn.ui.AppSettings.PREFS, android.content.Context.MODE_PRIVATE)
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == com.zenmax.vpn.ui.AppSettings.KEY_AUTO_CONNECT) {
-                isAutoEnabled = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
-            }
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        isAutoEnabled = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
 
-    // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can hot-swap
-    // from ANY tab — without this, vpnVm is null and hot-swap silently skips.
-    // Item 3: attach profilesVm too so auto-connect joins probe teardown.
-    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm); serversVm.attachProfilesVm(profilesVm) }
+    // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can switch
+    // the live tunnel from ANY tab — without this, vpnVm is null and the
+    // live switch silently skips (DB-only select).
+    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
 
-    // ── Auto-probe (scenarios 1 & 3 + guard 6) ──────────────────────
-    //  1: VPN ON + Auto OFF->ON  => auto test active profile
-    //  3: VPN OFF->ON + Auto ON  => auto test active profile
-    //  2: VPN OFF + Auto OFF->ON => NO test (just be ready)
-    //  6: guard — skip if already probing that profile
-    val activeProfile = profiles.firstOrNull { it.isEnabled } ?: profiles.firstOrNull()
-    var prevAuto by remember { mutableStateOf(isAutoEnabled) }
-    var prevConnected by remember { mutableStateOf(isConnected) }
-    LaunchedEffect(isAutoEnabled, isConnected, activeProfile?.id) {
-        val active = activeProfile
-        val wasAuto = prevAuto
-        val wasConnected = prevConnected
-        // update prev for next run before early returns (so transitions are not lost)
-        prevAuto = isAutoEnabled
-        prevConnected = isConnected
-        if (active == null) return@LaunchedEffect
-        if (probingIds.contains(active.id)) {
-            LogCollector.i("AutoProbe", "Guard 6: already probing ${active.name} — skip auto-probe")
-            return@LaunchedEffect
-        }
-        // Fresh results (<30s since last probe start) — skip, avoids a second
-        // full probe right after an auto-probe auto-connected us. Item 3: a
-        // cut-short fill leaves the basket low, so the post-connect fill is
-        // only skipped when the basket is already healthy.
-        // A6: freshness-gated count — a stale ping never counts as ready.
-        val nowBasket = System.currentTimeMillis()
-        val basketCount = servers.count { it.isAliveFresh(nowBasket) && !it.isFakeInfo() }
-        if (basketCount >= ProfilesViewModel.BASKET_MIN && System.currentTimeMillis() - profilesVm.lastProbeStartMs < 10_000) {
-            LogCollector.i("AutoProbe", "Fresh probe (<30s) — skip auto-probe for ${active.name}")
-            return@LaunchedEffect
-        }
-        // Scenario 1: Auto OFF->ON while VPN already Connected
-        if (!wasAuto && isAutoEnabled && isConnected) {
-            LogCollector.i("AutoProbe", "Scenario 1: Auto ON while VPN Connected")
-            profilesVm.ensureCoverage("scenario-1")
-            return@LaunchedEffect
-        }
-        // Scenario 3: VPN OFF->ON while Auto ON (also the post-connect fill)
-        if (!wasConnected && isConnected && isAutoEnabled) {
-            LogCollector.i("AutoProbe", "Scenario 3: VPN Connected with Auto ON")
-            profilesVm.ensureCoverage("scenario-3")
-        }
-    }
-
-    // Auto-connect: verified auto-probe target while the tunnel is DOWN.
-    // First-run fix — previously nothing ever started the VPN after an
-    // auto-probe found its winner while disconnected (user had to tap).
-    // NOTE: while CONNECTED the core-side urltest pool owns switching —
-    // app-level selectServer here would trigger a clean-reconnect teardown
-    // (the exact drop the pool exists to avoid). So live arrivals only clear.
-    // Item F: per-server last cheap-rescue timestamp (rescue-to-self guard).
-    val selfRescueAt = remember { mutableMapOf<Long, Long>() }
+    // Manual post-connect check: REMOVED per user rule — a manual tunnel
+    // lives until the user kills it. No verify, no auto-drop, no Toast.
+    // (Single-card tests still score/display; they never touch the tunnel.)
+    // Watchdog retry flag: a dead-tunnel signal blocked by a running probe
+    // bumps this; the effect below re-checks once in 15s. A local suspend
+    // fun can't launch coroutines itself on this toolchain, so the retry
+    // lives in a LaunchedEffect, not inside confirmCurrentAndChain.
+    var watchdogRetryNonce by remember { mutableStateOf(0) }
     // Item 2.8: serialize confirm runs; concurrent suspects coalesce.
     val confirmMutex = remember { kotlinx.coroutines.sync.Mutex() }
     // Item 2.5: bounded suspect retries (3 x 15s, one timer, never reset by
@@ -159,94 +77,6 @@ fun NavigationRoot(app: ZenMaxApplication) {
     var retryArmed by remember { mutableStateOf(false) }
     var suspectSnack by remember { mutableStateOf(false) }
     val snackState = remember { SnackbarHostState() }
-    val autoTarget by profilesVm.autoTarget.collectAsState()
-    LaunchedEffect(autoTarget, vpnState, isAutoEnabled) {
-        val t = autoTarget ?: return@LaunchedEffect
-        if (!isAutoEnabled) return@LaunchedEffect
-        if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return@LaunchedEffect
-        if (vpnState is VpnViewModel.VpnState.Connected || vpnState is VpnViewModel.VpnState.Switching) {
-            profilesVm.clearAutoTarget()
-            // Cross-sub rescue: selected is dead/stale and a verified winner
-            // (possibly from another sub) arrived -> select + reload in place
-            // (TUN kept, ~1s). Healthy selected -> core pool owns it, unless
-            // the winner is better-REAL (margin + cooldown) -> reload anyway.
-            val nowA = System.currentTimeMillis()
-            val sel = servers.firstOrNull { it.isSelected }
-            if (sel != null && sel.isAliveFresh(nowA)) {
-                val w = servers.firstOrNull { it.id == t.id }
-                if (w != null && w.isAliveFresh(nowA) && ((sel.latencyMs ?: 0) - (w.latencyMs ?: 0)) >= 40) {
-                    // A3: while the user pin holds, auto never preempts for
-                    // BETTER (40ms margin rule stays) — the drop is logged,
-                    // never silent. Verified DEATH still rescues (watchdog).
-                    if (nowA < serversVm.pinnedUntil) {
-                        LogCollector.i("AutoSwap", "better-real ${w.name} suppressed — user pin holds")
-                    } else {
-                        LogCollector.i("AutoSwap", "better-real ${w.name} (${w.latencyMs}ms) vs ${sel.name} (${sel.latencyMs}ms) — reload")
-                        serversVm.selectServer(t, isAuto = true)
-                        return@LaunchedEffect
-                    }
-                }
-                LogCollector.i("AutoSwap", "Auto-target arrived while live — core pool owns switching, no app switch")
-                return@LaunchedEffect
-            }
-            // Item F: rescue-to-self — the winner IS the (dead) selected node.
-            // Reloading to the same id is the EPODONIOS loop. Skip the reload;
-            // at most one cheap re-verify per 5 min per server, never a switch.
-            if (t.id == sel?.id) {
-                val nowF = System.currentTimeMillis()
-                val lastSelf = selfRescueAt[t.id] ?: 0L
-                if (nowF - lastSelf < 300_000) {
-                    LogCollector.i("AutoSwap", "rescue-to-self suppressed for ${t.name} (checked recently)")
-                } else {
-                    selfRescueAt[t.id] = nowF
-                    LogCollector.i("AutoSwap", "rescue target is selected ${t.name} — cheap re-verify only, no reload")
-                    launch { try { serversVm.verifyAndScore(t.id) } catch (_: Exception) {} }
-                }
-                return@LaunchedEffect
-            }
-            LogCollector.i("AutoSwap", "Auto-target arrived, selected dead/stale — rescue via reload to ${t.name}")
-            serversVm.selectServer(t, isAuto = true)
-            return@LaunchedEffect
-        }
-        // Tunnel in flight — keep the target, settle on next state change.
-        if (vpnState is VpnViewModel.VpnState.Connecting || vpnState is VpnViewModel.VpnState.Disconnecting) return@LaunchedEffect
-        // Item 9: user just killed the tunnel — don't resurrect for a minute.
-        // Item 1: an explicit connect tap newer than the disconnect is a
-        // fresh request, not a resurrection — it bypasses the quiet window.
-        if (System.currentTimeMillis() - vpnVm.lastUserDisconnectMs < 60_000 &&
-            vpnVm.lastUserDisconnectMs > vpnVm.lastUserConnectTapMs) {
-            LogCollector.i("AutoSwap", "auto-start suppressed — recent user disconnect")
-            return@LaunchedEffect
-        }
-        // DB always follows the verified winner. Item 2.7: the TARGET clears
-        // only after the start intent goes out (see below) — refusals keep it.
-        serversVm.selectServer(t, isAuto = true) // DB always follows the verified winner
-        if (android.net.VpnService.prepare(ctx) != null) {
-            // Item 2.7: refusal keeps the target (no early consume) — the
-            // next state change retries instead of silently dropping it.
-            LogCollector.i("AutoSwap", "auto-start deferred — no VPN permission yet")
-            return@LaunchedEffect
-        }
-        if (!vpnVm.canAct("connect")) return@LaunchedEffect
-        // OOM guard: the winner may arrive mid-probe (unified early trigger)
-        // while bulk + verify cores run. VPN engine + bulk(2) + verify(1) =
-        // 4 engines -> LMK kill ("app exits" on first connect, manual retry
-        // works). Winner is verified + persisted, so stop the bulk before
-        // starting the tunnel.
-        LogCollector.i("AutoSwap", "Auto-starting VPN to verified ${t.name} — stopping bulk probe first")
-        try { profilesVm.cancelProbe() } catch (_: Exception) {}
-        // Item 2.7: consume-after-success — the target clears only when the
-        // start intent actually went out (refusals keep it for the next run).
-        if (serversVm.connectToServer(t)) profilesVm.clearAutoTarget()
-    }
-    // Manual post-connect check: REMOVED per user rule — a manual tunnel
-    // lives until the user kills it. No verify, no auto-drop, no Toast.
-    // (Single-card tests still score/display; they never touch the tunnel.)
-    // Watchdog retry flag: a dead-tunnel signal blocked by a running fill
-    // bumps this; the effect below re-checks once in 15s. A local suspend
-    // fun can't launch coroutines itself on this toolchain, so the retry
-    // lives in a LaunchedEffect, not inside confirmCurrentAndChain.
-    var watchdogRetryNonce by remember { mutableStateOf(0) }
     // Chain stamp (2.8): written when a run STARTS, observability only — the
     // shared service gate owns suspect rate-limiting; confirmed death
     // bypasses app-side cooldowns (2.3).
@@ -258,17 +88,17 @@ fun NavigationRoot(app: ZenMaxApplication) {
     //  2. verify the active node on the isolated lane (useVerify). Success =
     //     stand down. Ambiguous = EXACTLY ONE immediate re-verify (2.6);
     //     chain on the second clean-fail, stand down on double-ambiguous.
-    //  3. confirmed death BYPASSES the user pin (A3 — the pin exists for
-    //     better-server preemption, never for death) but honors the 30s
-    //     RESCUE cooldown: F3 publishes a switch SUGGESTION (tap verifies
+    //  3. confirmed death publishes an F3 switch SUGGESTION (tap verifies
     //     on demand, then reloads in place) — never an auto switch.
+    //     Spam-gating is the service's SUSPECT_COOLDOWN_MS (kept).
     //  4. no candidate (whole pool dead): stay + log — the user opens
-    //     FIND explicitly. No auto chain probe (deleted in F3).
+    //     FIND explicitly. No auto chain probe.
     // 2.8: runs serialize behind confirmMutex (concurrent suspects coalesce);
     // the chain stamp is written when a run STARTS, never as a gate.
     // (runConfirm defined before its caller — local funs need declaration order.)
     suspend fun runConfirm(src: String, suspectAtMs: Long = 0L) {
-        if (!isAutoEnabled || !com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) return
+        // C: no auto gate — the watchdog confirms for manual tunnels too.
+        // Every outcome is a stand-down, a sync, or an F3 suggestion.
         if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) return
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
             // 2.5: bounded retries on ONE timer. Arrivals while armed don't
@@ -296,10 +126,6 @@ fun NavigationRoot(app: ZenMaxApplication) {
         suspectAttempts = 0
         retryArmed = false
         lastChainMs = System.currentTimeMillis()
-        val nowC = lastChainMs
-        // A3: user pin replaces the manual-tap window. Death bypasses it
-        // below; better-preemption honors it in the auto-start effect.
-        val pinned = nowC < serversVm.pinnedUntil
         val cur = servers.firstOrNull { it.isSelected } ?: return
         // Step 1: core-side fast path (~0.5-1s). Ask the core for ITS health,
         // then read ITS pick. A changed in-pool pick = the core already
@@ -344,24 +170,11 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 return
             }
         }
-        // Step 3+4: CONFIRMED DEATH bypasses the user pin (A3 — the pin
-        // exists for better-server preemption, never for death): instant
-        // switch to the verified standby (reload in place, ~1s), then repair
-        // the pool in the background. The 30s RESCUE cooldown below still
-        // applies (it is armed only by fired actions, never by drops).
-        if (pinned) {
-            LogCollector.w("Watchdog", "confirm ($src): death bypasses user pin")
-        }
-        // A3: 30s RESCUE cooldown — at most one fired rescue per window.
-        // This check DROPS (never arms); only a fired switch/probe arms it.
-        if (System.currentTimeMillis() - serversVm.lastRescueMs < ServersViewModel.RESCUE_COOLDOWN_MS) {
-            LogCollector.i("Watchdog", "confirm ($src): rescue cooldown holds — standing down")
-            return
-        }
         // F3: CONFIRMED DEATH only suggests — never switches by itself.
         // Best by score excluding the dead node; the [تعویض] tap verifies
         // on demand and reloads in place. In-tunnel urltest failover
-        // (silent, core-owned) is untouched by this path.
+        // (silent, core-owned) is untouched by this path. Spam-gating is
+        // the service's SUSPECT_COOLDOWN_MS (single constant, kept).
         val best = try {
             serversVm.servers.value
                 .filter { it.id != cur.id && !it.isFakeInfo() && (it.latencyMs ?: 0) > 0 }
@@ -372,7 +185,6 @@ fun NavigationRoot(app: ZenMaxApplication) {
                 .firstOrNull()
         } catch (_: Exception) { null }
         if (best != null) {
-            serversVm.lastRescueMs = System.currentTimeMillis()
             serversVm.suggestDeathSwitch(cur.id, cur.name.ifEmpty { cur.host }, best)
         } else {
             LogCollector.w("Watchdog", "confirm ($src): ${cur.name} dead, no candidate — staying (open FIND)")
@@ -432,12 +244,12 @@ fun NavigationRoot(app: ZenMaxApplication) {
         )
         if (res == SnackbarResult.ActionPerformed) confirmCurrentAndChain("snackbar-retry")
     }
-    // Periodic fallback: 1 cheap verify per 5 min while connected+auto.
-    LaunchedEffect(isConnected, isAutoEnabled) {
-        if (!isConnected || !isAutoEnabled) return@LaunchedEffect
+    // Periodic fallback: 1 cheap confirm per 5 min while connected.
+    // Ends in a suggestion at most (F3) — never an auto switch.
+    LaunchedEffect(isConnected) {
+        if (!isConnected) return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(300_000)
-            if (!com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)) break
             if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) break
             confirmCurrentAndChain("periodic")
         }

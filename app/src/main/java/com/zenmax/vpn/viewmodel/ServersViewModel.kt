@@ -39,14 +39,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     var vpnVm: VpnViewModel? = null
         private set
 
-    /** Attached alongside [vpnVm] — probe teardown join before engine start. */
-    @Volatile
-    var profilesVm: ProfilesViewModel? = null
-        private set
-
-    /** Ready-verified replacement node (see StandbyManager). */
-    val standby: StandbyManager by lazy { StandbyManager(ctx, this) }
-
     init {
         // Keep all nodes including fakes — fake selected is allowed but its Use button is disabled.
         // No auto-correction here; isolation is via pool exclusion, not DB deletion.
@@ -66,35 +58,14 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Select a server. When the VPN is CONNECTED this ALSO hot-swaps the live
-     * tunnel to the new server without disconnecting (Karing-style) by sending
-     * ACTION_SWITCH_SERVER with the surrounding pool. When disconnected, only
-     * the DB selection changes (takes effect on next connect).
-     *
-     * @param isAuto auto's own switch — keeps Auto ON.
-     * @param isUserTap explicit user tap (defaults to !isAuto). An explicit
-     * tap pins the pick for 60s (A3): auto may not preempt it for BETTER
-     * while pinned, but verified DEATH still rescues.
+     * Select a server (explicit tap only — sheets, manager rows, F3 tap).
+     * When the VPN is CONNECTED this ALSO switches the live tunnel to the
+     * new server without disconnecting, by sending ACTION_SWITCH_SERVER
+     * with the surrounding pool (engine reloads in place, TUN kept).
+     * When disconnected, only the DB selection changes (next connect uses
+     * it). No settings touched, no cooldowns, no silent behavior.
      */
-    fun selectServer(server: Server, isAuto: Boolean = false, isUserTap: Boolean = !isAuto) {
-        // A3: explicit user taps pin the pick (now+60s). Auto switches never
-        // touch the pin. Drops/skips never arm anything.
-        if (isUserTap) {
-            pinnedUntil = System.currentTimeMillis() + PIN_MS
-            LogCollector.i("ServersViewModel", "user tap pins pick for 60s")
-        }
-        val autoOffNotice: String? = if (!isAuto) {
-            // Only manual taps disable Auto — auto's own switches keep Auto ON.
-            // Announced (not silent): user must know why Auto went off.
-            val wasAuto = try { com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx) } catch (_: Exception) { false }
-            try { com.zenmax.vpn.ui.AppSettings.setAutoConnectEnabled(ctx, false) } catch (_: Exception) {}
-            LogCollector.i("ServersViewModel", "Manual select -> Auto OFF")
-            if (wasAuto) "اتو خاموش شد — انتخاب دستی" else null
-        } else {
-            LogCollector.i("ServersViewModel", "Auto select -> keep Auto ON")
-            null
-        }
-        if (autoOffNotice != null) _switchMessage.value = autoOffNotice
+    fun selectServer(server: Server) {
         // All servers selectable including fake/info — user explicitly requested
         viewModelScope.launch {
             // Validate first: clearing before checking would drop the current
@@ -124,8 +95,7 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     ctx.startService(intent)
                 }
                 LogCollector.i("ServersViewModel", "Switch requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) state=${vm.state.value::class.simpleName}")
-                val switched = "Server switched: ${server.name.ifEmpty { server.host }}"
-                _switchMessage.value = if (autoOffNotice != null) "$autoOffNotice — $switched" else switched
+                _switchMessage.value = "Server switched: ${server.name.ifEmpty { server.host }}"
             } catch (e: Exception) {
                 LogCollector.e("ServersViewModel", "Hot-swap failed: ${e.message}")
                 _switchMessage.value = "Server switch failed — try again"
@@ -133,91 +103,10 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Called from ServersScreen LaunchedEffect to share the UI's VpnViewModel instance. */
+    /** Called from screens' LaunchedEffect to share the UI's VpnViewModel instance. */
     fun attachVpnViewModel(vm: VpnViewModel) {
         vpnVm = vm
     }
-
-    /** Called next to [attachVpnViewModel] to share ProfilesViewModel. */
-    fun attachProfilesVm(vm: ProfilesViewModel) {
-        profilesVm = vm
-    }
-
-    /**
-     * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
-     * as the Home connect button). Permission + busy-state are checked here;
-     * debounce (canAct) lives with the caller.
-     *
-     * Brain gate: /api/brain is asked first (fail-open). Explicit deny shows
-     * a Persian message and refuses; the verdict snapshot is cached for the
-     * quota indicator.
-     */
-    /**
-     * Start the VPN tunnel to [server] (auto-connect path — same intent/extras
-     * as the Home connect button). Permission + busy-state are checked here;
-     * debounce (canAct) lives with the caller.
-     *
-     * Item 2.7: suspending, returns true ONLY when the start intent was
-     * actually sent — the caller consumes the auto-target after success
-     * instead of before the permission/busy checks.
-     *
-     * Brain gate: /api/brain is asked first (fail-open). Explicit deny shows
-     * a Persian message and refuses; the verdict snapshot is cached for the
-     * quota indicator.
-     */
-    suspend fun connectToServer(server: Server): Boolean =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val vm = vpnVm ?: return@withContext false
-            // NOTE: no canAct() here — the only caller (Navigation auto-start)
-            // already consumed the debounce slot; a second consuming check would
-            // always see a fresh slot and deadlock auto-connect. isBusy is a
-            // non-consuming peek: double-tap during Connecting is still blocked.
-            if (vm.isBusy) {
-                LogCollector.w("ServersViewModel", "connect refused — busy")
-                return@withContext false
-            }
-            // Permission is checked HERE (not by callers): every present and
-            // future start path is covered, never silently skipped.
-            if (android.net.VpnService.prepare(ctx) != null) {
-                LogCollector.i("ServersViewModel", "connect refused — no VPN permission yet")
-                _switchMessage.value = "برای اتصال، مجوز VPN را تأیید کنید"
-                return@withContext false
-            }
-            val verdict = try { com.zenmax.vpn.cloud.BrainCheck.check(ctx) }
-            catch (_: Exception) { null }
-            if (verdict != null) {
-                try { com.zenmax.vpn.cloud.BrainCache.save(ctx, verdict) } catch (_: Exception) {}
-                if (!verdict.allow) {
-                    LogCollector.w("ServersViewModel", "connect refused by brain: ${verdict.reason}")
-                    _switchMessage.value = if (verdict.reason == "blocked")
-                        "⛔ دسترسی این دستگاه توسط مدیر قطع شده است"
-                    else "اتصال مجاز نیست (${verdict.reason})"
-                    return@withContext false
-                }
-            }
-            vm.setConnecting()
-            try {
-                // Item 3: join the probe teardown before the start intent —
-                // a lingering probe core holds the CommandServer socket.
-                try { profilesVm?.cancelProbeAndJoin() } catch (_: Exception) {}
-                // Auto path carries the same proven pool as the Home button:
-                // live config gets a urltest group -> core-side hot select.
-                val auto = com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx)
-                val pool = if (auto) buildPool(server.id) else emptyList()
-                val intent = ZenVpnService.connectIntent(ctx, toVpnServer(server), pool)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ContextCompat.startForegroundService(ctx, intent)
-                } else {
-                    ctx.startService(intent)
-                }
-                LogCollector.i("ServersViewModel", "Auto-connect requested: ${server.name.ifEmpty { server.host }} (${server.host}:${server.port}) pool=${pool.size}")
-                true
-            } catch (e: Exception) {
-                LogCollector.e("ServersViewModel", "Auto-connect failed: ${e.message}")
-                vm.setFailed(e.message ?: "connect failed")
-                false
-            }
-        }
 
     /** Quick verify for the connect ladder (~2s, 1 sample). Never throws. */
     suspend fun quickVerify(serverId: Long): Boolean {
@@ -360,16 +249,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** A3: user-tap pin deadline (now+60s). While now < pinnedUntil
-     * auto may NOT preempt for BETTER, but verified DEATH bypasses it.
-     * Stamped only on explicit user taps; auto switches never touch it. */
-    @Volatile var pinnedUntil: Long = 0L
-        private set
-    /** A3: 30s RESCUE cooldown, armed ONLY by a fired rescue action
-     * (suspect->switch/probe). Drops/skips never arm it. Owned here so it
-     * survives rotation; checked/armed by Navigation's watchdog. */
-    @Volatile var lastRescueMs: Long = 0L
-
     /** Core-side pool tag of [s] — for matching the core's live pick. */
     fun stableTagOf(s: Server): String = try {
         SingBoxManager.stableTag(toVpnServer(s))
@@ -378,9 +257,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The core hot-switched inside the pool by itself (urltest re-pick).
-     * Sync the DB selection SILENTLY: no intent, no reload, no Auto change —
-     * the app must never re-switch what the core already switched.
+     * The core re-picked inside the pool by itself (urltest re-pick).
+     * Sync the DB selection SILENTLY: no intent, no reload — the app must
+     * never re-switch what the core already switched.
      */
     fun noteCorePick(server: Server) {
         viewModelScope.launch {
@@ -389,20 +268,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     serverDao.clearSelection()
                     serverDao.selectById(server.id)
                 }
-                standby.invalidate()
                 _switchMessage.value = "سوئیچ خودکار هسته: ${server.name.ifEmpty { server.host }}"
                 LogCollector.i("ServersViewModel", "noteCorePick: DB synced to core pick ${server.name}")
             } catch (e: Exception) {
                 LogCollector.w("ServersViewModel", "noteCorePick failed: ${e.message}")
             }
         }
-    }
-
-    /** Verified standby for [activeId] (see StandbyManager). Never throws. */
-    suspend fun ensureStandby(activeId: Long): Server? = try {
-        standby.ensureStandby(activeId, servers.value)
-    } catch (_: Exception) {
-        null
     }
 
     // ── F1 FIND (explicit healthy-server hunt) ──────────────────────
@@ -560,9 +431,8 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     _switchMessage.value = "سرور یافت نشد"
                     return@launch
                 }
-                val auto = try { com.zenmax.vpn.ui.AppSettings.isAutoConnectEnabled(ctx) } catch (_: Exception) { false }
                 LogCollector.w("ServersViewModel", "suggest tap: verified ${row.name} — reloading in place")
-                selectServer(row, isAuto = auto, isUserTap = true)
+                selectServer(row)
             } catch (e: Exception) {
                 LogCollector.e("ServersViewModel", "suggest tap failed: ${e.message}")
                 _switchMessage.value = "تعویض ناموفق بود"
@@ -573,9 +443,5 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Must match HomeScreen.POOL_CAP — same config-size guard. */
         private const val POOL_CAP = 50
-        /** A3: user-tap pin length — auto may not preempt for BETTER while pinned. */
-        const val PIN_MS = 60_000L
-        /** A3: rescue rate-limit — at most one fired rescue action per window. */
-        const val RESCUE_COOLDOWN_MS = 30_000L
     }
 }

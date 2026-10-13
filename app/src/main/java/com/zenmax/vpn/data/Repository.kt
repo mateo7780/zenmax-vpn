@@ -610,9 +610,8 @@ class Repository(
         }
     }
 
-    // A1: gate round deleted — the single unified winner is
-    // ProfilesViewModel.findWinner (lane=unified). Callers were the two
-    // in-probe branches that the unified end-of-probe rule replaces.
+    // A1: gate round deleted — winner selection is explicit now (F1/F0
+    // sheets and manager rows verify on demand). No auto publish machines.
 
     private fun targetOf(s: Server, dialHost: String? = null): ProbeCoreRunner.ProbeTarget = ProbeCoreRunner.ProbeTarget(
         serverId = s.id, name = s.name, host = dialHost ?: s.host, port = s.port,

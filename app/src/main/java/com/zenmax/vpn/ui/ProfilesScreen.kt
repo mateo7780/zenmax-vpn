@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,7 +36,6 @@ import kotlinx.coroutines.launch
 import com.zenmax.vpn.data.Profile
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
-import com.zenmax.vpn.data.sortedForDisplay
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -57,51 +55,23 @@ fun ProfilesScreen(
     val isProbing by profilesVm.isProbing.collectAsState()
     val probeError by profilesVm.probeError.collectAsState()
     val formError by profilesVm.error.collectAsState()
-    // A2/A4: sort toggle deleted — ONE score sort; DB isTesting is the sole
-    // spinner bit (no singleTestingIds mirror).
+    // C: headers-only — server rows live on the Servers manager tab.
+    // This route keeps profile headers + management (test/refresh/edit/
+    // delete/add). DB isTesting is the sole spinner bit.
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var confirmDelete by remember { mutableStateOf<Profile?>(null) }
-    var confirmDeleteServer by remember { mutableStateOf<Server?>(null) }
-    var expandedIds by remember { mutableStateOf(setOf<Long>()) }
     val ctx = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(probeError) { probeError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearProbeError() } }
     LaunchedEffect(formError) { formError?.let { snackbarHostState.showSnackbar(it); profilesVm.clearError() } }
     val switchMessage by serversVm.switchMessage.collectAsState()
     LaunchedEffect(switchMessage) { switchMessage?.let { snackbarHostState.showSnackbar(it); serversVm.clearSwitchMessage() } }
-    // Auto-select of the verified winner lives in Navigation (single switch point).
 
-    // (A4: sort toggle deleted — the list always uses the ONE score sort.)
-
-    // Scroll-to-active: ONE global 🎯 button (TopAppBar), always visible when
-    // profiles exist and a server is selected — regardless of expansion.
-    // Tapping it expands the selected server's profile if collapsed, then
-    // scrolls to it. Flat LazyColumn index helper shared by UI + click path.
-    // A4: ordering matches the rendered list (ONE score sort).
+    // Scroll-to-active: ONE global 🎯 button (TopAppBar) jumps to the
+    // profile header holding the selected server.
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val uiScope = rememberCoroutineScope()
-    fun flatIndexOfSelected(expanded: Set<Long>): Int? {
-        val sel = servers.firstOrNull { it.isSelected } ?: return null
-        var idx = 0
-        for (profile in profiles) {
-            val ps = servers.filter { it.profileId == profile.id }
-            val ordered = ps.sortedForDisplay({ serversVm.successRate(it) })
-            idx++ // profile header
-            if (expanded.contains(profile.id)) {
-                if (ps.isEmpty()) {
-                    idx++ // empty placeholder
-                } else {
-                    if (profile.id == sel.profileId) {
-                        val pos = ordered.indexOfFirst { it.id == sel.id }
-                        return if (pos >= 0) idx + pos else null
-                    }
-                    idx += ordered.size
-                }
-            }
-        }
-        return null
-    }
 
     LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
 
@@ -112,13 +82,9 @@ fun ProfilesScreen(
                     if (profiles.isNotEmpty() && servers.any { it.isSelected }) {
                         IconButton(onClick = {
                             val sel = servers.firstOrNull { it.isSelected } ?: return@IconButton
-                            val expanded = if (expandedIds.contains(sel.profileId)) expandedIds else expandedIds + sel.profileId
-                            expandedIds = expanded
-                            uiScope.launch {
-                                kotlinx.coroutines.delay(200) // let expansion recompose
-                                flatIndexOfSelected(expanded)?.let { listState.animateScrollToItem(it) }
-                            }
-                        }) { Text("🎯", modifier = Modifier.semantics { contentDescription = "پرش به سرور فعال" }) }
+                            val idx = profiles.indexOfFirst { it.id == sel.profileId }
+                            if (idx >= 0) uiScope.launch { listState.animateScrollToItem(idx) }
+                        }) { Text("🎯", modifier = Modifier.semantics { contentDescription = "پرش به پروفایل فعال" }) }
                     }
                     if (isProbing) {
                         FilledTonalButton(onClick = { profilesVm.cancelProbe() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("× لغو") }
@@ -142,30 +108,19 @@ fun ProfilesScreen(
             } else {
                 LazyColumn(state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     profiles.forEach { profile ->
-                        val isExpanded = expandedIds.contains(profile.id)
                         val profileServers = servers.filter { it.profileId == profile.id }
-                        // Stale rumors never count as alive (same rule as pool/fastest/gate).
+                        // Stale rumors never count as alive (same rule as pool/pick).
                         val alive = profileServers.count { it.isAliveFresh() }
                         val total = profileServers.size
                         val isProbing = probingIds.contains(profile.id)
 
-                        // Stable numbering per profile by insertion order (id ASC) — never changes with sort/ping
-                        val idToStableNumber = profileServers.sortedBy { it.id }.mapIndexed { idx, s -> s.id to (idx + 1) }.toMap()
-
-                        // Sort: ONE score rule (alive-fresh first by score, then
-                        // untested/dead/timeout by score — see sortedForDisplay).
-                        // Selected server is NOT pinned — use 🎯 to jump to it.
-                        val sorted = profileServers.sortedForDisplay({ serversVm.successRate(it) })
-
                         item(key = "profile-${profile.id}") {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        expandedIds = if (isExpanded) expandedIds - profile.id else expandedIds + profile.id
-                                    }.padding(14.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    // Row 1 — title + enable + expand
+                                    // Row 1 — title + enable
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -183,10 +138,9 @@ fun ProfilesScreen(
                                             onCheckedChange = { profilesVm.toggleProfileEnabled(profile) },
                                             modifier = Modifier.height(28.dp)
                                         )
-                                        Text(if (isExpanded) "▲" else "▼", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     // Row 2 — single tidy status line: counter + deep loupe
-                                    // tested = ever got a verdict (excludes only -1 never-tested);
+                                    // tested = ever got a verdict (excludes only NULL never-tested);
                                     // timeout (-2) is unknown, never dead.
                                     val tested = profileServers.count { it.latencyMs != null }
                                     val ok = alive
@@ -202,14 +156,14 @@ fun ProfilesScreen(
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(profile.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    if (!profile.isEnabled) Text("Disabled — ignored in Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                    if (!profile.isEnabled) Text("Disabled — ignored", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     // Row 3 — actions, evenly spaced, never crowded
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
                                     ) {
-                                        IconButton(onClick = { profilesVm.probeProfileServers(profile.id, autoSelectFastest = true, isAuto = false) }, enabled = !isProbing) {
+                                        IconButton(onClick = { profilesVm.probeProfileServers(profile.id) }, enabled = !isProbing) {
                                             if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
@@ -218,27 +172,6 @@ fun ProfilesScreen(
                                         IconButton(onClick = { editTarget = profile }) { Icon(Icons.Filled.Edit, contentDescription = "Edit") }
                                         IconButton(onClick = { confirmDelete = profile }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
                                     }
-                                }
-                            }
-                        }
-
-                        if (isExpanded) {
-                            if (sorted.isEmpty()) {
-                                item(key = "empty-${profile.id}") {
-                                    Text("No servers in this profile", modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            } else {
-                                items(sorted, key = { "srv-${profile.id}-${it.id}" }) { s ->
-                                    // A4: the ONE shared row (select + test +
-                                    // delete — identical on both routes).
-                                    ServerRow(
-                                        s = s,
-                                        stableNumber = idToStableNumber[s.id] ?: 0,
-                                        isSpinning = s.isTesting,
-                                        onSelect = { serversVm.selectServer(s) },
-                                        onTest = { serversVm.testSingleServer(s.id) },
-                                        onDelete = { confirmDeleteServer = s },
-                                    )
                                 }
                             }
                         }
@@ -259,13 +192,6 @@ fun ProfilesScreen(
         // profile holds the selected (= connected, see ServersScreen) server.
         val holdsCurrent = servers.any { it.profileId == p.id && it.isSelected }
         AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Delete profile?") }, text = { Text("Delete \"${p.name}\" and its servers?" + if (holdsCurrent) "\nاتصال فعلی قطع می‌شود." else "") }, confirmButton = { TextButton(onClick = { profilesVm.deleteProfile(p); confirmDelete = null }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
-    }
-    // A4: server delete from the Profiles route (same action as Servers).
-    confirmDeleteServer?.let { s ->
-        val hitsCurrent = s.isSelected
-        AlertDialog(onDismissRequest = { confirmDeleteServer = null }, title = { Text("Delete server?") }, text = { Text("Delete " + displayName(s) + "?" + if (hitsCurrent) "\nاتصال فعلی قطع می‌شود." else "") },
-            confirmButton = { TextButton(onClick = { serversVm.deleteServer(s); confirmDeleteServer = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDeleteServer = null }) { Text("Cancel") } })
     }
 }
 

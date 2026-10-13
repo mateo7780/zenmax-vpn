@@ -24,7 +24,6 @@ object AppSettings {
     const val PREFS = "zenmax_settings"
     const val KEY_AGGRESSIVE_FRAGMENT = "aggressive_fragment"
     const val KEY_DPI_BYPASS = "dpi_bypass"
-    const val KEY_AUTO_CONNECT = "auto_connect"
     const val KEY_THEME_MODE = "theme_mode" // 0 = system, 1 = light, 2 = dark
 
     // A4: sort toggle deleted — the list always uses the ONE score sort
@@ -96,14 +95,7 @@ object AppSettings {
         enableDpiBypass = isDpiBypassEnabled(ctx)
     )
 
-    fun isAutoConnectEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AUTO_CONNECT, false)
-
-    fun setAutoConnectEnabled(ctx: Context, enabled: Boolean) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_AUTO_CONNECT, enabled).apply()
-    }
+    // C: auto-connect API deleted (always-manual).
 
     /** 0 = follow system, 1 = light, 2 = dark */
     fun getThemeMode(ctx: Context): Int =
@@ -127,7 +119,6 @@ fun SettingsScreen() {
     var quicAllowed by remember { mutableStateOf(AppSettings.isQuicAllowed(ctx)) }
     var dnsProvider by remember { mutableStateOf(AppSettings.getDnsProvider(ctx)) }
     var dnsCustomUrl by remember { mutableStateOf(AppSettings.getDnsCustomUrl(ctx)) }
-    var autoConnect by remember { mutableStateOf(AppSettings.isAutoConnectEnabled(ctx)) }
     var themeMode by remember { mutableStateOf(AppSettings.getThemeMode(ctx)) }
     var fakeDns by remember { mutableStateOf(AppSettings.isFakeDnsEnabled(ctx)) }
     // DNS test (5.3): one sample lookup through the ACTIVE system path
@@ -137,14 +128,7 @@ fun SettingsScreen() {
     var dnsTestJob by remember { mutableStateOf<Job?>(null) }
     val dnsScope = rememberCoroutineScope()
     // Cloud operator row: current fa name + change dialog.
-    var showOperatorPicker by remember { mutableStateOf(false) }
-    var cloudOpName by remember {
-        mutableStateOf(
-            com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
-                .firstOrNull { it.id == com.zenmax.vpn.cloud.ConfigCloud.getOperator(ctx) }?.nameFa
-                ?: "عمومی"
-        )
-    }
+    // (C: operator picker UI + auto toggle deleted — see sections above.)
 
     // Keep local states in sync if changed from another screen (e.g. Servers toggle)
     DisposableEffect(ctx) {
@@ -152,7 +136,6 @@ fun SettingsScreen() {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
                 AppSettings.KEY_THEME_MODE -> themeMode = AppSettings.getThemeMode(ctx)
-                AppSettings.KEY_AUTO_CONNECT -> autoConnect = AppSettings.isAutoConnectEnabled(ctx)
                 AppSettings.KEY_AGGRESSIVE_FRAGMENT -> aggressive = AppSettings.isAggressiveFragmentEnabled(ctx)
                 AppSettings.KEY_DPI_BYPASS -> dpiBypass = AppSettings.isDpiBypassEnabled(ctx)
                 SingBoxManager.KEY_CLEAN_HANDSHAKE -> cleanHandshake = AppSettings.isCleanHandshakeEnabled(ctx)
@@ -215,68 +198,10 @@ fun SettingsScreen() {
                 }
             }
 
-            // Cloud operator section — above Smart Connect.
-            Text("اپراتور", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("اپراتور فعلی: $cloudOpName", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "لیست تست‌شده مخصوص اپراتور شما از سرور گرفته می‌شود.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(onClick = { showOperatorPicker = true }) { Text("تغییر") }
-                }
-            }
-            if (showOperatorPicker) {
-                AlertDialog(
-                    onDismissRequest = { showOperatorPicker = false },
-                    confirmButton = {},
-                    text = {
-                        com.zenmax.vpn.ui.OperatorPickerScreen(
-                            onOperatorSynced = { _, _ -> },
-                            onDismiss = {
-                                showOperatorPicker = false
-                                cloudOpName = com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
-                                    .firstOrNull { it.id == com.zenmax.vpn.cloud.ConfigCloud.getOperator(ctx) }?.nameFa
-                                    ?: "عمومی"
-                            }
-                        )
-                    }
-                )
-            }
+            // C: operator picker UI deleted (E implements full-auto MNC
+            // detect with a non-interactive label — no override UI).
 
-            // Auto-connect section
-            Text("Smart Connect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("اتصال خودکار — سریع‌ترین سرور", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "When enabled, Connect automatically picks the fastest server (lowest ping). Updated after each test.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = autoConnect,
-                        onCheckedChange = {
-                            autoConnect = it
-                            AppSettings.setAutoConnectEnabled(ctx, it)
-                        }
-                    )
-                }
-            }
+            // C: auto-connect section deleted (always-manual).
 
             // Anti-filter section — fixed text wrapping + top alignment so descriptions fully visible
             Text("Anti-Filter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -565,7 +490,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || recordFragment) "on" else "off"} | auto: ${if (autoConnect) "on" else "off"}",
+                        "gvisor + MTU $mtu | record_fragment: ${if (aggressive || recordFragment) "on" else "off"} | manual",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
