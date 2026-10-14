@@ -58,7 +58,6 @@ data class ProbeFilling(val done: Int, val total: Int, val manual: Boolean)
 data class HomeUiState(
     val tunnel: VpnViewModel.VpnState = VpnViewModel.VpnState.Disconnected,
     val server: Server? = null,
-    val fastestName: String? = null,
     val readyCount: Int = 0,
     val filling: ProbeFilling? = null,
     val fillingJoin: Boolean = false,
@@ -228,9 +227,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         // C: always-manual — the hero shows the DB selection (or the first
         // row); explicit taps (sheets, rows, F3) move it. DB isTesting is
         // the sole spinner bit — no in-memory mirror is OR-ed in.
+        // H: no fastest banners — at most the ready-count line below.
         val selected = servers.firstOrNull { it.isSelected }
-        val fastest = servers.sortedByScore { serversVm.successRate(it) }
-            .firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
         val server = selected ?: servers.firstOrNull()
         val live = tunnel is VpnViewModel.VpnState.Connected || tunnel is VpnViewModel.VpnState.Switching
         val filling = if (!live && probingIds.isNotEmpty()) {
@@ -254,7 +252,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         return HomeUiState(
             tunnel = tunnel,
             server = server,
-            fastestName = fastest?.let { cleanServerName(it.name, it.rawUri, it.host) },
             readyCount = servers.count { !it.isFakeInfo() && it.isAliveFresh() },
             filling = filling,
             fillingJoin = fillingJoin,
@@ -305,16 +302,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         return target
     }
 
-    /** Dead-dialog «سریع‌ترین سالم»: drop the prompt, return the fastest. */
-    fun useFastestInstead(): Server? {
-        _deadPrompt.value = null
-        // A2: top-score alive-fresh (null when nothing is alive — the dialog
-        // path needs the null to offer a test instead).
-        return serversVm.servers.value
-            .sortedByScore { serversVm.successRate(it) }
-            .firstOrNull { !it.isFakeInfo() && it.isAliveFresh() }
-    }
-
+    /** Dead-dialog kept actions: [تست کن] single-tests, [بی‌خیال] drops. */
     fun clearDeadPrompt() { _deadPrompt.value = null }
 
     /** Manual-probe dialog «وصل شو»: the start kills the probe (OOM rule). */

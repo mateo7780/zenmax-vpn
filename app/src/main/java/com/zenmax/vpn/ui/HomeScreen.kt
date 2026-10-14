@@ -182,7 +182,6 @@ fun HomeScreen(
         onManageTap = onNavigateToProfiles,
         onClearDead = { homeVm.clearDeadPrompt() },
         onTestDead = { homeVm.testDeadPrompt() },
-        onUseFastest = { homeVm.useFastestInstead()?.let { connectTarget(it) } },
         onConfirmManual = { homeVm.confirmManualConnect()?.let { connectTarget(it) } },
         onDismissManual = { homeVm.dismissManualConfirm() },
         onFind = { findTarget = 10; serversVm.clearFind(); showFind = true },
@@ -231,7 +230,6 @@ fun HomeContent(
     onManageTap: () -> Unit = {},
     onClearDead: () -> Unit = {},
     onTestDead: () -> Unit = {},
-    onUseFastest: () -> Unit = {},
     onConfirmManual: () -> Unit = {},
     onDismissManual: () -> Unit = {},
     onFind: () -> Unit = {},
@@ -246,6 +244,7 @@ fun HomeContent(
 
     st.deadPrompt?.let { pending ->
         // Sec A: -1 dead ("جواب نمی‌دهد"), -2 timeout, null untested.
+        // H: dialog keeps [تست کن][بی‌خیال] only — no fastest banner.
         val isDead = pending.latencyMs == -1
         AlertDialog(
             onDismissRequest = onClearDead,
@@ -253,9 +252,6 @@ fun HomeContent(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (isDead) "این سرور جواب نمی‌دهد." else "این سرور هنوز تست نشده.")
-                    st.fastestName?.let {
-                        TextButton(onClick = onUseFastest) { Text("سریع‌ترین سالم: $it") }
-                    }
                 }
             },
             confirmButton = { TextButton(onClick = onTestDead) { Text("تست کن") } },
@@ -351,7 +347,7 @@ fun HomeContent(
             }
         }
         Spacer(Modifier.height(8.dp))
-        AutoRow(fastestName = st.fastestName, readyCount = st.readyCount)
+        AutoRow(readyCount = st.readyCount)
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onManageTap) { Text("مدیریت پروفایل‌ها و سرورها") }
         Text(
@@ -604,8 +600,8 @@ private fun PingBars(latencyMs: Int?) {
 }
 
 @Composable
-private fun AutoRow(fastestName: String?, readyCount: Int) {
-    // C: toggle deleted (always-manual) — readiness line stays until H.
+private fun AutoRow(readyCount: Int) {
+    // H: no fastest banners, no counters-as-jargon (`X سرور آماده` max).
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(AUTO_H).padding(horizontal = 14.dp),
@@ -615,8 +611,7 @@ private fun AutoRow(fastestName: String?, readyCount: Int) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Text("وضعیت سرورها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
-                    fastestName?.let { "سریع‌ترین: $it" }
-                        ?: if (readyCount > 0) "$readyCount سرور آماده" else "سرور سالمی نیست",
+                    if (readyCount > 0) "$readyCount سرور آماده" else "سرور سالمی نیست",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
@@ -637,7 +632,7 @@ private fun fakeServer(ping: Int?, testing: Boolean = false) = Server(
 
 private fun galleryBase(tunnel: VpnViewModel.VpnState) = HomeUiState(
     tunnel = tunnel, server = fakeServer(96),
-    fastestName = "سرور نمونه آلمان", readyCount = 12,
+    readyCount = 12,
     switchTargetName = "سرور نمونه فنلاند", hasServers = true,
     quotaMax = 100L * 1073741824, quotaRemain = 62L * 1073741824, quotaDays = 18
 )
