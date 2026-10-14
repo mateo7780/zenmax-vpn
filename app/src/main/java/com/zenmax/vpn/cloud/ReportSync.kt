@@ -68,6 +68,7 @@ object ReportSync {
                 val toSend = batch
                 if (toSend != null) {
                     val sent = ConfigCloud.sendReports(appCtx, toSend, op)
+                    try { ConfigCloud.addSentVerdicts(appCtx, sent) } catch (_: Exception) {}
                     Log.i(TAG, "live profile=$profileId op=$op sent=$sent/${toSend.size}")
                 }
             } catch (e: Exception) {
@@ -89,6 +90,7 @@ object ReportSync {
                 if (batch.isEmpty()) return@launch
                 val op = synchronized(liveLock) { liveOp } ?: ConfigCloud.getOperator(appCtx)
                 val sent = ConfigCloud.sendReports(appCtx, batch, op)
+                try { ConfigCloud.addSentVerdicts(appCtx, sent) } catch (_: Exception) {}
                 Log.i(TAG, "flush op=$op sent=$sent/${batch.size}")
             } catch (e: Exception) {
                 Log.w(TAG, "flushLive failed: ${e.message}")

@@ -46,6 +46,15 @@ object ConfigCloud {
         Operator("mkh", "مخابرات", true, 3),
         Operator("sht", "شاتل موبایل", true, 4),
         Operator("sam", "سامانتل", true, 5),
+        // G parity: same ids the worker seeds (W-track keeps them in sync).
+        // mtn/mkh/sht keep their historic ids (crowd history continuity) —
+        // irancell/mokhaberat/shatel are those same networks' parity names.
+        Operator("rightel", "رایتل", true, 6),
+        Operator("asiatech", "آسیاتک", true, 7),
+        Operator("hiweb", "های‌وب", true, 8),
+        Operator("mobinnet", "مبین‌نت", true, 9),
+        Operator("parsonline", "پارس‌آنلاین", true, 10),
+        Operator("pishgaman", "پیشگامان", true, 11),
     )
 
     private val client: OkHttpClient by lazy {
@@ -93,9 +102,26 @@ object ConfigCloud {
     fun getOperator(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OPERATOR, "general") ?: "general"
 
+    /** G: operator-owned links for the مشارکت screen (blank = button hidden). */
+    const val DONATE_URL = ""
+    const val SUPPORT_URL = "https://t.me/zenmaxai"
+
     fun setOperator(ctx: Context, op: String) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OPERATOR, op).apply()
     }
+
+    /** G: lifetime count of crowd verdicts this device sent (مشارکت screen). */
+    fun addSentVerdicts(ctx: Context, n: Int) {
+        if (n <= 0) return
+        try {
+            val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            p.edit().putLong("crowd_sent_total", p.getLong("crowd_sent_total", 0L) + n).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun sentVerdicts(ctx: Context): Long = try {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("crowd_sent_total", 0L)
+    } catch (_: Exception) { 0L }
 
     // ── E: full-auto operator detect (no picker, no override UI) ──
 
@@ -300,14 +326,15 @@ object ConfigCloud {
         if (reports.isEmpty()) return@withContext 0
         val op = operator ?: getOperator(ctx)
         val dev = deviceId(ctx)
-        val appVer = try {
-            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
-        } catch (_: Exception) { "" }
+        // G privacy parity: verdict payloads carry ONLY config_hash /
+        // success / delay_ms / operator / device_id — no app_version,
+        // no phone model, no number, no location, no SSID. The worker
+        // treats a missing app_version as "" (forward-compatible).
         val batch = reports.take(REPORT_LIMIT_PER_SYNC)
         // Item 12: one batched POST first (up to 50 verdicts, one round-trip
         // instead of 50). Unknown endpoint or any transport error falls back
         // to the legacy sequential loop below — server decides by status.
-        if (sendReportsBatch(ctx, batch, op, dev, appVer)) return@withContext batch.size
+        if (sendReportsBatch(ctx, batch, op, dev)) return@withContext batch.size
         var sent = 0
         for (r in batch) {
             try {
@@ -317,7 +344,6 @@ object ConfigCloud {
                     .put("success", if (r.success) 1 else 0)
                     .put("delay_ms", r.delayMs)
                     .put("device_id", dev)
-                    .put("app_version", appVer)
                     .toString()
                 val req = Request.Builder().url("${baseUrl(ctx)}/api/report")
                     .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -346,7 +372,6 @@ object ConfigCloud {
         batch: List<Report>,
         op: String,
         dev: String,
-        appVer: String,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val arr = org.json.JSONArray()
@@ -361,7 +386,6 @@ object ConfigCloud {
             val json = org.json.JSONObject()
                 .put("operator", op)
                 .put("device_id", dev)
-                .put("app_version", appVer)
                 .put("reports", arr)
                 .toString()
             val req = Request.Builder().url("${baseUrl(ctx)}/api/reports")

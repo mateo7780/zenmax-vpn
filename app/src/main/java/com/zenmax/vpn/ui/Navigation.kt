@@ -4,10 +4,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Settings
@@ -40,11 +42,12 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector,
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
     data object Profiles : Screen("profiles", "Profiles", Icons.Outlined.List, Icons.Filled.List)
     data object Servers : Screen("servers", "Servers", Icons.Outlined.List, Icons.Filled.List)
+    data object Contribute : Screen("contribute", "مشارکت", Icons.Outlined.Favorite, Icons.Filled.Favorite)
     data object Logs : Screen("logs", "Logs", Icons.Outlined.Info, Icons.Filled.Info)
     data object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-val bottomNavItems = listOf(Screen.Home, Screen.Servers, Screen.Profiles, Screen.Logs, Screen.Settings)
+val bottomNavItems = listOf(Screen.Home, Screen.Servers, Screen.Profiles, Screen.Contribute, Screen.Logs, Screen.Settings)
 
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
@@ -298,6 +301,7 @@ fun AppNavHost(
         }
         composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm, onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
         composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm, onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }) }
+        composable(Screen.Contribute.route) { ContributeScreen() }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }
     }

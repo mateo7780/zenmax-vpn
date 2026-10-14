@@ -346,7 +346,7 @@ fun HomeContent(
                         onClick = onSwitch,
                         modifier = Modifier.weight(1f).height(SWITCH_H)
                     ) { Text("تعویض سرور: ${st.switchTargetName}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    OutlinedButton(onClick = onTestPing, modifier = Modifier.height(SWITCH_H)) { Text("تست پینگ") }
+                    OutlinedButton(onClick = onTestPing, modifier = Modifier.height(SWITCH_H)) { Text("تست سریع") }
                 }
             }
         }

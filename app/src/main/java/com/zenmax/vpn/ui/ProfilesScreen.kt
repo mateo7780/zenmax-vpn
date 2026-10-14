@@ -163,7 +163,11 @@ fun ProfilesScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
                                     ) {
-                                        IconButton(onClick = { profilesVm.probeProfileServers(profile.id) }, enabled = !isProbing) {
+                                        IconButton(
+                                            onClick = { profilesVm.probeProfileServers(profile.id) },
+                                            enabled = !isProbing,
+                                            modifier = Modifier.semantics { contentDescription = "تست واقعی" }
+                                        ) {
                                             if (probingIds.contains(profile.id)) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) else Text("⚡", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { profilesVm.refreshProfile(profile) }, enabled = !isLoading) {
