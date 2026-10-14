@@ -1,0 +1,14 @@
+# zenmax-config — versioned worker source (W-track). Deploy: npx wrangler deploy
+# Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID in env.
+# Secrets (ADMIN_TOKEN) are managed out-of-band and NEVER live here.
+name = "zenmax-config"
+main = "zenmax-config.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_id = "5dbc1d51-5079-42cf-9339-83d1feac9402"
+
+[triggers]
+crons = ["0 3 * * *"]
