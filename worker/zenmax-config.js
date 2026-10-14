@@ -585,7 +585,7 @@ async function handleMix(db, url, req) {
 
   // Proven candidates: windowed aggregates, score-ordered window.
   const cands = (await db.prepare(
-    `SELECT c.hash, c.uri, c.protocol, COUNT(*) n, COUNT(DISTINCT r.device_id) d,
+    `SELECT c.hash, c.uri, c.protocol, c.served_count, COUNT(*) n, COUNT(DISTINCT r.device_id) d,
       MIN(r.created_at) first_seen, MAX(s.score) score, MAX(s.median_delay) med
      FROM reports r
      JOIN configs c ON c.hash = r.config_hash
@@ -603,7 +603,8 @@ async function handleMix(db, url, req) {
     if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
     return true;
   });
-  qualified.sort((a, b) => ((b.score || 0.5) - (a.score || 0.5)) || ((a.med || 0) - (b.med || 0)));
+  qualified.sort((a, b) => ((b.score || 0.5) - (a.score || 0.5)) || ((a.med || 0) - (b.med || 0)) ||
+    ((a.served_count || 0) - (b.served_count || 0)) || (a.hash < b.hash ? -1 : 1));
   const provenAvail = qualified.length;
   const K = provenAvail >= limit / 2 ? 3 : 5;
   const provenTarget = Math.min(limit - K, provenAvail);
