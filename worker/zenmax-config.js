@@ -100,7 +100,8 @@ async function ensureOperators(db) {
     await db.prepare(`INSERT OR IGNORE INTO operators (id, name_fa, enabled, sort) VALUES (?, ?, ?, ?)`)
       .bind(o.id, o.name_fa, o.enabled, o.sort).run();
   }
-  // W2: backfill MNC hints for the known Iranian SIMs (admin can override).
+  // W2: backfill MNC hints (same seed as ensureCrowdTables; both are
+  // blank-only so neither clobbers admin edits).
   const mncSeed = { mci: '["11"]', mtn: '["35"]', sht: '["08"]', sam: '["10"]' };
   for (const [id, mncs] of Object.entries(mncSeed)) {
     try {
@@ -145,6 +146,16 @@ async function ensureCrowdTables(db) {
     try { await db.prepare(`ALTER TABLE configs ADD COLUMN ${col}`).run(); } catch (_) {}
   }
   try { await db.prepare(`ALTER TABLE operators ADD COLUMN mncs TEXT NOT NULL DEFAULT '[]'`).run(); } catch (_) {}
+  // W2: MNC-hint backfill for the known Iranian SIMs (admin can override;
+  // only fills blanks so operator edits are never clobbered). Lives here —
+  // not only in ensureOperators — so it applies without waiting for cron.
+  try {
+    const mncSeed = { mci: '["11"]', mtn: '["35"]', sht: '["08"]', sam: '["10"]' };
+    for (const [id, mncs] of Object.entries(mncSeed)) {
+      await db.prepare(`UPDATE operators SET mncs=? WHERE id=? AND (mncs IS NULL OR mncs='[]')`)
+        .bind(mncs, id).run();
+    }
+  } catch (_) {}
   // W2: per-config crowd depth for the serve-time quality gates.
   try { await db.prepare(`ALTER TABLE config_stats ADD COLUMN devices INTEGER NOT NULL DEFAULT 0`).run(); } catch (_) {}
   try { await db.prepare(`ALTER TABLE config_stats ADD COLUMN median_delay INTEGER NOT NULL DEFAULT 0`).run(); } catch (_) {}
