@@ -583,13 +583,20 @@ async function handleMix(db, url, req) {
   ).bind(op, op, since).all()).results || [];
   // JS-side quality gates: unknown-wave corroboration + per-device 20% cap.
   // (Unknown mass-success: waves younger than 1h need >=3 devices.)
+  // NOTE: D1 allows max 100 bound variables per query — chunk the IN-list.
   const hashes = cands.map((c) => c.hash);
-  const perDev = hashes.length ? (await db.prepare(
-    `SELECT config_hash, MAX(n) md FROM (SELECT config_hash, COUNT(*) n FROM reports
-     WHERE config_hash IN (${hashes.map(() => "?").join(",")}) AND operator=? AND created_at>?
-     GROUP BY config_hash, device_id) GROUP BY config_hash`
-  ).bind(...hashes, op, since).all()).results || [] : [];
-    const mdByHash = new Map(perDev.map((r) => [r.config_hash, r.md]));
+  const mdByHash = new Map();
+  for (let i = 0; i < hashes.length; i += 50) {
+    const chunk = hashes.slice(i, i + 50);
+    const rows = (await db.prepare(
+      `SELECT config_hash, MAX(n) md FROM (SELECT config_hash, COUNT(*) n FROM reports
+       WHERE config_hash IN (${chunk.map(() => "?").join(",")}) AND operator=? AND created_at>?
+       GROUP BY config_hash, device_id) GROUP BY config_hash`
+    ).bind(...chunk, op, since).all()).results || [];
+    for (const r of rows) {
+      if ((r.md || 0) > (mdByHash.get(r.config_hash) || 0)) mdByHash.set(r.config_hash, r.md);
+    }
+  }
     const nByHash = new Map(cands.map((c) => [c.hash, c.n]));
     const qualified = cands.filter((c) => {
       if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
