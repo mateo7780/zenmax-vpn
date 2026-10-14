@@ -15,6 +15,15 @@ const MAX_CONFIGS_PER_LIST = 300;
 const DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024;  // 20 GB
 const DEFAULT_PERIOD_DAYS = 30;                       // rolling cycle
 const WARN_AT = 0.8;                                  // 80% -> warn (no cut)
+// ── W2 distribution contract (bump POLICY_REV on any policy change) ──
+const POLICY_REV = 1;
+const MIX_FETCH_DEFAULT = 10;
+const PROVEN_WINDOW_MS = 7 * 24 * 3600 * 1000;  // proven eligibility window (= reports retention)
+const ASSIGN_CAP_PER_HOUR = 50;                 // max devices served one config per hour
+const REPORTS_BATCH_MAX = 50;                   // /api/reports cap (one RTT)
+const REPORTS_PER_HOUR = 200;                   // batch-aware fraud cap per device
+const STALE_NO_SUCCESS_MS = 7 * 24 * 3600 * 1000;  // 7d without success -> stale
+const ARCHIVE_UNSEEN_MS = 21 * 24 * 3600 * 1000;   // 21d unseen -> archive
 const SEED_UPSTREAMS = [
   { url: "https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/vless.txt", protocol: "vless" },
   { url: "https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/ss.txt", protocol: "ss" },
@@ -71,18 +80,33 @@ const ADMIN_HTML = "<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<me
 // ── operators (server-driven) ──────────────────────────────
 async function getOperators(db) {
   try {
-    const rows = (await db.prepare(`SELECT id, name_fa, enabled, sort FROM operators ORDER BY sort ASC`).all()).results || [];
-    if (rows.length > 0) return rows;
+    const rows = (await db.prepare(`SELECT id, name_fa, enabled, sort, mncs FROM operators ORDER BY sort ASC`).all()).results || [];
+    if (rows.length > 0) {
+      // W2: operators carry mncs[] (server-driven map; app E TODO consumes it).
+      for (const r of rows) {
+        try { r.mncs = JSON.parse(r.mncs || "[]"); } catch { r.mncs = []; }
+      }
+      return rows;
+    }
   } catch (_) { /* table missing on old DB — seed below */ }
-  return FALLBACK_OPERATORS;
+  return FALLBACK_OPERATORS.map((o) => ({ ...o, mncs: [] }));
 }
 async function ensureOperators(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS operators (
-    id TEXT PRIMARY KEY, name_fa TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 99
+    id TEXT PRIMARY KEY, name_fa TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 99,
+    mncs TEXT NOT NULL DEFAULT '[]'
   )`).run();
   for (const o of FALLBACK_OPERATORS) {
     await db.prepare(`INSERT OR IGNORE INTO operators (id, name_fa, enabled, sort) VALUES (?, ?, ?, ?)`)
       .bind(o.id, o.name_fa, o.enabled, o.sort).run();
+  }
+  // W2: backfill MNC hints for the known Iranian SIMs (admin can override).
+  const mncSeed = { mci: '["11"]', mtn: '["35"]', sht: '["08"]', sam: '["10"]' };
+  for (const [id, mncs] of Object.entries(mncSeed)) {
+    try {
+      await db.prepare(`UPDATE operators SET mncs=? WHERE id=? AND (mncs IS NULL OR mncs='[]')`)
+        .bind(mncs, id).run();
+    } catch (_) {}
   }
 }
 async function isKnownOperator(db, op) {
@@ -121,6 +145,21 @@ async function ensureCrowdTables(db) {
     try { await db.prepare(`ALTER TABLE configs ADD COLUMN ${col}`).run(); } catch (_) {}
   }
   try { await db.prepare(`ALTER TABLE operators ADD COLUMN mncs TEXT NOT NULL DEFAULT '[]'`).run(); } catch (_) {}
+  // W2: per-config crowd depth for the serve-time quality gates.
+  try { await db.prepare(`ALTER TABLE config_stats ADD COLUMN devices INTEGER NOT NULL DEFAULT 0`).run(); } catch (_) {}
+  try { await db.prepare(`ALTER TABLE config_stats ADD COLUMN median_delay INTEGER NOT NULL DEFAULT 0`).run(); } catch (_) {}
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_hash_op_time ON reports(config_hash, operator, created_at)`).run();
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_device_time ON reports(device_id, created_at)`).run();
+}
+
+// Once-per-isolate gate: every serving path needs the W1/W2 columns and
+// tables, but cron may not have run yet on a fresh/old DB. Idempotent, so
+// concurrent first-requests racing it are harmless.
+let crowdReady = false;
+async function ensureCrowd(db) {
+  if (crowdReady) return;
+  try { await ensureCrowdTables(db); } catch (_) {}
+  crowdReady = true;
 }
 
 // ══ section: db — settings / quota / usage-cycle ══
@@ -197,37 +236,88 @@ async function upsertConfig(db, uri, source) {
   const hash = await sha256hex(ident);
   const proto = protocolOf(uri);
   const t = nowMs();
+  // identity=config_hash dedupe at ingest: same config twice collapses to
+  // one row (the caller logs collapsed counts).
+  const ex = await db.prepare(`SELECT 1 FROM configs WHERE hash=? LIMIT 1`).bind(hash).first();
   await db.prepare(
     `INSERT INTO configs (hash, uri, protocol, source, enabled, created_at, last_seen)
      VALUES (?, ?, ?, ?, 1, ?, ?)
      ON CONFLICT(hash) DO UPDATE SET uri=excluded.uri, last_seen=excluded.last_seen,
+       archived=0, miss_count=0,
        enabled = CASE WHEN configs.source='manual' THEN configs.enabled ELSE 1 END`
   ).bind(hash, uri.trim(), proto, source, t, t).run();
-  return hash;
+  return { hash, isNew: !ex };
 }
 
+// W2 scoring: recency-weighted win-rate (7d half-life) then median delay.
+// success/fail stay raw windowed counts (admin compat); devices + median
+// feed the serve-time quality gates. n=0 keeps the 0.5 neutral.
 async function recomputeScore(db, hash, operator) {
-  const since = nowMs() - SCORE_WINDOW_MS;
-  const row = await db.prepare(
-    `SELECT COUNT(*) c, SUM(success) s, AVG(CASE WHEN success=1 THEN delay_ms END) d
-     FROM reports WHERE config_hash=? AND operator=? AND created_at>?`
-  ).bind(hash, operator, since).first();
-  const n = row?.c || 0, ok = row?.s || 0;
-  const avgDelay = row?.d || 0;
-  let score;
-  if (n === 0) score = 0.5;
+  const since = nowMs() - PROVEN_WINDOW_MS;
+  const rows = (await db.prepare(
+    `SELECT success, delay_ms, device_id, created_at FROM reports
+     WHERE config_hash=? AND operator=? AND created_at>? ORDER BY created_at DESC LIMIT 2000`
+  ).bind(hash, operator, since).all()).results || [];
+  const n = rows.length;
+  const devs = new Set(rows.map((r) => r.device_id));
+  let score, med = 0, ok = 0, mean = 0;
+  if (n === 0) { score = 0.5; }
   else {
-    const sr = ok / n;
-    const speedF = avgDelay > 0 ? Math.max(0, 1 - Math.min(avgDelay, 5000) / 5000) : 0.5;
-    const conf = Math.min(1, n / 10); // few reports -> stay near 0.5
-    score = 0.5 + (0.7 * sr + 0.3 * speedF - 0.5) * conf;
+    const t = nowMs();
+    let wSum = 0, wOk = 0;
+    const delays = [];
+    let dSum = 0;
+    for (const r of rows) {
+      const ageD = Math.max(0, (t - r.created_at) / 86400000);
+      const w = Math.pow(0.5, ageD / 7);
+      wSum += w;
+      if (r.success === 1) { wOk += w; ok++; delays.push(r.delay_ms || 0); dSum += (r.delay_ms || 0); }
+    }
+    score = wSum > 0 ? wOk / wSum : 0.5;
+    if (delays.length) {
+      delays.sort((a, b) => a - b);
+      med = delays[Math.floor(delays.length / 2)];
+      mean = Math.round(dSum / delays.length);
+    }
   }
   await db.prepare(
-    `INSERT INTO config_stats (config_hash, operator, success, fail, avg_delay, score, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO config_stats (config_hash, operator, success, fail, avg_delay, score, updated_at, devices, median_delay)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(config_hash, operator) DO UPDATE SET success=excluded.success, fail=excluded.fail,
-       avg_delay=excluded.avg_delay, score=excluded.score, updated_at=excluded.updated_at`
-  ).bind(hash, operator, ok, n - ok, Math.round(avgDelay), score, nowMs()).run();
+       avg_delay=excluded.avg_delay, score=excluded.score, updated_at=excluded.updated_at,
+       devices=excluded.devices, median_delay=excluded.median_delay`
+  ).bind(hash, operator, ok, n - ok, mean, score, nowMs(), devs.size, med).run();
+}
+
+// W2: mass-death (>=3 devices FAIL in 1h) marks the config instantly stale.
+async function checkMassDeath(db, hash, operator) {
+  const t = nowMs();
+  const r = await db.prepare(
+    `SELECT COUNT(DISTINCT device_id) d FROM reports
+     WHERE config_hash=? AND operator=? AND success=0 AND created_at>?`
+  ).bind(hash, operator, t - 3600 * 1000).first();
+  if ((r?.d || 0) >= 3) {
+    await db.prepare(`UPDATE configs SET stale=1 WHERE hash=?`).bind(hash).run();
+    return true;
+  }
+  return false;
+}
+
+// W2: shared verdict ingest (single + batch): 5-min dupes collapse,
+// score recomputes, mass-death trips. Returns 'inserted' | 'duplicate'.
+async function ingestReport(db, hash, op, ok, delay, device) {
+  const t = nowMs();
+  const dup = await db.prepare(
+    `SELECT 1 FROM reports WHERE device_id=? AND config_hash=? AND operator=? AND created_at>? LIMIT 1`
+  ).bind(String(device), String(hash), op, t - 5 * 60 * 1000).first();
+  if (dup) return "duplicate";
+  await db.prepare(
+    `INSERT INTO reports (config_hash, operator, success, delay_ms, device_id, app_version, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(String(hash), op, ok, Math.max(0, delay | 0), String(device), "", t).run();
+  await recomputeScore(db, String(hash), op);
+  await checkMassDeath(db, String(hash), op);
+  return "inserted";
 }
 
 async function refreshUpstream(db, src) {
@@ -244,11 +334,36 @@ async function refreshUpstream(db, src) {
   const start = (src.fetch_offset || 0) % total;
   const slice = [];
   for (let i = 0; i < Math.min(BATCH, total); i++) slice.push(links[(start + i) % total]);
-  for (const link of slice) await upsertConfig(db, link, `sub:${src.id}`);
+  let added = 0, dupes = 0;
+  for (const link of slice) {
+    const r = await upsertConfig(db, link, `sub:${src.id}`);
+    if (r.isNew) added++; else dupes++;
+  }
   const next = (start + slice.length) % total;
   await db.prepare(`UPDATE upstream_sources SET last_fetch=?, last_count=?, fetch_offset=? WHERE id=?`)
     .bind(nowMs(), total, next, src.id).run();
-  return { imported: slice.length, total, next_offset: next };
+  // W2 vanish tracking: on rotation wrap the full upstream set is known —
+  // DB rows of this source missing from it earn a miss; 3 misses archive.
+  // (Present rows clear their miss count; re-seen rows un-archive in upsert.)
+  let vanished = 0;
+  if (next < start || total <= BATCH) {
+    try {
+      const want = new Set();
+      for (const link of links) want.add(await sha256hex(identityOf(link)));
+      const have = (await db.prepare(`SELECT hash FROM configs WHERE source=?`).bind(`sub:${src.id}`).all()).results || [];
+      const ops = [];
+      for (const r of have) {
+        if (want.has(r.hash)) {
+          ops.push(db.prepare(`UPDATE configs SET miss_count=0 WHERE hash=?`).bind(r.hash));
+        } else {
+          vanished++;
+          ops.push(db.prepare(`UPDATE configs SET miss_count=miss_count+1, archived=CASE WHEN miss_count+1>=3 THEN 1 ELSE archived END WHERE hash=?`).bind(r.hash));
+        }
+      }
+      for (let i = 0; i < ops.length; i += 100) await db.batch(ops.slice(i, i + 100));
+    } catch (_) { /* vanish accounting is best-effort */ }
+  }
+  return { imported: slice.length, added, duplicates: dupes, total, next_offset: next, vanished };
 }
 
 // ── route handlers ─────────────────────────────────────────
@@ -260,10 +375,10 @@ async function handleLists(db) {
     const row = await db.prepare(
       `SELECT COUNT(*) c, MAX(s.updated_at) u FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1`
+       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0`
     ).bind(op).first();
     const gen = op === "general" ? await db.prepare(
-      `SELECT COUNT(*) c FROM configs WHERE enabled=1`
+      `SELECT COUNT(*) c FROM configs WHERE enabled=1 AND stale=0 AND archived=0`
     ).first() : null;
     out[op] = {
       name_fa: o.name_fa,
@@ -299,17 +414,18 @@ async function handleConfigs(db, url) {
   if (op === "general") {
     // general = whole healthy pool (manual + upstream): newest-seen first,
     // crowd-boosted when scores exist. Never empty while pool is non-empty.
+    // W2: stale/archived never serve (TTL-gated).
     rows = (await db.prepare(
       `SELECT c.uri, COALESCE(s.score, 0.5) score FROM configs c
        LEFT JOIN config_stats s ON s.config_hash=c.hash AND s.operator='general'
-       WHERE c.enabled=1
+       WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
        ORDER BY score DESC, c.last_seen DESC LIMIT ?`
     ).bind(limit).all()).results || [];
   } else {
     rows = (await db.prepare(
       `SELECT c.uri, s.score FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND c.enabled=1 AND s.score>0.15
+       WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND s.score>0.15
        ORDER BY s.score DESC LIMIT ?`
     ).bind(op, limit).all()).results || [];
     // top-up: scored rows first, then freshest pool configs to fill the list.
@@ -317,7 +433,7 @@ async function handleConfigs(db, url) {
     if (rows.length < limit) {
       const have = new Set(rows.map((r) => r.uri));
       const extra = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit * 2).all()).results || [];
       for (const r of extra) {
         if (rows.length >= limit) break;
@@ -327,7 +443,7 @@ async function handleConfigs(db, url) {
     // absolute fallback (empty pool edge): whatever is enabled
     if (rows.length === 0) {
       rows = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit).all()).results || [];
     }
   }
@@ -354,27 +470,221 @@ async function handleReport(db, req) {
   const cnt = await db.prepare(`SELECT COUNT(*) c FROM reports WHERE device_id=? AND created_at>?`)
     .bind(String(device_id), t - 3600 * 1000).first();
   if ((cnt?.c || 0) >= REPORT_LIMIT_PER_HOUR) return json({ error: "rate limited" }, 429);
-  // ignore exact duplicates within 5 min (same device+config+operator)
-  const dup = await db.prepare(
-    `SELECT 1 FROM reports WHERE device_id=? AND config_hash=? AND operator=? AND created_at>? LIMIT 1`
-  ).bind(String(device_id), String(config_hash), operator, t - 5 * 60 * 1000).first();
-  if (!dup) {
-    await db.prepare(
-      `INSERT INTO reports (config_hash, operator, success, delay_ms, device_id, app_version, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(String(config_hash), operator, ok, Math.max(0, parseInt(delay_ms, 10) || 0),
-      String(device_id), String(app_version || ""), t).run();
-    await recomputeScore(db, String(config_hash), operator);
-    try {
-      await db.prepare(`ALTER TABLE devices ADD COLUMN phone_model TEXT NOT NULL DEFAULT ''`).run();
-    } catch (_) {}
+  // ignore exact duplicates within 5 min (same device+config+operator);
+  // scoring + mass-death share one ingest path with the batch endpoint.
+  const res = await ingestReport(db, String(config_hash), operator, ok, parseInt(delay_ms, 10) || 0, String(device_id));
+  if (res === "duplicate") return json({ ok: true, duplicate: true });
+  try {
+    await db.prepare(`ALTER TABLE devices ADD COLUMN phone_model TEXT NOT NULL DEFAULT ''`).run();
+  } catch (_) {}
+  await db.prepare(
+    `INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
+     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
+     app_version=excluded.app_version, phone_model=excluded.phone_model, last_seen=excluded.last_seen`
+  ).bind(String(device_id), operator, String(app_version || ""), String(b?.phone_model || "").slice(0, 48), t, t).run();
+  return json({ ok: true });
+}
+
+// W2: batched crowd reports — one RTT for up to 50 verdicts. Same ingest
+// semantics per verdict (dupes collapse, scores recompute, mass-death
+// trips); batch-aware fraud cap (200 reports/hour/device).
+async function handleReports(db, req) {
+  let b;
+  try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+  const op = String(b?.operator || "");
+  const dev = String(b?.device_id || "");
+  const reps = Array.isArray(b?.reports) ? b.reports.slice(0, REPORTS_BATCH_MAX) : null;
+  if (!/^[a-z0-9]{2,12}$/.test(op) || !dev || !reps || reps.length === 0)
+    return json({ error: "missing fields" }, 400);
+  if (await isBlocked(db, dev)) return json({ error: "device blocked" }, 403);
+  const t = nowMs();
+  const cnt = await db.prepare(`SELECT COUNT(*) c FROM reports WHERE device_id=? AND created_at>?`)
+    .bind(dev, t - 3600 * 1000).first();
+  if ((cnt?.c || 0) + reps.length > REPORTS_PER_HOUR) return json({ error: "rate limited" }, 429);
+  let accepted = 0, duplicates = 0;
+  for (const r of reps) {
+    const h = String(r?.config_hash || "");
+    const s = r?.success;
+    if (!h || (s !== 0 && s !== 1 && s !== true && s !== false)) continue;
+    const res = await ingestReport(db, h, op, (s === 1 || s === true) ? 1 : 0, parseInt(r?.delay_ms, 10) || 0, dev);
+    if (res === "inserted") accepted++; else duplicates++;
+  }
+  try {
     await db.prepare(
       `INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
-       app_version=excluded.app_version, phone_model=excluded.phone_model, last_seen=excluded.last_seen`
-    ).bind(String(device_id), operator, String(app_version || ""), String(b?.phone_model || "").slice(0, 48), t, t).run();
+       last_seen=excluded.last_seen`
+    ).bind(dev, op, "", "", t, t).run();
+  } catch (_) {}
+  return json({ ok: true, accepted, duplicates });
+}
+
+// Seeded shuffle: same device+hour sees a stable order, different devices
+// (or hours) see different orders — no identical fleet-wide sequences.
+function saltedShuffle(arr, salt) {
+  let h = 2166136261;
+  for (let i = 0; i < salt.length; i++) { h ^= salt.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const rnd = () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822519);
+    h = Math.imul(h ^ (h >>> 13), 3266489917);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
   }
-  return json({ ok: true });
+  return a;
+}
+
+// W2 distribution MIX (exact contract): server-ranked proven +
+// server-sampled explore, policy-driven K. Proven = windowed runs>=3 from
+// >=2 devices with no device over 20% of runs; unknown mass-success waves
+// need >=3-device corroboration. Explore = least-served-first untested.
+// Cold op: newest enabled rows fill proven slots. Hourly per-config
+// assignment cap + served_count accounting. Response:
+// {configs[] desc, explore[], policy{explore_K, fetch_default, policy_rev},
+//  pool{proven, untested}}.
+async function handleMix(db, url, req) {
+  const op = (url.searchParams.get("op") || "general").toLowerCase();
+  if (!/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "unknown operator" }, 400);
+  const devParam = url.searchParams.get("device") || "";
+  if (devParam && await isBlocked(db, devParam)) return json({ error: "device blocked" }, 403);
+  const t = nowMs();
+  if (devParam) {
+    try {
+      const av = url.searchParams.get("appv") || "";
+      await db.prepare(`INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
+        app_version=excluded.app_version, last_seen=excluded.last_seen`)
+        .bind(String(devParam), op, String(av).slice(0, 32), "", t, t).run();
+    } catch (_) { /* never break serving */ }
+  }
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || String(MIX_FETCH_DEFAULT), 10) || MIX_FETCH_DEFAULT, 1), MAX_CONFIGS_PER_LIST);
+  const since = t - PROVEN_WINDOW_MS;
+  const hourAgo = t - 3600 * 1000;
+  const hour = Math.floor(t / 3600000);
+
+  // Proven candidates: windowed aggregates, score-ordered window.
+  const cands = (await db.prepare(
+    `SELECT c.hash, c.uri, c.protocol, COUNT(*) n, COUNT(DISTINCT r.device_id) d,
+      MIN(r.created_at) first_seen, MAX(s.score) score, MAX(s.median_delay) med
+     FROM reports r
+     JOIN configs c ON c.hash = r.config_hash
+     LEFT JOIN config_stats s ON s.config_hash = c.hash AND s.operator = ?
+     WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0
+     GROUP BY c.hash
+     HAVING COUNT(*) >= 3 AND COUNT(DISTINCT r.device_id) >= 2
+     ORDER BY score DESC LIMIT 300`
+  ).bind(op, op, since).all()).results || [];
+  // JS-side quality gates: unknown-wave corroboration + per-device 20% cap.
+  // (Unknown mass-success: waves younger than 1h need >=3 devices.)
+  const hashes = cands.map((c) => c.hash);
+  const perDev = hashes.length ? (await db.prepare(
+    `SELECT config_hash, MAX(n) md FROM (SELECT config_hash, COUNT(*) n FROM reports
+     WHERE config_hash IN (${hashes.map(() => "?").join(",")}) AND operator=? AND created_at>?
+     GROUP BY config_hash, device_id) GROUP BY config_hash`
+  ).bind(...hashes, op, since).all()).results || [] : [];
+    const mdByHash = new Map(perDev.map((r) => [r.config_hash, r.md]));
+    const nByHash = new Map(cands.map((c) => [c.hash, c.n]));
+    const qualified = cands.filter((c) => {
+      if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
+      const n = nByHash.get(c.hash) || 0;
+      const md = mdByHash.get(c.hash) || 0;
+      return n >= 5 * Math.max(md, 1); // no device over 20% of runs
+    });
+  qualified.sort((a, b) => ((b.score || 0.5) - (a.score || 0.5)) || ((a.med || 0) - (b.med || 0)));
+  const provenAvail = qualified.length;
+  const K = provenAvail >= limit / 2 ? 3 : 5;
+  const provenTarget = Math.min(limit - K, provenAvail);
+
+  // Untested pool: enabled, fresh, zero windowed reports anywhere.
+  const untestedRows = (await db.prepare(
+    `SELECT c.hash, c.uri, c.protocol, c.served_count FROM configs c
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
+     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)
+     ORDER BY c.served_count ASC, c.last_seen DESC LIMIT ?`
+  ).bind(since, K * 4 + 20).all()).results || [];
+  const untestedAvail = (await db.prepare(
+    `SELECT COUNT(*) c FROM configs c
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
+     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)`
+  ).bind(since).first())?.c || 0;
+  const exploreTarget = Math.min(K, untestedAvail);
+
+  // Hourly per-config assignment cap (skip capped, take next in order).
+  const takeCapped = async (ordered, want) => {
+    const out = [];
+    for (const c of ordered) {
+      if (out.length >= want) break;
+      try {
+        const a = await db.prepare(`SELECT COUNT(*) c FROM assignments WHERE config_hash=? AND hour=?`)
+          .bind(c.hash, hour).first();
+        if ((a?.c || 0) >= ASSIGN_CAP_PER_HOUR) continue;
+      } catch (_) {}
+      out.push(c);
+    }
+    return out;
+  };
+  let provenList, exploreList;
+  if (provenAvail === 0) {
+    // Cold op: whatever exists (newest enabled) fills proven slots.
+    const cold = (await db.prepare(
+      `SELECT hash, uri, protocol FROM configs
+       WHERE enabled=1 AND stale=0 AND archived=0
+       ORDER BY last_seen DESC LIMIT ?`
+    ).bind(Math.max(limit - K, 0) + 20).all()).results || [];
+    provenList = await takeCapped(cold.map((r) => ({ ...r, score: 0.5 })), Math.max(limit - K, 0));
+  } else {
+    provenList = await takeCapped(qualified, provenTarget);
+  }
+  exploreList = await takeCapped(untestedRows, exploreTarget);
+
+  // Served accounting (one batch): assignments + served_count bumps.
+  try {
+    const ops = [];
+    for (const c of [...provenList, ...exploreList]) {
+      ops.push(db.prepare(`INSERT OR IGNORE INTO assignments (config_hash, device_id, hour) VALUES (?, ?, ?)`)
+        .bind(c.hash, String(devParam || "anon"), hour));
+      ops.push(db.prepare(`UPDATE configs SET served_count=served_count+1 WHERE hash=?`).bind(c.hash));
+    }
+    for (let i = 0; i < ops.length; i += 100) await db.batch(ops.slice(i, i + 100));
+  } catch (_) { /* accounting is best-effort */ }
+
+  // Shuffle in-band with the device salt (stable within the hour).
+  const salt = `${devParam || "anon"}:${hour}`;
+  const shape = (r) => ({ uri: r.uri, hash: r.hash, protocol: r.protocol, score: r.score ?? 0.5 });
+  return json({
+    configs: saltedShuffle(provenList.map(shape), salt + ":p"),
+    explore: saltedShuffle(exploreList.map(shape), salt + ":e"),
+    policy: { explore_K: K, fetch_default: MIX_FETCH_DEFAULT, policy_rev: POLICY_REV },
+    pool: { proven: provenAvail, untested: untestedAvail },
+  });
+}
+
+// W2: operator hint by request IP (carrier AS name). General on anything
+// unknown — the app chain falls through to general anyway.
+function hintFromAsOrg(asOrg) {
+  const s = String(asOrg || "").toLowerCase();
+  if (!s) return "general";
+  if (/mci|hamrah.?aval|mobile telecommunication company/.test(s)) return "mci";
+  if (/irancell|\bmtn\b/.test(s)) return "mtn";
+  if (/rightel/.test(s)) return "rightel";
+  if (/shatel|\bsht\b/.test(s)) return "sht";
+  if (/saman|samantel/.test(s)) return "sam";
+  if (/mokhaberat|telecommunication company of iran|\btci\b/.test(s)) return "mkh";
+  if (/mobinnet|mobin/.test(s)) return "mobinnet";
+  if (/asiatech/.test(s)) return "asiatech";
+  if (/hiweb|hi web/.test(s)) return "hiweb";
+  if (/pars.?online|parsonline/.test(s)) return "parsonline";
+  if (/pishgaman/.test(s)) return "pishgaman";
+  return "general";
+}
+
+async function handleOperatorHint(db, req) {
+  const cf = req.cf || {};
+  return json({ operator: hintFromAsOrg(cf.asOrganization), country: cf.country || null });
 }
 
 async function handleUsage(db, req) {
@@ -440,9 +750,12 @@ async function handleAdminAdd(db, req) {
   try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
   const links = Array.isArray(b?.links) ? b.links : parseInput(b?.text || "");
   if (!links.length) return json({ error: "no links" }, 400);
-  let added = 0;
-  for (const l of links.slice(0, 2000)) { await upsertConfig(db, l, "manual"); added++; }
-  return json({ ok: true, added });
+  let added = 0, duplicates = 0;
+  for (const l of links.slice(0, 2000)) {
+    const r = await upsertConfig(db, l, "manual");
+    if (r.isNew) added++; else duplicates++;
+  }
+  return json({ ok: true, added, duplicates });
 }
 
 // ── entry ──────────────────────────────────────────────────
@@ -451,12 +764,17 @@ export default {
     const url = new URL(req.url);
     const db = env.DB;
     try {
+      await ensureCrowd(db);
       if (url.pathname === "/health") return json({ ok: true, time: nowMs() });
       if (url.pathname === "/api/operators" && req.method === "GET")
         return json({ operators: await getOperators(db) });
+      if (url.pathname === "/api/operator-hint" && req.method === "GET")
+        return handleOperatorHint(db, req);
       if (url.pathname === "/api/lists" && req.method === "GET") return handleLists(db);
       if (url.pathname === "/api/configs" && req.method === "GET") return handleConfigs(db, url);
+      if (url.pathname === "/api/mix" && req.method === "GET") return handleMix(db, url, req);
       if (url.pathname === "/api/report" && req.method === "POST") return handleReport(db, req);
+      if (url.pathname === "/api/reports" && req.method === "POST") return handleReports(db, req);
       if (url.pathname === "/api/usage" && req.method === "POST") return handleUsage(db, req);
       if (url.pathname === "/api/brain" && req.method === "POST") return handleBrain(db, req);
 
@@ -472,28 +790,42 @@ export default {
         if (url.pathname === "/admin/operators" && req.method === "GET")
           return json({ operators: await getOperators(db) });
         if (url.pathname === "/admin/operators" && req.method === "POST") {
-          // upsert: {id, name_fa?, enabled?, sort?} — id required, rest optional
+          // upsert: {id, name_fa?, enabled?, sort?, mncs?} — id required, rest optional
           let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
           if (!b?.id || !/^[a-z0-9]{2,12}$/.test(b.id)) return json({ error: "bad id (a-z0-9, 2-12 chars)" }, 400);
           await ensureOperators(db);
+          await ensureCrowdTables(db);
           const cur = await db.prepare(`SELECT * FROM operators WHERE id=?`).bind(b.id).first();
+          let mncs = null;
+          try {
+            mncs = cur?.mncs ?? "[]";
+            if (b.mncs !== undefined) {
+              if (!Array.isArray(b.mncs) || !b.mncs.every((m) => /^[0-9]{2,3}$/.test(String(m)))) {
+                return json({ error: "bad mncs (array of 2-3 digit strings)" }, 400);
+              }
+              mncs = JSON.stringify(b.mncs.map(String));
+            }
+          } catch { return json({ error: "bad mncs" }, 400); }
           const row = {
             name_fa: b.name_fa ?? cur?.name_fa ?? b.id,
             enabled: b.enabled === undefined ? (cur?.enabled ?? 1) : (b.enabled ? 1 : 0),
             sort: b.sort ?? cur?.sort ?? 99,
           };
-          await db.prepare(`INSERT INTO operators (id, name_fa, enabled, sort) VALUES (?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET name_fa=excluded.name_fa, enabled=excluded.enabled, sort=excluded.sort`)
-            .bind(b.id, row.name_fa, row.enabled, row.sort).run();
-          return json({ ok: true, operator: { id: b.id, ...row } });
+          await db.prepare(`INSERT INTO operators (id, name_fa, enabled, sort, mncs) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name_fa=excluded.name_fa, enabled=excluded.enabled, sort=excluded.sort, mncs=excluded.mncs`)
+            .bind(b.id, row.name_fa, row.enabled, row.sort, mncs).run();
+          let mncsOut = [];
+          try { mncsOut = JSON.parse(mncs); } catch {}
+          return json({ ok: true, operator: { id: b.id, ...row, mncs: mncsOut } });
         }
         if (url.pathname === "/admin/configs/top" && req.method === "GET") {
           const op = (url.searchParams.get("op") || "general").toLowerCase();
           const limit = Math.min(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 200);
           const rows = (await db.prepare(
-            `SELECT c.hash, c.protocol, c.source, c.last_seen, s.success, s.fail, s.avg_delay, s.score
+            `SELECT c.hash, c.protocol, c.source, c.last_seen, s.success, s.fail, s.avg_delay, s.score,
+              s.devices, s.median_delay
              FROM config_stats s JOIN configs c ON c.hash=s.config_hash
-             WHERE s.operator=? AND c.enabled=1 ORDER BY s.score DESC LIMIT ?`
+             WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 ORDER BY s.score DESC LIMIT ?`
           ).bind(op, limit).all()).results || [];
           return json({ operator: op, configs: rows });
         }
@@ -520,11 +852,14 @@ export default {
           return json({ ok: true, sources: res });
         }
         if (url.pathname === "/admin/stats" && req.method === "GET") {
-          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1`).first();
+          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1 AND archived=0`).first();
           const ops = await getOperators(db);
           const byOp = {};
           for (const o of ops) {
-            const r = await db.prepare(`SELECT COUNT(*) c FROM config_stats WHERE operator=? AND score>0.15`).bind(o.id).first();
+            const r = await db.prepare(
+              `SELECT COUNT(*) c FROM config_stats s JOIN configs c ON c.hash=s.config_hash
+               WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0`
+            ).bind(o.id).first();
             byOp[o.id] = r?.c || 0;
           }
           const dev = await db.prepare(`SELECT COUNT(*) c FROM devices`).first();
@@ -728,11 +1063,22 @@ export default {
     try { await ensureBlockedTable(db); } catch (_) { /* next run */ }
     try { await ensureSettingsTable(db); } catch (_) { /* next run */ }
     try { await ensureCrowdTables(db); } catch (_) { /* next run */ }
-    // 3. purge reports older than 7 days
-    await db.prepare(`DELETE FROM reports WHERE created_at<?`).bind(nowMs() - 7 * 24 * 3600 * 1000).run();
-    // 4. drop configs unseen for 14 days (dead upstreams rot away)
-    await db.prepare(`DELETE FROM configs WHERE last_seen<? AND source!='manual'`)
-      .bind(nowMs() - 14 * 24 * 3600 * 1000).run();
+    // 3. purge reports older than 7 days (= proven window edge)
+    await db.prepare(`DELETE FROM reports WHERE created_at<?`).bind(nowMs() - PROVEN_WINDOW_MS).run();
+    // W2 TTL: 7d without success -> stale (excluded from serving until a
+    // success revives it via ingest+upsert); 21d unseen non-manual -> archive.
+    const week = nowMs() - STALE_NO_SUCCESS_MS;
+    await db.prepare(
+      `UPDATE configs SET stale=1 WHERE archived=0 AND stale=0
+       AND EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=configs.hash AND r.created_at>?)
+       AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=configs.hash AND r.success=1 AND r.created_at>?)`
+    ).bind(week, week).run();
+    await db.prepare(`UPDATE configs SET archived=1 WHERE archived=0 AND last_seen<? AND source!='manual'`)
+      .bind(nowMs() - ARCHIVE_UNSEEN_MS).run();
     await db.prepare(`DELETE FROM config_stats WHERE config_hash NOT IN (SELECT hash FROM configs)`).run();
+    // assignments hygiene: this hour + previous only.
+    try {
+      await db.prepare(`DELETE FROM assignments WHERE hour<?`).bind(Math.floor(nowMs() / 3600000) - 1).run();
+    } catch (_) {}
   },
 };
