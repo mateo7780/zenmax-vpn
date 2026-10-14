@@ -100,6 +100,7 @@ class SubscriptionParser(
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
                 }
+                notePolicyRev(resp)
                 val declared = resp.header("Content-Length")?.toLongOrNull()
                 if (declared != null && declared > MAX_SUB_BYTES) {
                     return@withContext Result.failure(Exception("Subscription too large ($declared bytes)"))
@@ -120,6 +121,21 @@ class SubscriptionParser(
     companion object {
         /** Refuse subscription bodies larger than this (parse + insertAll guard). */
         const val MAX_SUB_BYTES = 5L * 1024 * 1024
+
+        /**
+         * W3: last `x-policy-rev` seen on any subscription fetch (worker
+         * distribution contract version). Written on every fetch, read by
+         * the cloud-profile path which logs it. Unknown headers/fields
+         * elsewhere are ignored by construction (opt-parsing everywhere).
+         */
+        @Volatile var lastPolicyRev: String? = null
+            private set
+
+        internal fun notePolicyRev(resp: okhttp3.Response) {
+            try {
+                resp.header("x-policy-rev")?.takeIf { it.isNotBlank() }?.let { lastPolicyRev = it }
+            } catch (_: Exception) {}
+        }
     }
 
     /** Stream the body with a hard cap; empty string on empty/error. */

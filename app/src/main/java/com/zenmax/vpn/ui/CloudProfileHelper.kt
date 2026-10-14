@@ -40,6 +40,12 @@ object CloudProfileHelper {
                 throw IllegalStateException("⛔ دسترسی این دستگاه توسط مدیر قطع شده است")
             throw e ?: IllegalStateException("sync failed")
         }
+        // W3: log the worker distribution contract version serving us.
+        try {
+            com.zenmax.vpn.parser.SubscriptionParser.lastPolicyRev?.let {
+                com.zenmax.vpn.log.LogCollector.i("CloudProfile", "policy_rev=$it (worker distribution contract)")
+            }
+        } catch (_: Exception) {}
         setActiveCloudProfile(ctx, pid)
         return pid
     }
