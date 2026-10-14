@@ -137,6 +137,18 @@ async function ensureCrowdTables(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS assignments (
     config_hash TEXT NOT NULL, device_id TEXT NOT NULL, hour INTEGER NOT NULL,
     PRIMARY KEY (config_hash, device_id, hour))`).run();
+  // W2-fix: the hourly cap counts SERVES per (config, hour), not distinct
+  // devices — so assignments is one row per serve event (no uniqueness).
+  // Rebuild once if the old device-keyed shape exists (hourly data only).
+  try {
+    const sch = await db.prepare(`SELECT sql FROM sqlite_master WHERE name='assignments'`).first();
+    if (sch && String(sch.sql || "").includes("PRIMARY KEY")) {
+      await db.prepare(`DROP TABLE assignments`).run();
+      await db.prepare(`CREATE TABLE assignments (
+        config_hash TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT '', hour INTEGER NOT NULL)`).run();
+      await db.prepare(`CREATE INDEX IF NOT EXISTS idx_assign_cfg_hour ON assignments(config_hash, hour)`).run();
+    }
+  } catch (_) {}
   for (const col of [
     "stale INTEGER NOT NULL DEFAULT 0",
     "archived INTEGER NOT NULL DEFAULT 0",
