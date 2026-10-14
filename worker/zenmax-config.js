@@ -252,6 +252,8 @@ async function upsertConfig(db, uri, source) {
 // W2 scoring: recency-weighted win-rate (7d half-life) then median delay.
 // success/fail stay raw windowed counts (admin compat); devices + median
 // feed the serve-time quality gates. n=0 keeps the 0.5 neutral.
+// Per-device cap 20%: no single device contributes more than a fifth of
+// the scoring weight (Sybil farmers demote themselves).
 async function recomputeScore(db, hash, operator) {
   const since = nowMs() - PROVEN_WINDOW_MS;
   const rows = (await db.prepare(
@@ -264,14 +266,25 @@ async function recomputeScore(db, hash, operator) {
   if (n === 0) { score = 0.5; }
   else {
     const t = nowMs();
+    const items = rows.map((r) => {
+      const ageD = Math.max(0, (t - r.created_at) / 86400000);
+      return { r, w: Math.pow(0.5, ageD / 7) };
+    });
+    const totW = items.reduce((a, x) => a + x.w, 0);
+    const cap = 0.2 * totW;
+    const used = new Map();
     let wSum = 0, wOk = 0;
     const delays = [];
     let dSum = 0;
-    for (const r of rows) {
-      const ageD = Math.max(0, (t - r.created_at) / 86400000);
-      const w = Math.pow(0.5, ageD / 7);
-      wSum += w;
-      if (r.success === 1) { wOk += w; ok++; delays.push(r.delay_ms || 0); dSum += (r.delay_ms || 0); }
+    for (const x of items) {
+      const cur = used.get(x.r.device_id) || 0;
+      const take = Math.max(0, Math.min(x.w, cap - cur));
+      used.set(x.r.device_id, cur + take);
+      wSum += take;
+      if (x.r.success === 1) {
+        wOk += take; ok++;
+        if (take > 0) { delays.push(x.r.delay_ms || 0); dSum += (x.r.delay_ms || 0); }
+      }
     }
     score = wSum > 0 ? wOk / wSum : 0.5;
     if (delays.length) {
@@ -543,10 +556,11 @@ function saltedShuffle(arr, salt) {
 
 // W2 distribution MIX (exact contract): server-ranked proven +
 // server-sampled explore, policy-driven K. Proven = windowed runs>=3 from
-// >=2 devices with no device over 20% of runs; unknown mass-success waves
-// need >=3-device corroboration. Explore = least-served-first untested.
-// Cold op: newest enabled rows fill proven slots. Hourly per-config
-// assignment cap + served_count accounting. Response:
+// >=2 devices (20% per-device cap lives in the score); unknown
+// mass-success waves need >=3-device corroboration. Explore =
+// least-served-first untested. Cold op: least-served enabled rows fill
+// proven slots. Hourly per-config assignment cap + served_count
+// accounting. Response:
 // {configs[] desc, explore[], policy{explore_K, fetch_default, policy_rev},
 //  pool{proven, untested}}.
 async function handleMix(db, url, req) {
@@ -581,29 +595,14 @@ async function handleMix(db, url, req) {
      HAVING COUNT(*) >= 3 AND COUNT(DISTINCT r.device_id) >= 2
      ORDER BY score DESC LIMIT 300`
   ).bind(op, op, since).all()).results || [];
-  // JS-side quality gates: unknown-wave corroboration + per-device 20% cap.
-  // (Unknown mass-success: waves younger than 1h need >=3 devices.)
-  // NOTE: D1 allows max 100 bound variables per query — chunk the IN-list.
-  const hashes = cands.map((c) => c.hash);
-  const mdByHash = new Map();
-  for (let i = 0; i < hashes.length; i += 50) {
-    const chunk = hashes.slice(i, i + 50);
-    const rows = (await db.prepare(
-      `SELECT config_hash, MAX(n) md FROM (SELECT config_hash, COUNT(*) n FROM reports
-       WHERE config_hash IN (${chunk.map(() => "?").join(",")}) AND operator=? AND created_at>?
-       GROUP BY config_hash, device_id) GROUP BY config_hash`
-    ).bind(...chunk, op, since).all()).results || [];
-    for (const r of rows) {
-      if ((r.md || 0) > (mdByHash.get(r.config_hash) || 0)) mdByHash.set(r.config_hash, r.md);
-    }
-  }
-    const nByHash = new Map(cands.map((c) => [c.hash, c.n]));
-    const qualified = cands.filter((c) => {
-      if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
-      const n = nByHash.get(c.hash) || 0;
-      const md = mdByHash.get(c.hash) || 0;
-      return n >= 5 * Math.max(md, 1); // no device over 20% of runs
-    });
+  // Eligibility: windowed runs>=3 from >=2 devices (HAVING above);
+  // unknown mass-success waves (all reports <1h old) need >=3-device
+  // corroboration. The 20% per-device cap lives in the SCORE
+  // (recomputeScore), not here — so runs>=3 keeps biting.
+  const qualified = cands.filter((c) => {
+    if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
+    return true;
+  });
   qualified.sort((a, b) => ((b.score || 0.5) - (a.score || 0.5)) || ((a.med || 0) - (b.med || 0)));
   const provenAvail = qualified.length;
   const K = provenAvail >= limit / 2 ? 3 : 5;
@@ -639,11 +638,12 @@ async function handleMix(db, url, req) {
   };
   let provenList, exploreList;
   if (provenAvail === 0) {
-    // Cold op: whatever exists (newest enabled) fills proven slots.
+    // Cold op: whatever exists fills proven slots — least-served first so
+    // repeated fetches rotate instead of hammering the same newest rows.
     const cold = (await db.prepare(
       `SELECT hash, uri, protocol FROM configs
        WHERE enabled=1 AND stale=0 AND archived=0
-       ORDER BY last_seen DESC LIMIT ?`
+       ORDER BY served_count ASC, last_seen DESC LIMIT ?`
     ).bind(Math.max(limit - K, 0) + 20).all()).results || [];
     provenList = await takeCapped(cold.map((r) => ({ ...r, score: 0.5 })), Math.max(limit - K, 0));
   } else {
