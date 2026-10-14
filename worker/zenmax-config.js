@@ -1,0 +1,738 @@
+// ── constants ──────────────────────────────────────────────
+// Fallback when DB has no operators yet (first boot). DB is authoritative after.
+const FALLBACK_OPERATORS = [
+  { id: "general", name_fa: "عمومی", enabled: 1, sort: 0 },
+  { id: "mci", name_fa: "همراه اول", enabled: 1, sort: 1 },
+  { id: "mtn", name_fa: "ایرانسل", enabled: 1, sort: 2 },
+  { id: "mkh", name_fa: "مخابرات", enabled: 1, sort: 3 },
+  { id: "sht", name_fa: "شاتل موبایل", enabled: 1, sort: 4 },
+  { id: "sam", name_fa: "سامانتل", enabled: 1, sort: 5 },
+];
+// ══ section: config (single place for tunables; settings table overrides) ══
+const REPORT_LIMIT_PER_HOUR = 20;
+const SCORE_WINDOW_MS = 24 * 3600 * 1000;   // crowd score over last 24h
+const MAX_CONFIGS_PER_LIST = 300;
+const DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024;  // 20 GB
+const DEFAULT_PERIOD_DAYS = 30;                       // rolling cycle
+const WARN_AT = 0.8;                                  // 80% -> warn (no cut)
+const SEED_UPSTREAMS = [
+  { url: "https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/vless.txt", protocol: "vless" },
+  { url: "https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/ss.txt", protocol: "ss" },
+];
+
+// ── helpers ────────────────────────────────────────────────
+const nowMs = () => Date.now();
+const dayUTC = () => new Date().toISOString().slice(0, 10);
+
+async function sha256hex(s) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+// identity = uri without #fragment (fragment is just a label, changes often)
+function identityOf(uri) { const i = uri.indexOf("#"); return (i >= 0 ? uri.slice(0, i) : uri).trim(); }
+function protocolOf(uri) { const i = uri.indexOf("://"); return i > 0 ? uri.slice(0, i).toLowerCase() : ""; }
+
+function splitLinks(text) {
+  return String(text || "").split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && l.includes("://"));
+}
+function tryB64Decode(t) {
+  // upstream files are whole-file base64 (verified: vless.txt 5870 links)
+  const s = t.trim().replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/=]+$/.test(s) || s.length < 100) return null;
+  try {
+    const bin = atob(s);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const dec = new TextDecoder().decode(bytes);
+    return dec.includes("://") ? dec : null;
+  } catch { return null; }
+}
+function parseInput(text) {
+  const dec = tryB64Decode(text);
+  return splitLinks(dec || text);
+}
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+}
+function b64encode(s) {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+async function fetchT(url, timeoutMs = 15000) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), timeoutMs);
+  try { return await fetch(url, { signal: c.signal, headers: { "User-Agent": "zenmax-config/1.0" } }); }
+  finally { clearTimeout(t); }
+}
+
+const ADMIN_HTML = "<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>\u067e\u0646\u0644 \u0645\u062f\u06cc\u0631\u06cc\u062a ZenMax</title>\n<style>\n:root{--bg:#0f141b;--card:#1a2230;--line:#2a3648;--txt:#e8eef5;--mut:#93a1b5;--acc:#4da3ff;--ok:#3ecf6f;--bad:#ff6b6b}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:Tahoma,sans-serif;font-size:15px}\nheader{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;gap:8px;align-items:center;z-index:5}\nheader h1{font-size:17px;margin:0;flex:1}\nmain{padding:12px;max-width:860px;margin:0 auto}\n.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}\n.card h2{font-size:15px;margin:0 0 10px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}\n.stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}\n.stat b{font-size:20px;display:block}.stat span{font-size:12px;color:var(--mut)}\ntable{width:100%;border-collapse:collapse;font-size:13px}\nth,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}\nth{color:var(--mut);font-weight:normal}\ninput,textarea,select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:10px;font-family:inherit;font-size:14px;margin-bottom:8px}\ntextarea{min-height:120px;direction:ltr;text-align:left}\nbutton{background:var(--acc);border:0;color:#04121f;font-weight:bold;border-radius:8px;padding:10px 16px;font-family:inherit;font-size:14px;cursor:pointer}\nbutton.ghost{background:none;border:1px solid var(--line);color:var(--txt)}\nbutton.danger{background:none;border:1px solid var(--bad);color:var(--bad)}\nbutton:disabled{opacity:.5}\n.row{display:flex;gap:8px;align-items:center}\n.row>*{flex:1}.row .fit{flex:0 0 auto}\n.tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto}\n.tabs button{white-space:nowrap}\n.tabs button.on{background:var(--acc)}\n.score{display:inline-block;min-width:44px;text-align:center;border-radius:6px;padding:2px 6px;font-weight:bold}\n.s-hi{background:#123f24;color:var(--ok)}.s-mid{background:#3f3412;color:#ffd84d}.s-lo{background:#3f1212;color:var(--bad)}\n.pill{font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:20px;padding:2px 8px;color:var(--mut)}\n#login{max-width:420px;margin:60px auto}\n.hidden{display:none!important}\n.msg{font-size:13px;color:var(--mut);margin-top:8px;min-height:18px}\n.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}\n.oprow{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}\n.oprow .nm{flex:1}.oprow small{color:var(--mut)}\n</style>\n</head>\n<body>\n<header><h1>\ud83d\udee0 \u067e\u0646\u0644 ZenMax</h1><button id=\"logoutBtn\" class=\"ghost fit hidden\" onclick=\"logout()\">\u062e\u0631\u0648\u062c</button></header>\n<main>\n<div id=\"login\" class=\"card\">\n  <h2>\u0648\u0631\u0648\u062f \u0645\u062f\u06cc\u0631</h2>\n  <input id=\"tokenIn\" type=\"password\" placeholder=\"\u062a\u0648\u06a9\u0646 \u0627\u062f\u0645\u06cc\u0646 (x-admin-token)\">\n  <button onclick=\"login()\">\u0648\u0631\u0648\u062f</button>\n  <div id=\"loginMsg\" class=\"msg\"></div>\n</div>\n<div id=\"app\" class=\"hidden\">\n  <div class=\"tabs\">\n    <button id=\"t-dash\" class=\"on\" onclick=\"tab('dash')\">\ud83d\udcca \u062f\u0627\u0634\u0628\u0648\u0631\u062f</button>\n    <button id=\"t-add\" onclick=\"tab('add')\">\u2795 \u0627\u0641\u0632\u0648\u062f\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af</button>\n    <button id=\"t-sub\" onclick=\"tab('sub')\">\ud83d\udd17 \u0633\u0627\u0628\u200c\u0647\u0627</button>\n    <button id=\"t-dev\" onclick=\"tab('dev')\">\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</button>\n    <button id=\"t-ops\" onclick=\"tab('ops')\">\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</button>\n  </div>\n\n  <div id=\"p-dash\">\n    <div class=\"card\"><h2>\u0648\u0636\u0639\u06cc\u062a \u06a9\u0644\u06cc</h2><div class=\"grid\" id=\"statsGrid\"></div><div class=\"msg\" id=\"dashMsg\"></div></div>\n    <div class=\"card\"><h2>\u0628\u0631\u062a\u0631\u06cc\u0646\u200c\u0647\u0627\u06cc \u0647\u0631 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><select id=\"topOp\" class=\"fit\" style=\"max-width:180px\"></select>\n      <button class=\"ghost fit\" onclick=\"loadTop()\">\u0646\u0645\u0627\u06cc\u0634</button></div>\n      <table><thead><tr><th>\u0627\u0645\u062a\u06cc\u0627\u0632</th><th>\u067e\u0631\u0648\u062a\u06a9\u0644</th><th>\u2705/\u274c</th><th>\u067e\u06cc\u0646\u06af</th><th></th></tr></thead>\n      <tbody id=\"topBody\"></tbody></table>\n    </div>\n  </div>\n\n  <div id=\"p-add\" class=\"hidden\">\n    <div class=\"card\"><h2>\u2795 \u062a\u06a9\u06cc / \u06af\u0631\u0648\u0647\u06cc (\u0644\u06cc\u0646\u06a9 \u0645\u0633\u062a\u0642\u06cc\u0645)</h2>\n      <textarea id=\"linksIn\" placeholder=\"vless://...&#10;ss://...&#10;(\u0647\u0631 \u062e\u0637 \u06cc\u06a9 \u0644\u06cc\u0646\u06a9\u060c \u06cc\u0627 \u0645\u062a\u0646 \u0633\u0627\u0628 base64)\"></textarea>\n      <button onclick=\"addLinks()\">\u0627\u0641\u0632\u0648\u062f\u0646</button><div class=\"msg\" id=\"addMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-sub\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udd17 \u062b\u0628\u062a \u0633\u0627\u0628 \u062c\u062f\u06cc\u062f</h2>\n      <input id=\"subUrl\" dir=\"ltr\" placeholder=\"https://... (vless.txt / ss.txt / ...) \">\n      <div class=\"row\"><input id=\"subProto\" dir=\"ltr\" placeholder=\"protocol hint (\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc: vless/ss/...)\"><button class=\"fit\" onclick=\"addSource()\">\u062b\u0628\u062a</button></div>\n      <div class=\"msg\" id=\"subMsg\"></div>\n    </div>\n    <div class=\"card\"><h2>\u0633\u0627\u0628\u200c\u0647\u0627\u06cc \u062b\u0628\u062a\u200c\u0634\u062f\u0647</h2><div id=\"srcList\"></div>\n      <div class=\"row\" style=\"margin-top:8px\"><button class=\"ghost\" onclick=\"refreshAll()\">\ud83d\udd04 \u067e\u0648\u0644 \u0647\u0645\u0647 (\u062a\u06a9\u0647\u200c\u062a\u06a9\u0647)</button></div>\n      <div class=\"msg\" id=\"refMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-dev\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</h2><div class=\"row\"><button class=\"ghost fit\" onclick=\"loadDevs()\">\ud83d\udd04</button></div>\n      <table><thead><tr><th>\u062f\u0633\u062a\u06af\u0627\u0647</th><th>model</th><th>\u0645\u0635\u0631\u0641</th><th>\u0633\u0647\u0645\u06cc\u0647</th><th>\u0631\u0648\u0632</th><th>\u0627\u067e\u0631\u0627\u062a\u0648\u0631</th><th>\u0646\u0633\u062e\u0647</th><th>\u0622\u062e\u0631\u06cc\u0646 \u0628\u0627\u0632\u062f\u06cc\u062f</th><th>\u0648\u0636\u0639\u06cc\u062a</th><th></th></tr></thead>\n      <tbody id=\"devBody\"></tbody></table><div class=\"msg\" id=\"devMsg\"></div></div>\n  </div>\n  <div id=\"p-ops\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</h2><div id=\"opsList\"></div></div>\n    <div class=\"card\"><h2>\u0627\u0641\u0632\u0648\u062f\u0646 / \u0648\u06cc\u0631\u0627\u06cc\u0634 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><input id=\"opId\" dir=\"ltr\" placeholder=\"id (\u0645\u062b\u0644: rtl)\"><input id=\"opFa\" placeholder=\"\u0646\u0627\u0645 \u0641\u0627\u0631\u0633\u06cc\"></div>\n      <div class=\"row\"><input id=\"opSort\" type=\"number\" placeholder=\"\u062a\u0631\u062a\u06cc\u0628\"><button class=\"fit\" onclick=\"saveOp()\">\u0630\u062e\u06cc\u0631\u0647</button></div>\n      <div class=\"msg\" id=\"opsMsg\"></div>\n    </div>\n  </div>\n</div>\n</main>\n<script>\nlet TOK = localStorage.getItem('zm_admin') || '';\nasync function api(path, opt={}) {\n  const r = await fetch(path, {...opt, headers: {'x-admin-token': TOK, 'Content-Type': 'application/json', ...(opt.headers||{})}});\n  if (r.status === 401) throw new Error('\u062a\u0648\u06a9\u0646 \u0627\u0634\u062a\u0628\u0627\u0647 \u0627\u0633\u062a');\n  const t = await r.text();\n  try { return JSON.parse(t); } catch { return {raw: t}; }\n}\nfunction msg(id, t, ok) { const e = document.getElementById(id); e.textContent = t; e.className = 'msg' + (ok===true?' ok':ok===false?' err':''); }\nasync function login() {\n  TOK = document.getElementById('tokenIn').value.trim();\n  if (!TOK) return;\n  try {\n    await api('/admin/stats');\n    localStorage.setItem('zm_admin', TOK);\n    showApp();\n  } catch(e) { msg('loginMsg', e.message, false); }\n}\nfunction logout() { localStorage.removeItem('zm_admin'); TOK=''; location.reload(); }\nfunction showApp() {\n  document.getElementById('login').classList.add('hidden');\n  document.getElementById('app').classList.remove('hidden');\n  document.getElementById('logoutBtn').classList.remove('hidden');\n  loadDash();\n}\nfunction tab(n) {\n  for (const t of ['dash','add','sub','ops','dev']) {\n    document.getElementById('p-'+t).classList.toggle('hidden', t!==n);\n    document.getElementById('t-'+t).classList.toggle('on', t===n);\n  }\n  if (n==='dash') loadDash();\n  if (n==='ops') loadOps();\n  if (n==='dev') loadDevs();\n  if (n==='sub') loadSrcs();\n}\nfunction scoreCls(s){ return s>=0.6?'s-hi':s>=0.35?'s-mid':'s-lo'; }\nasync function loadDash() {\n  try {\n    const [stats, ops] = await Promise.all([api('/admin/stats'), api('/admin/operators')]);\n    const g = document.getElementById('statsGrid');\n    let h = `<div class=\"stat\"><b>${stats.pool}</b><span>\u06a9\u0644 \u067e\u0648\u0644</span></div><div class=\"stat\"><b>${stats.devices}</b><span>\u062f\u0633\u062a\u06af\u0627\u0647</span></div>`;\n    for (const o of ops.operators) {\n      const c = (stats.healthy_by_operator||{})[o.id] || 0;\n      h += `<div class=\"stat\"><b>${c}</b><span>${o.name_fa}${o.enabled?'':' (\u062e\u0627\u0645\u0648\u0634)'}</span></div>`;\n    }\n    g.innerHTML = h;\n    const sel = document.getElementById('topOp');\n    sel.innerHTML = ops.operators.map(o=>`<option value=\"${o.id}\">${o.name_fa}</option>`).join('');\n    loadTop();\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function loadTop() {\n  const op = document.getElementById('topOp').value || 'general';\n  try {\n    const d = await api('/admin/configs/top?op='+encodeURIComponent(op)+'&limit=50');\n    const tb = document.getElementById('topBody');\n    if (!d.configs.length) { tb.innerHTML = '<tr><td colspan=5 style=\"color:var(--mut)\">\u0647\u0646\u0648\u0632 \u0631\u06cc\u067e\u0648\u0631\u062a\u06cc \u0628\u0631\u0627\u06cc \u0627\u06cc\u0646 \u0627\u067e\u0631\u0627\u062a\u0648\u0631 \u0646\u06cc\u0633\u062a</td></tr>'; return; }\n    tb.innerHTML = d.configs.map(c=>`<tr><td><span class=\"score ${scoreCls(c.score)}\">${c.score.toFixed(2)}</span></td><td><span class=\"pill\">${c.protocol}</span></td><td>${c.success}/${c.fail}</td><td>${c.avg_delay}ms</td><td><button class=\"danger\" onclick=\"disCfg('${c.hash}')\">\u062d\u0630\u0641</button></td></tr>`).join('');\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function disCfg(hash) {\n  if (!confirm('\u0627\u06cc\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af \u0645\u062e\u0641\u06cc \u0634\u0648\u062f\u061f')) return;\n  await api('/admin/configs/disable', {method:'POST', body: JSON.stringify({hash})});\n  loadTop(); loadDash();\n}\nasync function addLinks() {\n  const t = document.getElementById('linksIn').value.trim();\n  if (!t) return;\n  msg('addMsg', '\u062f\u0631 \u062d\u0627\u0644 \u0627\u0631\u0633\u0627\u0644\u2026');\n  try {\n    const d = await api('/admin/configs/add', {method:'POST', body: JSON.stringify({text: t})});\n    msg('addMsg', `\u2705 ${d.added} \u06a9\u0627\u0646\u0641\u06cc\u06af \u0627\u0636\u0627\u0641\u0647 \u0634\u062f`, true);\n    document.getElementById('linksIn').value='';\n    loadDash();\n  } catch(e) { msg('addMsg', e.message, false); }\n}\nasync function addSource() {\n  const url = document.getElementById('subUrl').value.trim();\n  if (!url) return;\n  const protocol = document.getElementById('subProto').value.trim();\n  try {\n    await api('/admin/sources/add', {method:'POST', body: JSON.stringify({url, protocol})});\n    msg('subMsg', '\u2705 \u062b\u0628\u062a \u0634\u062f \u2014 \u062d\u0627\u0644\u0627 \u00ab\u067e\u0648\u0644\u00bb \u0631\u0627 \u0628\u0632\u0646', true);\n    document.getElementById('subUrl').value='';\n    loadSrcs();\n  } catch(e) { msg('subMsg', e.message, false); }\n}\nasync function loadSettings() {\n  try {\n    var s = await api('/admin/settings');\n    document.getElementById('setQuota').value = Math.round(s.quota_bytes / 1073741824);\n    document.getElementById('setPeriod').value = s.period_days;\n    msg('setMsg', 'defaults for new devices: GB / days', null);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function saveSettings() {\n  var q = parseFloat(document.getElementById('setQuota').value);\n  var p = parseInt(document.getElementById('setPeriod').value, 10);\n  try {\n    await api('/admin/settings', {method:'POST', body: JSON.stringify({quota_bytes: Math.round(q * 1073741824), period_days: p})});\n    msg('setMsg', 'saved', true);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function setQuota(id) {\n  var q = prompt('quota GB for this device (empty = global default):');\n  if (q === null) return;\n  var qb = q.trim() === '' ? null : Math.round(parseFloat(q) * 1073741824);\n  if (qb !== null && !(qb > 0)) return;\n  await api('/admin/devices/quota', {method:'POST', body: JSON.stringify({device_id: id, quota_bytes: qb})});\n  loadDevs();\n}\nasync function resetUsage(id) {\n  if (!confirm('restart cycle for this device now?')) return;\n  await api('/admin/devices/reset-usage', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function loadSrcs() {\n  try {\n    var d = await api('/admin/sources');\n    var el = document.getElementById('srcList');\n    if (!d.sources.length) { el.innerHTML = 'none'; return; }\n    var h = '';\n    for (var i = 0; i < d.sources.length; i++) {\n      var s = d.sources[i];\n      var short = String(s.url).length > 48 ? String(s.url).slice(0, 48) + '...' : s.url;\n      h += '<div class=oprow><div class=nm>' + short + ' <small>' + s.id + ' | ' + (s.protocol || 'auto') + ' | got ' + (s.last_count || 0) + '</small></div>';\n      h += '<button data-s=' + (s.enabled ? 'off' : 'on') + ' data-id=' + s.id + '>' + (s.enabled ? 'ON' : 'OFF') + '</button> ';\n      h += '<button data-s=del data-id=' + s.id + '>X</button></div>';\n    }\n    el.innerHTML = h;\n    var btns = el.querySelectorAll('button[data-s]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(x) {\n        var act = x.getAttribute('data-s');\n        var sid = x.getAttribute('data-id');\n        x.addEventListener('click', function() {\n          if (act === 'del') delSrc(sid);\n          else toggleSrc(sid, act === 'on');\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function toggleSrc(id, en) {\n  await api('/admin/sources/toggle', {method:'POST', body: JSON.stringify({id: parseInt(id, 10), enabled: en})});\n  loadSrcs();\n}\nasync function delSrc(id) {\n  if (!confirm('remove this source? (its configs stay)')) return;\n  await api('/admin/sources/delete', {method:'POST', body: JSON.stringify({id: parseInt(id, 10)})});\n  loadSrcs();\n}\nasync function refreshAll() {\n  msg('refMsg', '\u062f\u0631 \u062d\u0627\u0644 \u067e\u0648\u0644\u2026 (\u06a9\u0645\u06cc \u0637\u0648\u0644 \u0645\u06cc\u200c\u06a9\u0634\u062f)');\n  try {\n    const d = await api('/admin/sources/refresh', {method:'POST'});\n    msg('refMsg', '\u2705 ' + d.sources.map(s=>`\u0633\u0627\u0628 ${s.id}: ${s.count? s.count.imported+'/'+s.count.total : s.error}`).join(' | '), true);\n    loadDash();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function loadOps() {\n  try {\n    const d = await api('/admin/operators');\n    document.getElementById('opsList').innerHTML = d.operators.map(o=>\n      `<div class=\"oprow\"><div class=\"nm\">${o.name_fa} <small>${o.id} \u2022 \u062a\u0631\u062a\u06cc\u0628 ${o.sort}</small></div>\n       <button class=\"ghost fit\" onclick=\"toggleOp('${o.id}',${o.enabled?0:1})\">${o.enabled?'\u062e\u0627\u0645\u0648\u0634':'\u0631\u0648\u0634\u0646'}</button></div>`).join('');\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function toggleOp(id, en) {\n  await api('/admin/operators', {method:'POST', body: JSON.stringify({id, enabled: !!en})});\n  loadOps(); loadDash();\n}\nasync function saveOp() {\n  const id = document.getElementById('opId').value.trim().toLowerCase();\n  const name_fa = document.getElementById('opFa').value.trim();\n  const sort = parseInt(document.getElementById('opSort').value, 10);\n  if (!id) { msg('opsMsg', 'id \u0644\u0627\u0632\u0645 \u0627\u0633\u062a', false); return; }\n  const body = {id};\n  if (name_fa) body.name_fa = name_fa;\n  if (!isNaN(sort)) body.sort = sort;\n  try {\n    const d = await api('/admin/operators', {method:'POST', body: JSON.stringify(body)});\n    msg('opsMsg', `\u2705 \u0630\u062e\u06cc\u0631\u0647 \u0634\u062f: ${d.operator.name_fa}`, true);\n    loadOps();\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function loadDevs() {\n  try {\n    var d = await api('/admin/devices');\n    var tb = document.getElementById('devBody');\n    if (!d.devices.length) { tb.innerHTML = '<tr><td colspan=10>none</td></tr>'; return; }\n    var h = '';\n    for (var i = 0; i < d.devices.length; i++) {\n      var v = d.devices[i];\n      var id = String(v.device_id);\n      var sh = id.length > 24 ? id.slice(0, 24) + '...' : id;\n      var when = v.last_seen ? new Date(v.last_seen).toLocaleString() : '';\n      var b1 = v.blocked ? 'unblock' : 'block';\n      var i1 = v.blocked ? '&#9654;' : '&#10074;&#10074;';\n      h += '<tr><td>' + sh + '</td><td>' + (v.phone_model || '') + '</td><td>' + (v.operator || '') + '</td><td>' + (v.app_version || '') + '</td><td>' + when + '</td><td>' + (v.blocked ? 'paused' : 'active') + '</td><td>';\n      h += '<button data-a=' + b1 + ' data-id=' + id + '>' + i1 + '</button> ';\n      h += '<button data-a=del data-id=' + id + '>&#128465;</button>';\n      h += '</td></tr>';\n    }\n    tb.innerHTML = h;\n    var btns = tb.querySelectorAll('button[data-a]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(el) {\n        var act = el.getAttribute('data-a');\n        var did = el.getAttribute('data-id');\n        el.addEventListener('click', function() {\n          if (act === 'block') blockDev(did);\n          else if (act === 'unblock') unblockDev(did);\n          else if (act === 'del') delDev(did);\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('devMsg', e.message, false); }\n}\nasync function blockDev(id) {\n  if (!confirm('pause this device? (cuts configs, reports, usage)')) return;\n  await api('/admin/devices/block', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function unblockDev(id) {\n  await api('/admin/devices/unblock', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function delDev(id) {\n  if (!confirm('delete this device data? (does NOT block it)')) return;\n  await api('/admin/devices/delete', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nif (TOK) { document.getElementById('tokenIn').value = TOK; login(); }\n</script>\n</body>\n</html>\n";
+
+// ── operators (server-driven) ──────────────────────────────
+async function getOperators(db) {
+  try {
+    const rows = (await db.prepare(`SELECT id, name_fa, enabled, sort FROM operators ORDER BY sort ASC`).all()).results || [];
+    if (rows.length > 0) return rows;
+  } catch (_) { /* table missing on old DB — seed below */ }
+  return FALLBACK_OPERATORS;
+}
+async function ensureOperators(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS operators (
+    id TEXT PRIMARY KEY, name_fa TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 99
+  )`).run();
+  for (const o of FALLBACK_OPERATORS) {
+    await db.prepare(`INSERT OR IGNORE INTO operators (id, name_fa, enabled, sort) VALUES (?, ?, ?, ?)`)
+      .bind(o.id, o.name_fa, o.enabled, o.sort).run();
+  }
+}
+async function isKnownOperator(db, op) {
+  const ops = await getOperators(db);
+  return ops.some((o) => o.id === op);
+}
+
+// Blocked devices kill-switch. Missing table (pre-migration) = not blocked.
+async function ensureBlockedTable(db) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS blocked_devices (device_id TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT ' + "''" + ', created_at INTEGER NOT NULL)').run();
+}
+async function isBlocked(db, id) {
+  if (!id) return false;
+  try {
+    const r = await db.prepare('SELECT 1 FROM blocked_devices WHERE device_id=? LIMIT 1').bind(String(id)).first();
+    return !!r;
+  } catch { return false; }
+}
+
+// W1: crowd/distribution tables. Idempotent (IF NOT EXISTS / try-catch
+// ALTER) — safe to call on every scheduled run and admin mutation.
+async function ensureCrowdTables(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS admin_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL)`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS assignments (
+    config_hash TEXT NOT NULL, device_id TEXT NOT NULL, hour INTEGER NOT NULL,
+    PRIMARY KEY (config_hash, device_id, hour))`).run();
+  for (const col of [
+    "stale INTEGER NOT NULL DEFAULT 0",
+    "archived INTEGER NOT NULL DEFAULT 0",
+    "miss_count INTEGER NOT NULL DEFAULT 0",
+    "served_count INTEGER NOT NULL DEFAULT 0",
+  ]) {
+    try { await db.prepare(`ALTER TABLE configs ADD COLUMN ${col}`).run(); } catch (_) {}
+  }
+  try { await db.prepare(`ALTER TABLE operators ADD COLUMN mncs TEXT NOT NULL DEFAULT '[]'`).run(); } catch (_) {}
+}
+
+// ══ section: db — settings / quota / usage-cycle ══
+async function ensureSettingsTable(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS device_quota (
+    device_id TEXT PRIMARY KEY, quota_bytes INTEGER, period_days INTEGER, cycle_start INTEGER NOT NULL DEFAULT 0
+  )`).run();
+}
+async function getSettings(db) {
+  let quota = DEFAULT_QUOTA_BYTES, period = DEFAULT_PERIOD_DAYS;
+  try {
+    await ensureSettingsTable(db);
+    const rows = (await db.prepare(`SELECT key, value FROM settings WHERE key IN ('quota_bytes','period_days')`).all()).results || [];
+    for (const r of rows) {
+      if (r.key === 'quota_bytes') quota = Math.max(1, parseInt(r.value, 10) || DEFAULT_QUOTA_BYTES);
+      if (r.key === 'period_days') period = Math.min(365, Math.max(1, parseInt(r.value, 10) || DEFAULT_PERIOD_DAYS));
+    }
+  } catch (_) { /* defaults */ }
+  return { quota_bytes: quota, period_days: period };
+}
+// Effective quota for one device: per-device override else global defaults.
+async function getDeviceQuota(db, deviceId, settings) {
+  const s = settings || await getSettings(db);
+  try {
+    await ensureSettingsTable(db);
+    const r = await db.prepare(`SELECT quota_bytes, period_days, cycle_start FROM device_quota WHERE device_id=?`)
+      .bind(String(deviceId)).first();
+    if (!r) return { quota_bytes: s.quota_bytes, period_days: s.period_days, cycle_start: 0, custom: false };
+    return {
+      quota_bytes: r.quota_bytes || s.quota_bytes,
+      period_days: r.period_days || s.period_days,
+      cycle_start: r.cycle_start || 0,
+      custom: !!(r.quota_bytes || r.period_days),
+    };
+  } catch (_) { return { quota_bytes: s.quota_bytes, period_days: s.period_days, cycle_start: 0, custom: false }; }
+}
+// Usage bytes since cycle_start (0 = since forever / first record). Rolls the
+// cycle forward when period elapsed: returns {used, cycle_start, days_left}.
+async function getCycleUsage(db, deviceId, q) {
+  const t = nowMs();
+  const periodMs = q.period_days * 24 * 3600 * 1000;
+  let start = q.cycle_start || 0;
+  if (!start) {
+    try {
+      const f = await db.prepare(`SELECT MIN(updated_at) m FROM usage_daily WHERE device_id=?`).bind(String(deviceId)).first();
+      start = f?.m || t;
+    } catch (_) { start = t; }
+    try {
+      await ensureSettingsTable(db);
+      await db.prepare(`INSERT INTO device_quota (device_id, cycle_start) VALUES (?, ?)
+        ON CONFLICT(device_id) DO UPDATE SET cycle_start=excluded.cycle_start`)
+        .bind(String(deviceId), start).run();
+    } catch (_) {}
+  } else if (t - start >= periodMs) {
+    start = t; // new cycle: old rows stay for history, window just moves
+    try {
+      await db.prepare(`UPDATE device_quota SET cycle_start=? WHERE device_id=?`).bind(start, String(deviceId)).run();
+    } catch (_) {}
+  }
+  let used = 0;
+  try {
+    const r = await db.prepare(`SELECT COALESCE(SUM(bytes_up + bytes_down), 0) u FROM usage_daily
+      WHERE device_id=? AND updated_at>=?`).bind(String(deviceId), start).first();
+    used = r?.u || 0;
+  } catch (_) {}
+  const daysLeft = Math.max(0, Math.ceil((start + periodMs - t) / (24 * 3600 * 1000)));
+  return { used, cycle_start: start, days_left: daysLeft };
+}
+
+// ── DB ops ─────────────────────────────────────────────────
+async function upsertConfig(db, uri, source) {
+  const ident = identityOf(uri);
+  const hash = await sha256hex(ident);
+  const proto = protocolOf(uri);
+  const t = nowMs();
+  await db.prepare(
+    `INSERT INTO configs (hash, uri, protocol, source, enabled, created_at, last_seen)
+     VALUES (?, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT(hash) DO UPDATE SET uri=excluded.uri, last_seen=excluded.last_seen,
+       enabled = CASE WHEN configs.source='manual' THEN configs.enabled ELSE 1 END`
+  ).bind(hash, uri.trim(), proto, source, t, t).run();
+  return hash;
+}
+
+async function recomputeScore(db, hash, operator) {
+  const since = nowMs() - SCORE_WINDOW_MS;
+  const row = await db.prepare(
+    `SELECT COUNT(*) c, SUM(success) s, AVG(CASE WHEN success=1 THEN delay_ms END) d
+     FROM reports WHERE config_hash=? AND operator=? AND created_at>?`
+  ).bind(hash, operator, since).first();
+  const n = row?.c || 0, ok = row?.s || 0;
+  const avgDelay = row?.d || 0;
+  let score;
+  if (n === 0) score = 0.5;
+  else {
+    const sr = ok / n;
+    const speedF = avgDelay > 0 ? Math.max(0, 1 - Math.min(avgDelay, 5000) / 5000) : 0.5;
+    const conf = Math.min(1, n / 10); // few reports -> stay near 0.5
+    score = 0.5 + (0.7 * sr + 0.3 * speedF - 0.5) * conf;
+  }
+  await db.prepare(
+    `INSERT INTO config_stats (config_hash, operator, success, fail, avg_delay, score, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(config_hash, operator) DO UPDATE SET success=excluded.success, fail=excluded.fail,
+       avg_delay=excluded.avg_delay, score=excluded.score, updated_at=excluded.updated_at`
+  ).bind(hash, operator, ok, n - ok, Math.round(avgDelay), score, nowMs()).run();
+}
+
+async function refreshUpstream(db, src) {
+  // Paginated refresh: each run imports one BATCH of links, rotating the
+  // offset, so a huge upstream (6k links) never exceeds the per-invocation
+  // D1 write limit. Full rotation converges over successive cron runs.
+  const BATCH = 400;
+  const res = await fetchT(src.url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  const links = parseInput(text);
+  const total = links.length;
+  if (total === 0) throw new Error("empty upstream");
+  const start = (src.fetch_offset || 0) % total;
+  const slice = [];
+  for (let i = 0; i < Math.min(BATCH, total); i++) slice.push(links[(start + i) % total]);
+  for (const link of slice) await upsertConfig(db, link, `sub:${src.id}`);
+  const next = (start + slice.length) % total;
+  await db.prepare(`UPDATE upstream_sources SET last_fetch=?, last_count=?, fetch_offset=? WHERE id=?`)
+    .bind(nowMs(), total, next, src.id).run();
+  return { imported: slice.length, total, next_offset: next };
+}
+
+// ── route handlers ─────────────────────────────────────────
+async function handleLists(db) {
+  const ops = await getOperators(db);
+  const out = {};
+  for (const o of ops) {
+    const op = o.id;
+    const row = await db.prepare(
+      `SELECT COUNT(*) c, MAX(s.updated_at) u FROM config_stats s
+       JOIN configs c ON c.hash=s.config_hash
+       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1`
+    ).bind(op).first();
+    const gen = op === "general" ? await db.prepare(
+      `SELECT COUNT(*) c FROM configs WHERE enabled=1`
+    ).first() : null;
+    out[op] = {
+      name_fa: o.name_fa,
+      enabled: !!o.enabled,
+      healthy: row?.c || 0,
+      manual: op === "general" ? (gen?.c || 0) : undefined,
+      updated_at: row?.u || null,
+    };
+  }
+  return json({ operators: out, time: nowMs() });
+}
+
+async function handleConfigs(db, url) {
+  const op = (url.searchParams.get("op") || "general").toLowerCase();
+  // Unknown op codes accepted (forward-compat): score table is keyed by
+  // free-form operator string, so a new operator just starts empty + fallback.
+  if (!/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "unknown operator" }, 400);
+  const devParam = url.searchParams.get("device") || "";
+  if (devParam && await isBlocked(db, devParam)) return json({ error: "device blocked" }, 403);
+  if (devParam) {
+    try {
+      const t = nowMs();
+      const av = url.searchParams.get("appv") || "";
+      await db.prepare(`INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
+        app_version=excluded.app_version, last_seen=excluded.last_seen`)
+        .bind(String(devParam), op, String(av).slice(0, 32), "", t, t).run();
+    } catch (_) { /* never break list download */ }
+  }
+  const limit = Math.min(parseInt(url.searchParams.get("limit") || "300", 10) || 300, MAX_CONFIGS_PER_LIST);
+
+  let rows;
+  if (op === "general") {
+    // general = whole healthy pool (manual + upstream): newest-seen first,
+    // crowd-boosted when scores exist. Never empty while pool is non-empty.
+    rows = (await db.prepare(
+      `SELECT c.uri, COALESCE(s.score, 0.5) score FROM configs c
+       LEFT JOIN config_stats s ON s.config_hash=c.hash AND s.operator='general'
+       WHERE c.enabled=1
+       ORDER BY score DESC, c.last_seen DESC LIMIT ?`
+    ).bind(limit).all()).results || [];
+  } else {
+    rows = (await db.prepare(
+      `SELECT c.uri, s.score FROM config_stats s
+       JOIN configs c ON c.hash=s.config_hash
+       WHERE s.operator=? AND c.enabled=1 AND s.score>0.15
+       ORDER BY s.score DESC LIMIT ?`
+    ).bind(op, limit).all()).results || [];
+    // top-up: scored rows first, then freshest pool configs to fill the list.
+    // A new operator (1 scored) must still serve a full list, not 1 row.
+    if (rows.length < limit) {
+      const have = new Set(rows.map((r) => r.uri));
+      const extra = (await db.prepare(
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 ORDER BY last_seen DESC LIMIT ?`
+      ).bind(limit * 2).all()).results || [];
+      for (const r of extra) {
+        if (rows.length >= limit) break;
+        if (!have.has(r.uri)) { rows.push(r); have.add(r.uri); }
+      }
+    }
+    // absolute fallback (empty pool edge): whatever is enabled
+    if (rows.length === 0) {
+      rows = (await db.prepare(
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 ORDER BY last_seen DESC LIMIT ?`
+      ).bind(limit).all()).results || [];
+    }
+  }
+  const text = rows.map((r) => r.uri).join("\n");
+  return new Response(b64encode(text), {
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "x-config-count": String(rows.length),
+      "x-operator": op,
+    },
+  });
+}
+
+async function handleReport(db, req) {
+  let b;
+  try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+  const { config_hash, operator, success, delay_ms, device_id, app_version } = b || {};
+  if (!config_hash || !/^[a-z0-9]{2,12}$/.test(operator || "") || (success !== 0 && success !== 1 && success !== true && success !== false) || !device_id)
+    return json({ error: "missing fields" }, 400);
+  const ok = success === 1 || success === true ? 1 : 0;
+  const t = nowMs();
+  if (await isBlocked(db, device_id)) return json({ error: "device blocked" }, 403);
+  // anti-fraud: max 20 reports/hour per device
+  const cnt = await db.prepare(`SELECT COUNT(*) c FROM reports WHERE device_id=? AND created_at>?`)
+    .bind(String(device_id), t - 3600 * 1000).first();
+  if ((cnt?.c || 0) >= REPORT_LIMIT_PER_HOUR) return json({ error: "rate limited" }, 429);
+  // ignore exact duplicates within 5 min (same device+config+operator)
+  const dup = await db.prepare(
+    `SELECT 1 FROM reports WHERE device_id=? AND config_hash=? AND operator=? AND created_at>? LIMIT 1`
+  ).bind(String(device_id), String(config_hash), operator, t - 5 * 60 * 1000).first();
+  if (!dup) {
+    await db.prepare(
+      `INSERT INTO reports (config_hash, operator, success, delay_ms, device_id, app_version, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(String(config_hash), operator, ok, Math.max(0, parseInt(delay_ms, 10) || 0),
+      String(device_id), String(app_version || ""), t).run();
+    await recomputeScore(db, String(config_hash), operator);
+    try {
+      await db.prepare(`ALTER TABLE devices ADD COLUMN phone_model TEXT NOT NULL DEFAULT ''`).run();
+    } catch (_) {}
+    await db.prepare(
+      `INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
+       app_version=excluded.app_version, phone_model=excluded.phone_model, last_seen=excluded.last_seen`
+    ).bind(String(device_id), operator, String(app_version || ""), String(b?.phone_model || "").slice(0, 48), t, t).run();
+  }
+  return json({ ok: true });
+}
+
+async function handleUsage(db, req) {
+  let b;
+  try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+  const { device_id, bytes_up, bytes_down } = b || {};
+  if (!device_id) return json({ error: "missing device_id" }, 400);
+  if (await isBlocked(db, device_id)) return json({ error: "device blocked" }, 403);
+  const up = Math.max(0, parseInt(bytes_up, 10) || 0), down = Math.max(0, parseInt(bytes_down, 10) || 0);
+  const d = dayUTC(), t = nowMs();
+  await db.prepare(
+    `INSERT INTO usage_daily (device_id, day, bytes_up, bytes_down, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(device_id, day) DO UPDATE SET bytes_up=bytes_up+excluded.bytes_up,
+       bytes_down=bytes_down+excluded.bytes_down, updated_at=excluded.updated_at`
+  ).bind(String(device_id), d, up, down, t).run();
+  return json({ ok: true });
+}
+
+// ══ section: api — pre-connect brain check ══
+// Request:  {device_id, app_version?, operator?}
+// Response: {allow, reason, quota_used, quota_max, days_left, warn}
+// reason: ok | blocked | over_quota (warn-only: allow stays true)
+// Fail-open by design: any error here must NEVER be read as deny —
+// the app treats transport failure as allow.
+async function handleBrain(db, req) {
+  let b;
+  try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+  const { device_id, app_version, operator } = b || {};
+  if (!device_id) return json({ error: "missing device_id" }, 400);
+  try {
+    await db.prepare(`ALTER TABLE devices ADD COLUMN phone_model TEXT NOT NULL DEFAULT ''`).run();
+  } catch (_) {}
+  const id = String(device_id);
+  if (await isBlocked(db, id)) {
+    const q = await getDeviceQuota(db, id);
+    const c = await getCycleUsage(db, id, q);
+    return json({ allow: false, reason: "blocked", quota_used: c.used, quota_max: q.quota_bytes, days_left: c.days_left, warn: false });
+  }
+  const q = await getDeviceQuota(db, id);
+  const c = await getCycleUsage(db, id, q);
+  // register/refresh the device row (same as list download)
+  try {
+    const t = nowMs();
+    await db.prepare(`INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET operator=excluded.operator,
+      app_version=excluded.app_version, phone_model=excluded.phone_model, last_seen=excluded.last_seen`)
+      .bind(id, String(operator || "general").slice(0, 12), String(app_version || "").slice(0, 32), String(b?.phone_model || "").slice(0, 48), t, t).run();
+  } catch (_) {}
+  const warn = c.used >= q.quota_bytes * WARN_AT;
+  return json({
+    allow: true, reason: c.used >= q.quota_bytes ? "over_quota" : "ok",
+    quota_used: c.used, quota_max: q.quota_bytes, days_left: c.days_left, warn,
+  });
+}
+
+function needAdmin(req, env) {
+  return req.headers.get("x-admin-token") === env.ADMIN_TOKEN;
+}
+
+async function handleAdminAdd(db, req) {
+  let b;
+  try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+  const links = Array.isArray(b?.links) ? b.links : parseInput(b?.text || "");
+  if (!links.length) return json({ error: "no links" }, 400);
+  let added = 0;
+  for (const l of links.slice(0, 2000)) { await upsertConfig(db, l, "manual"); added++; }
+  return json({ ok: true, added });
+}
+
+// ── entry ──────────────────────────────────────────────────
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const db = env.DB;
+    try {
+      if (url.pathname === "/health") return json({ ok: true, time: nowMs() });
+      if (url.pathname === "/api/operators" && req.method === "GET")
+        return json({ operators: await getOperators(db) });
+      if (url.pathname === "/api/lists" && req.method === "GET") return handleLists(db);
+      if (url.pathname === "/api/configs" && req.method === "GET") return handleConfigs(db, url);
+      if (url.pathname === "/api/report" && req.method === "POST") return handleReport(db, req);
+      if (url.pathname === "/api/usage" && req.method === "POST") return handleUsage(db, req);
+      if (url.pathname === "/api/brain" && req.method === "POST") return handleBrain(db, req);
+
+      if (url.pathname.startsWith("/admin/")) {
+        if (!needAdmin(req, env)) {
+          // Browser opening /admin/ without token -> login page (token in field, saved to localStorage)
+          if (url.pathname === "/admin/" && req.method === "GET" && (req.headers.get("accept") || "").includes("text/html"))
+            return new Response(ADMIN_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+          return json({ error: "unauthorized" }, 401);
+        }
+        if (url.pathname === "/admin/" && req.method === "GET")
+          return new Response(ADMIN_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+        if (url.pathname === "/admin/operators" && req.method === "GET")
+          return json({ operators: await getOperators(db) });
+        if (url.pathname === "/admin/operators" && req.method === "POST") {
+          // upsert: {id, name_fa?, enabled?, sort?} — id required, rest optional
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.id || !/^[a-z0-9]{2,12}$/.test(b.id)) return json({ error: "bad id (a-z0-9, 2-12 chars)" }, 400);
+          await ensureOperators(db);
+          const cur = await db.prepare(`SELECT * FROM operators WHERE id=?`).bind(b.id).first();
+          const row = {
+            name_fa: b.name_fa ?? cur?.name_fa ?? b.id,
+            enabled: b.enabled === undefined ? (cur?.enabled ?? 1) : (b.enabled ? 1 : 0),
+            sort: b.sort ?? cur?.sort ?? 99,
+          };
+          await db.prepare(`INSERT INTO operators (id, name_fa, enabled, sort) VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name_fa=excluded.name_fa, enabled=excluded.enabled, sort=excluded.sort`)
+            .bind(b.id, row.name_fa, row.enabled, row.sort).run();
+          return json({ ok: true, operator: { id: b.id, ...row } });
+        }
+        if (url.pathname === "/admin/configs/top" && req.method === "GET") {
+          const op = (url.searchParams.get("op") || "general").toLowerCase();
+          const limit = Math.min(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 200);
+          const rows = (await db.prepare(
+            `SELECT c.hash, c.protocol, c.source, c.last_seen, s.success, s.fail, s.avg_delay, s.score
+             FROM config_stats s JOIN configs c ON c.hash=s.config_hash
+             WHERE s.operator=? AND c.enabled=1 ORDER BY s.score DESC LIMIT ?`
+          ).bind(op, limit).all()).results || [];
+          return json({ operator: op, configs: rows });
+        }
+        if (url.pathname === "/admin/configs/add" && req.method === "POST") return handleAdminAdd(db, req);
+        if (url.pathname === "/admin/sources/add" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.url) return json({ error: "missing url" }, 400);
+          await db.prepare(`INSERT OR IGNORE INTO upstream_sources (url, protocol, enabled, created_at)
+            VALUES (?, ?, 1, ?)`).bind(b.url, b.protocol || "", nowMs()).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/sources/refresh" && req.method === "POST") {
+          // One source per call by default (?id=) — avoids the per-invocation
+          // D1 write cap. Without id, refreshes all (each still paginated).
+          const only = url.searchParams.get("id");
+          const srcs = only
+            ? (await db.prepare(`SELECT * FROM upstream_sources WHERE id=?`).bind(only).all()).results || []
+            : (await db.prepare(`SELECT * FROM upstream_sources WHERE enabled=1`).all()).results || [];
+          const res = [];
+          for (const s of srcs) {
+            try { res.push({ id: s.id, count: await refreshUpstream(db, s) }); }
+            catch (e) { res.push({ id: s.id, error: String(e.message || e) }); }
+          }
+          return json({ ok: true, sources: res });
+        }
+        if (url.pathname === "/admin/stats" && req.method === "GET") {
+          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1`).first();
+          const ops = await getOperators(db);
+          const byOp = {};
+          for (const o of ops) {
+            const r = await db.prepare(`SELECT COUNT(*) c FROM config_stats WHERE operator=? AND score>0.15`).bind(o.id).first();
+            byOp[o.id] = r?.c || 0;
+          }
+          const dev = await db.prepare(`SELECT COUNT(*) c FROM devices`).first();
+          let blocked = 0;
+          try { blocked = (await db.prepare(`SELECT COUNT(*) c FROM blocked_devices`).first())?.c || 0; } catch {}
+          return json({ pool: pool?.c || 0, healthy_by_operator: byOp, devices: dev?.c || 0, blocked });
+        }
+        if (url.pathname === "/admin/configs/disable" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.hash) return json({ error: "missing hash" }, 400);
+          await ensureCrowdTables(db);
+          await db.prepare(`UPDATE configs SET enabled=0 WHERE hash=?`).bind(b.hash).run();
+          // W1: disable==excluded, proven in the SAME request — the serving
+          // paths must not see this hash anymore (no leakage).
+          const still = await db.prepare(`SELECT 1 FROM configs WHERE hash=? AND enabled=1 LIMIT 1`).bind(b.hash).first();
+          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1`).first();
+          return json({ ok: true, hash: b.hash, excluded: !still, pool_enabled: pool?.c || 0 });
+        }
+        if (url.pathname === "/admin/crowd/reset" && req.method === "POST") {
+          // W1: crowd RESET (per-op or global). Wipes reports + derived
+          // stats for the target — configs themselves stay. AUDITED: every
+          // reset writes an admin_audit row (reset==audited wipe).
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          await ensureCrowdTables(db);
+          const op = b?.operator ? String(b.operator).toLowerCase() : null;
+          if (op && !/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "bad operator" }, 400);
+          let delRep, delStats;
+          if (op) {
+            delRep = await db.prepare(`DELETE FROM reports WHERE operator=?`).bind(op).run();
+            delStats = await db.prepare(`DELETE FROM config_stats WHERE operator=?`).bind(op).run();
+          } else {
+            delRep = await db.prepare(`DELETE FROM reports`).run();
+            delStats = await db.prepare(`DELETE FROM config_stats`).run();
+          }
+          const detail = JSON.stringify({
+            reports: delRep?.meta?.changes ?? null,
+            stats: delStats?.meta?.changes ?? null,
+          });
+          await db.prepare(`INSERT INTO admin_audit (action, target, detail, created_at) VALUES (?, ?, ?, ?)`)
+            .bind("crowd_reset", op || "global", detail, nowMs()).run();
+          return json({ ok: true, operator: op || "global",
+            deleted_reports: delRep?.meta?.changes ?? 0,
+            cleared_stats: delStats?.meta?.changes ?? 0, audited: true });
+        }
+        if (url.pathname === "/admin/devices" && req.method === "GET") {
+          const since = nowMs() - SCORE_WINDOW_MS;
+          const settings = await getSettings(db);
+          let rows;
+          try {
+            rows = (await db.prepare(
+              `SELECT d.device_id, d.operator, d.app_version, d.phone_model, d.first_seen, d.last_seen,
+                (SELECT COUNT(*) FROM reports r WHERE r.device_id=d.device_id AND r.created_at>?) reports_24h,
+                CASE WHEN b.device_id IS NULL THEN 0 ELSE 1 END blocked,
+                COALESCE(b.reason,'') blocked_reason
+               FROM devices d LEFT JOIN blocked_devices b ON b.device_id=d.device_id
+               ORDER BY d.last_seen DESC LIMIT 200`
+            ).bind(since).all()).results || [];
+          } catch {
+            rows = (await db.prepare(
+              `SELECT device_id, operator, app_version, '' phone_model, first_seen, last_seen FROM devices
+               ORDER BY last_seen DESC LIMIT 200`
+            ).all()).results || [];
+            rows = rows.map((r) => ({ ...r, reports_24h: 0, blocked: 0, blocked_reason: "" }));
+          }
+          for (const r of rows) {
+            try {
+              const q = await getDeviceQuota(db, r.device_id, settings);
+              const c = await getCycleUsage(db, r.device_id, q);
+              r.quota_used = c.used; r.quota_max = q.quota_bytes;
+              r.days_left = c.days_left; r.cycle_start = c.cycle_start;
+              r.quota_custom = q.custom; r.period_days = q.period_days;
+            } catch (_) { r.quota_used = 0; r.quota_max = settings.quota_bytes; r.days_left = settings.period_days; r.quota_custom = false; }
+          }
+          return json({ devices: rows, defaults: settings });
+        }
+        if (url.pathname === "/admin/devices/block" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          await ensureBlockedTable(db);
+          await db.prepare(`INSERT INTO blocked_devices (device_id, reason, created_at)
+            VALUES (?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET reason=excluded.reason`)
+            .bind(String(b.device_id), String(b.reason || ""), nowMs()).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/devices/unblock" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          await ensureBlockedTable(db);
+          await db.prepare(`DELETE FROM blocked_devices WHERE device_id=?`).bind(String(b.device_id)).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/devices/delete" && req.method === "POST") {
+          // wipe only — never blocks. A returning stable id comes back with zero history.
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          const id = String(b.device_id);
+          await db.prepare(`DELETE FROM reports WHERE device_id=?`).bind(id).run();
+          await db.prepare(`DELETE FROM usage_daily WHERE device_id=?`).bind(id).run();
+          await db.prepare(`DELETE FROM devices WHERE device_id=?`).bind(id).run();
+          return json({ ok: true });
+        }
+        // ══ section: admin — quota & settings ══
+        if (url.pathname === "/admin/settings" && req.method === "GET") {
+          return json(await getSettings(db));
+        }
+        if (url.pathname === "/admin/settings" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          await ensureSettingsTable(db);
+          if (b?.quota_bytes !== undefined) {
+            const v = Math.max(1, parseInt(b.quota_bytes, 10) || DEFAULT_QUOTA_BYTES);
+            await db.prepare(`INSERT INTO settings (key, value) VALUES ('quota_bytes', ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value`).bind(String(v)).run();
+          }
+          if (b?.period_days !== undefined) {
+            const v = Math.min(365, Math.max(1, parseInt(b.period_days, 10) || DEFAULT_PERIOD_DAYS));
+            await db.prepare(`INSERT INTO settings (key, value) VALUES ('period_days', ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value`).bind(String(v)).run();
+          }
+          return json(await getSettings(db));
+        }
+        if (url.pathname === "/admin/devices/quota" && req.method === "POST") {
+          // per-device override; null/0 clears back to global default
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          await ensureSettingsTable(db);
+          const qb = b.quota_bytes ? Math.max(1, parseInt(b.quota_bytes, 10) || 0) : null;
+          const pd = b.period_days ? Math.min(365, Math.max(1, parseInt(b.period_days, 10) || 0)) : null;
+          const cur = await db.prepare(`SELECT cycle_start FROM device_quota WHERE device_id=?`)
+            .bind(String(b.device_id)).first();
+          await db.prepare(`INSERT INTO device_quota (device_id, quota_bytes, period_days, cycle_start)
+            VALUES (?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET
+            quota_bytes=excluded.quota_bytes, period_days=excluded.period_days`)
+            .bind(String(b.device_id), qb, pd, cur?.cycle_start || 0).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/devices/reset-usage" && req.method === "POST") {
+          // restart current cycle now (usage history rows stay)
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          await ensureSettingsTable(db);
+          await db.prepare(`INSERT INTO device_quota (device_id, cycle_start) VALUES (?, ?)
+            ON CONFLICT(device_id) DO UPDATE SET cycle_start=excluded.cycle_start`)
+            .bind(String(b.device_id), nowMs()).run();
+          return json({ ok: true });
+        }
+        // ══ section: admin — upstream sources (was hardcoded SEED_UPSTREAMS) ══
+        if (url.pathname === "/admin/sources" && req.method === "GET") {
+          const rows = (await db.prepare(`SELECT id, url, protocol, enabled, last_fetch, last_count, fetch_offset
+            FROM upstream_sources ORDER BY id ASC`).all()).results || [];
+          return json({ sources: rows });
+        }
+        if (url.pathname === "/admin/sources/toggle" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.id) return json({ error: "missing id" }, 400);
+          await db.prepare(`UPDATE upstream_sources SET enabled=? WHERE id=?`)
+            .bind(b.enabled ? 1 : 0, b.id).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/sources/delete" && req.method === "POST") {
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.id) return json({ error: "missing id" }, 400);
+          await db.prepare(`DELETE FROM upstream_sources WHERE id=?`).bind(b.id).run();
+          return json({ ok: true });
+        }
+        if (url.pathname === "/admin/devices/delete-block" && req.method === "POST") {
+          // explicit combined action: wipe AND block (access stays cut).
+          let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
+          if (!b?.device_id) return json({ error: "missing device_id" }, 400);
+          const id = String(b.device_id);
+          await ensureBlockedTable(db);
+          await db.prepare(`DELETE FROM reports WHERE device_id=?`).bind(id).run();
+          await db.prepare(`DELETE FROM usage_daily WHERE device_id=?`).bind(id).run();
+          await db.prepare(`DELETE FROM devices WHERE device_id=?`).bind(id).run();
+          await db.prepare(`INSERT INTO blocked_devices (device_id, reason, created_at)
+            VALUES (?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET reason=excluded.reason`)
+            .bind(id, "deleted", nowMs()).run();
+          return json({ ok: true });
+        }
+        return json({ error: "unknown admin route" }, 404);
+      }
+      return json({ error: "not found" }, 404);
+    } catch (e) {
+      return json({ error: String(e.message || e) }, 500);
+    }
+  },
+
+  async scheduled(_event, env) {
+    const db = env.DB;
+    await ensureOperators(db);
+    // 1. seed upstream sources on first run
+    let srcs = (await db.prepare(`SELECT * FROM upstream_sources WHERE enabled=1`).all()).results || [];
+    if (srcs.length === 0) {
+      for (const s of SEED_UPSTREAMS) {
+        await db.prepare(`INSERT OR IGNORE INTO upstream_sources (url, protocol, enabled, created_at)
+          VALUES (?, ?, 1, ?)`).bind(s.url, s.protocol, nowMs()).run();
+      }
+      srcs = (await db.prepare(`SELECT * FROM upstream_sources WHERE enabled=1`).all()).results || [];
+    }
+    // 2. pull upstreams
+    for (const s of srcs) { try { await refreshUpstream(db, s); } catch (_) { /* next run */ } }
+    try { await ensureBlockedTable(db); } catch (_) { /* next run */ }
+    try { await ensureSettingsTable(db); } catch (_) { /* next run */ }
+    try { await ensureCrowdTables(db); } catch (_) { /* next run */ }
+    // 3. purge reports older than 7 days
+    await db.prepare(`DELETE FROM reports WHERE created_at<?`).bind(nowMs() - 7 * 24 * 3600 * 1000).run();
+    // 4. drop configs unseen for 14 days (dead upstreams rot away)
+    await db.prepare(`DELETE FROM configs WHERE last_seen<? AND source!='manual'`)
+      .bind(nowMs() - 14 * 24 * 3600 * 1000).run();
+    await db.prepare(`DELETE FROM config_stats WHERE config_hash NOT IN (SELECT hash FROM configs)`).run();
+  },
+};
