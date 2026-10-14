@@ -453,6 +453,9 @@ async function handleConfigs(db, url) {
       "content-type": "text/plain; charset=utf-8",
       "x-config-count": String(rows.length),
       "x-operator": op,
+      // W3: distribution contract version on EVERY configs response
+      // (body stays byte-identical subscription text for old clients).
+      "x-policy-rev": String(POLICY_REV),
     },
   });
 }
