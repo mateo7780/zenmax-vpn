@@ -397,6 +397,10 @@ async function refreshUpstream(db, src) {
         }
       }
       for (let i = 0; i < ops.length; i += 100) await db.batch(ops.slice(i, i + 100));
+      try {
+        await db.prepare(`INSERT INTO admin_audit (action, target, detail, created_at) VALUES (?, ?, ?, ?)`)
+          .bind("vanish_sweep", `sub:${src.id}`, JSON.stringify({ vanished, total }), nowMs()).run();
+      } catch (_) {}
     } catch (_) { /* vanish accounting is best-effort */ }
   }
   return { imported: slice.length, added, duplicates: dupes, total, next_offset: next, vanished };
@@ -1101,14 +1105,22 @@ export default {
     await db.prepare(`DELETE FROM reports WHERE created_at<?`).bind(nowMs() - PROVEN_WINDOW_MS).run();
     // W2 TTL: 7d without success -> stale (excluded from serving until a
     // success revives it via ingest+upsert); 21d unseen non-manual -> archive.
+    // Every firing writes an admin_audit line (soak monitoring reads these).
     const week = nowMs() - STALE_NO_SUCCESS_MS;
-    await db.prepare(
+    const staleRes = await db.prepare(
       `UPDATE configs SET stale=1 WHERE archived=0 AND stale=0
        AND EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=configs.hash AND r.created_at>?)
        AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=configs.hash AND r.success=1 AND r.created_at>?)`
     ).bind(week, week).run();
     await db.prepare(`UPDATE configs SET archived=1 WHERE archived=0 AND last_seen<? AND source!='manual'`)
       .bind(nowMs() - ARCHIVE_UNSEEN_MS).run();
+    const archRow = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE archived=1`).first();
+    try {
+      await db.prepare(`INSERT INTO admin_audit (action, target, detail, created_at) VALUES (?, ?, ?, ?)`)
+        .bind("ttl_sweep", "cron",
+          JSON.stringify({ staled: staleRes?.meta?.changes ?? 0, archived_total: archRow?.c || 0 }),
+          nowMs()).run();
+    } catch (_) {}
     await db.prepare(`DELETE FROM config_stats WHERE config_hash NOT IN (SELECT hash FROM configs)`).run();
     // assignments hygiene: this hour + previous only.
     try {
