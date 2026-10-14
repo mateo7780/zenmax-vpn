@@ -147,6 +147,9 @@ object ConfigCloud {
             "35" -> "mtn" to "35"
             "08" -> "sht" to "08"
             "10" -> "sam" to "10"
+            "20", "21" -> "rightel" to mccMnc.substring(3)
+            "40" -> "mobinnet" to "40"
+            "12" -> "hiweb" to "12"
             // TODO(server mncs): /api/operators `mncs[]` replaces this map.
             else -> null
         }
@@ -213,9 +216,14 @@ object ConfigCloud {
 
     /**
      * Full-auto detect chain (permission-free — no READ_PHONE_STATE, no
-     * location): multi-SIM indeterminable -> general; SIM MNC map; network
-     * MNC map; worker hint by request IP; general. Every decision is logged
+     * location): SIM MNC map, then network MNC map when it differs; a
+     * conflict (SIM says one carrier, network another — dual-SIM or
+     * roaming) falls back to general with a WARN. Then worker hint by
+     * request IP, then general. Every decision is logged
      * (`operator=X src=Y`) by the caller-visible path below.
+     * 1B root cause note: phoneCount counts SLOTS, not active SIMs — a
+     * dual-slot phone with one SIM must map, never blanket-general. So no
+     * early-return on phoneCount; conflict is decided on mapped values.
      */
     suspend fun detectOperator(ctx: Context): OperatorDecision {
         return withContext(Dispatchers.IO) {
@@ -229,14 +237,18 @@ object ConfigCloud {
             }
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
-                // Dual-SIM where the data sub is indeterminable without
-                // READ_PHONE_STATE (never requested) -> global fallback.
-                val phones = try { tm.phoneCount } catch (_: Exception) { 1 }
-                if (phones > 1) return@withContext decide("general", "multi", "multi")
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
-                operatorForMccMnc(sim)?.let { (op, mnc) -> return@withContext decide(op, "sim", mnc) }
                 val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
-                if (net != sim) operatorForMccMnc(net)?.let { (op, mnc) -> return@withContext decide(op, "net", mnc) }
+                val simMapped = operatorForMccMnc(sim)
+                val netMapped = if (net != sim) operatorForMccMnc(net) else null
+                if (simMapped != null && netMapped != null && simMapped.first != netMapped.first) {
+                    // Conflict: SIM and network disagree (dual carriers /
+                    // roaming) — general fallback with a WARN, never a guess.
+                    com.zenmax.vpn.log.LogCollector.w("Operator", "conflict sim=${simMapped.first} net=${netMapped.first} — general fallback")
+                    return@withContext decide("general", "conflict", "")
+                }
+                if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
+                if (netMapped != null) return@withContext decide(netMapped.first, "net", netMapped.second)
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
             }

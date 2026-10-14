@@ -172,6 +172,23 @@ fun HomeScreen(
         }
     }
 
+    // 1A Connect outcomes for THIS screen's rows (sheets): dismiss +
+    // connect + clear. SuggestNext is owned by Navigation's snackbar;
+    // staleness guard drops taps older than 10s (e.g. tab switched away).
+    val tapOutcome by serversVm.tapOutcome.collectAsState()
+    LaunchedEffect(tapOutcome) {
+        val o = tapOutcome as? ServersViewModel.TapOutcome.Connect ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - o.atMs > 10_000) {
+            serversVm.clearTapOutcome()
+            return@LaunchedEffect
+        }
+        showFind = false
+        showFetch = false
+        serversVm.clearFind()
+        serversVm.clearTapOutcome()
+        connectTarget(o.server)
+    }
+
     HomeContent(
         st = st,
         onPrimaryTap = ::onPrimaryTap,
@@ -180,8 +197,6 @@ fun HomeScreen(
         onTestPing = { homeVm.testPing() },
         onServerTap = { if (st.hasServers) onNavigateToServers() else onNavigateToProfiles() },
         onManageTap = onNavigateToProfiles,
-        onClearDead = { homeVm.clearDeadPrompt() },
-        onTestDead = { homeVm.testDeadPrompt() },
         onConfirmManual = { homeVm.confirmManualConnect()?.let { connectTarget(it) } },
         onDismissManual = { homeVm.dismissManualConfirm() },
         onFind = { findTarget = 10; serversVm.clearFind(); showFind = true },
@@ -198,7 +213,9 @@ fun HomeScreen(
             onTargetChange = { findTarget = it },
             onStart = { serversVm.findHealthy(findTarget) },
             onCancel = { serversVm.cancelFind() },
-            onPick = { s -> showFind = false; serversVm.clearFind(); connectTarget(s) },
+            // 1A: every row tap (card + Use) runs the unified tap owner —
+            // test-first, auto-connect on pass. Outcomes land in Navigation.
+            onTap = { s -> serversVm.tapServer(s) },
             onTest = { id -> serversVm.testSingleServer(id) },
             onDismiss = {
                 if (findState is ServersViewModel.FindState.Running) serversVm.cancelFind()
@@ -211,7 +228,7 @@ fun HomeScreen(
         FetchSheet(
             state = fetchState,
             onRetry = { profilesVm.fetchServers() },
-            onPick = { s -> showFetch = false; profilesVm.clearFetch(); connectTarget(s) },
+            onTap = { s -> serversVm.tapServer(s) },
             onTest = { id -> serversVm.testSingleServer(id) },
             onDismiss = { showFetch = false },
         )
@@ -228,8 +245,6 @@ fun HomeContent(
     onTestPing: () -> Unit = {},
     onServerTap: () -> Unit = {},
     onManageTap: () -> Unit = {},
-    onClearDead: () -> Unit = {},
-    onTestDead: () -> Unit = {},
     onConfirmManual: () -> Unit = {},
     onDismissManual: () -> Unit = {},
     onFind: () -> Unit = {},
@@ -242,22 +257,8 @@ fun HomeContent(
     val live = st.liveTunnel
     val failed = st.tunnel is VpnViewModel.VpnState.Failed
 
-    st.deadPrompt?.let { pending ->
-        // Sec A: -1 dead ("جواب نمی‌دهد"), -2 timeout, null untested.
-        // H: dialog keeps [تست کن][بی‌خیال] only — no fastest banner.
-        val isDead = pending.latencyMs == -1
-        AlertDialog(
-            onDismissRequest = onClearDead,
-            title = { Text("اتصال به این سرور؟") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (isDead) "این سرور جواب نمی‌دهد." else "این سرور هنوز تست نشده.")
-                }
-            },
-            confirmButton = { TextButton(onClick = onTestDead) { Text("تست کن") } },
-            dismissButton = { TextButton(onClick = onClearDead) { Text("بی‌خیال") } }
-        )
-    }
+    // 1A: deadPrompt interrogation deleted — zero dialogs on taps
+    // (only manualProbeConfirm + error-details remain).
     if (st.manualProbeConfirm) {
         AlertDialog(
             onDismissRequest = onDismissManual,
@@ -648,7 +649,7 @@ private fun FindSheet(
     onTargetChange: (Int) -> Unit,
     onStart: () -> Unit,
     onCancel: () -> Unit,
-    onPick: (Server) -> Unit,
+    onTap: (Server) -> Unit,
     onTest: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -707,7 +708,7 @@ private fun FindSheet(
                                 }
                                 ServerRow(
                                     s = s, stableNumber = idx + 1, isSpinning = s.isTesting,
-                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
                                 )
                             }
                         }
@@ -733,7 +734,7 @@ private fun FindSheet(
 private fun FetchSheet(
     state: ProfilesViewModel.FetchState,
     onRetry: () -> Unit,
-    onPick: (Server) -> Unit,
+    onTap: (Server) -> Unit,
     onTest: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -778,7 +779,7 @@ private fun FetchSheet(
                             items(sheet.proven, key = { "p-${it.id}" }) { s ->
                                 ServerRow(
                                     s = s, stableNumber = 0, isSpinning = s.isTesting,
-                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
                                 )
                             }
                         }
@@ -796,7 +797,7 @@ private fun FetchSheet(
                             items(sheet.explore, key = { "e-${it.id}" }) { s ->
                                 ServerRow(
                                     s = s, stableNumber = 0, isSpinning = s.isTesting,
-                                    onSelect = { onPick(s) }, onTest = { onTest(s.id) }
+                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
                                 )
                             }
                         }

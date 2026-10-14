@@ -1,5 +1,13 @@
 package com.zenmax.vpn.ui
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,26 +24,87 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.data.sortedForDisplay
+import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.latencyLabel
 import java.net.URLDecoder
+import com.zenmax.vpn.viewmodel.HomeViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = viewModel(), onNavigateToProfiles: () -> Unit = {}) {
+fun ServersScreen(
+    vm: ServersViewModel = viewModel(),
+    vpnVm: VpnViewModel = viewModel(),
+    homeVm: HomeViewModel = viewModel(),
+    onNavigateToProfiles: () -> Unit = {}
+) {
     val servers by vm.servers.collectAsState()
     LaunchedEffect(vpnVm) { vm.attachVpnViewModel(vpnVm) }
     val switchMessage by vm.switchMessage.collectAsState()
     var confirmDelete by remember { mutableStateOf<Server?>(null) }
+    val ctx = LocalContext.current
+
+    // 1A Connect outcomes for THIS screen's rows: permission flow +
+    // engine start + clear. (Shared homeVm starter — no duplication.)
+    val tapOutcome by vm.tapOutcome.collectAsState()
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        LogCollector.i("Servers", "POST_NOTIFICATIONS permission: ${if (granted) "granted" else "denied"}")
+    }
+    val vpnLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) homeVm.connectPending()
+        else Toast.makeText(ctx, "مجوز VPN لازم است", Toast.LENGTH_SHORT).show()
+    }
+
+    fun connectTarget(t: Server) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        val prep: android.content.Intent? = try {
+            VpnService.prepare(ctx)
+        } catch (e: Exception) {
+            LogCollector.e("Servers", "VpnService.prepare() threw: ${e.message}", e)
+            null
+        }
+        homeVm.setPending(t)
+        if (prep != null) {
+            Toast.makeText(ctx, "در حال باز کردن مجوز VPN…", Toast.LENGTH_SHORT).show()
+            try { vpnLauncher.launch(prep) } catch (e: Exception) {
+                LogCollector.e("Servers", "Failed to launch VPN permission: ${e.message}", e)
+                Toast.makeText(ctx, "خطا: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            homeVm.connectPending()
+        }
+    }
+
+    LaunchedEffect(tapOutcome) {
+        val o = tapOutcome as? ServersViewModel.TapOutcome.Connect ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - o.atMs > 10_000) {
+            vm.clearTapOutcome()
+            return@LaunchedEffect
+        }
+        vm.clearTapOutcome()
+        connectTarget(o.server)
+    }
 
     // Stable per-profile numbering: each profile's servers numbered 1..N by id ASC, stable across sorts
     val idToStableNumber = remember(servers) {
@@ -74,7 +143,9 @@ fun ServersScreen(vm: ServersViewModel = viewModel(), vpnVm: VpnViewModel = view
                 // C: auto header card deleted (always-manual). The top pick
                 // stays reachable as the first row (ONE score sort).
                 items(displayedServers, key = { it.id }) { s ->
-                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting, onSelect = { vm.selectServer(s) }, onTest = { vm.testSingleServer(s.id) }, onDelete = { confirmDelete = s })
+                    // 1A: every row tap runs the unified tap owner (outcomes
+                    // land in this screen's Connect effect / global snackbar).
+                    ServerRow(s, stableNumber = idToStableNumber[s.id] ?: 0, isSpinning = s.isTesting, onSelect = { vm.tapServer(s) }, onTest = { vm.testSingleServer(s.id) }, onDelete = { confirmDelete = s })
                 }
             }
         }

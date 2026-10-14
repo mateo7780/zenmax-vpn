@@ -69,7 +69,6 @@ data class HomeUiState(
     val quotaMax: Long = 0,
     val quotaRemain: Long = 0,
     val quotaDays: Int = 0,
-    val deadPrompt: Server? = null,
     val manualProbeConfirm: Boolean = false,
     /** E: non-interactive detected-network label (`شبکه: <name>`). */
     val operatorFa: String? = null,
@@ -115,7 +114,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private lateinit var vpnVm: VpnViewModel
     private var attached = false
 
-    private val _deadPrompt = MutableStateFlow<Server?>(null)
     private val _manualConfirm = MutableStateFlow(false)
 
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 4)
@@ -181,7 +179,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             combine(
                 svm.servers, pwm.profiles, pwm.probingProfileIds,
                 pwm.isFilling, vvm.state, vvm.otherVpnActive,
-                BrainCache.flow, _deadPrompt, _manualConfirm, _operator,
+                BrainCache.flow, _manualConfirm, _operator,
             ) { flows ->
                 @Suppress("UNCHECKED_CAST")
                 val servers = flows[0] as List<Server>
@@ -190,10 +188,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val tunnel = flows[4] as VpnViewModel.VpnState
                 val otherVpn = flows[5] as Boolean
                 val quota = flows[6] as BrainCache.Snapshot
-                val deadPrompt = flows[7] as Server?
-                val manualConfirm = flows[8] as Boolean
-                val op = flows[9] as ConfigCloud.OperatorDecision?
-                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, deadPrompt, manualConfirm, op)
+                val manualConfirm = flows[7] as Boolean
+                val op = flows[8] as ConfigCloud.OperatorDecision?
+                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, manualConfirm, op)
             }
                 // Item 14: full-list scans (fastest/basket/switch-target) run
                 // on Default, not the UI thread, and identical states never
@@ -220,7 +217,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         tunnel: VpnViewModel.VpnState,
         otherVpn: Boolean,
         quota: BrainCache.Snapshot,
-        deadPrompt: Server?,
         manualConfirm: Boolean,
         op: ConfigCloud.OperatorDecision?,
     ): HomeUiState {
@@ -263,7 +259,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             quotaMax = quota.max,
             quotaRemain = (quota.max - quota.used).coerceAtLeast(0),
             quotaDays = quota.daysLeft,
-            deadPrompt = deadPrompt,
             manualProbeConfirm = manualConfirm,
             operatorFa = op?.let { "شبکه: ${it.faName}" },
         )
@@ -293,17 +288,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         val target = pickServer(servers) ?: run { routeNoServer(); return null }
-        // Sec A: untested (null), dead (-1) and timeout (-2) all prompt —
-        // manual connects need a proven node, never a rumor.
+        // 1A: no interrogation dialog — inline single test on the hero
+        // server (spinner on its chip), toast explains; the next tap
+        // connects once proven, retests while still dark.
         if ((target.latencyMs ?: 0) <= 0) {
-            _deadPrompt.value = target
+            viewModelScope.launch { _events.emit(HomeEvent.Toast("در حال تست سرور…")) }
+            serversVm.testSingleServer(target.id)
             return null
         }
         return target
     }
-
-    /** Dead-dialog kept actions: [تست کن] single-tests, [بی‌خیال] drops. */
-    fun clearDeadPrompt() { _deadPrompt.value = null }
 
     /** Manual-probe dialog «وصل شو»: the start kills the probe (OOM rule). */
     fun confirmManualConnect(): Server? {
@@ -312,12 +306,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissManualConfirm() { _manualConfirm.value = false }
-
-    /** Dead-dialog «تست کن»: single test, user taps connect after. */
-    fun testDeadPrompt() {
-        _deadPrompt.value?.let { serversVm.testSingleServer(it.id) }
-        _deadPrompt.value = null
-    }
 
     fun setPending(s: Server) { pendingServer = s }
 

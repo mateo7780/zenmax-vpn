@@ -23,9 +23,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.viewmodel.HomeViewModel
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -52,17 +54,25 @@ val bottomNavItems = listOf(Screen.Home, Screen.Servers, Screen.Profiles, Screen
 @Composable
 fun NavigationRoot(app: ZenMaxApplication) {
     val navController = rememberNavController()
+    val ctx = LocalContext.current
     val vpnVm: VpnViewModel = viewModel()
     val serversVm: ServersViewModel = viewModel()
     val profilesVm: ProfilesViewModel = viewModel()
+    // 1A: single shared HomeViewModel (activity scope) — the tap-outcome
+    // engine starter for every screen. Passed down; never re-created per tab.
+    val homeVm: HomeViewModel = viewModel()
     val vpnState by vpnVm.state.collectAsState()
     val isConnected = vpnState is VpnViewModel.VpnState.Connected
     val servers by serversVm.servers.collectAsState()
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can switch
     // the live tunnel from ANY tab — without this, vpnVm is null and the
-    // live switch silently skips (DB-only select).
-    LaunchedEffect(vpnVm) { serversVm.attachVpnViewModel(vpnVm) }
+    // live switch silently skips (DB-only select). homeVm attaches here too
+    // so taps work even before Home ever composes (attach is idempotent).
+    LaunchedEffect(vpnVm) {
+        serversVm.attachVpnViewModel(vpnVm)
+        homeVm.attach(serversVm, profilesVm, vpnVm)
+    }
 
     // Manual post-connect check: REMOVED per user rule — a manual tunnel
     // lives until the user kills it. No verify, no auto-drop, no Toast.
@@ -224,9 +234,34 @@ fun NavigationRoot(app: ZenMaxApplication) {
         retryArmed = false
         confirmCurrentAndChain("stall-retry")
     }
-    // F3 suggestion: a confirmed dead tunnel surfaces as an explicit
-    // [تعویض] action — never an auto switch. The tap verifies the
-    // candidate on demand, then reloads in place.
+    // 1A SuggestNext outcomes (any tab's rows): one global snackbar with
+    // a one-tap [اتصال] action. Stale (>30s, tab was elsewhere) drops.
+    // Engine start reuses the shared homeVm; a missing VPN permission is
+    // refused honestly (user connects from Home once) — never silent.
+    val tapOutcome by serversVm.tapOutcome.collectAsState()
+    LaunchedEffect(tapOutcome) {
+        val o = tapOutcome as? ServersViewModel.TapOutcome.SuggestNext ?: return@LaunchedEffect
+        serversVm.clearTapOutcome()
+        if (System.currentTimeMillis() - o.atMs > 30_000) return@LaunchedEffect
+        if (o.next == null) {
+            snackState.showSnackbar("${o.why} جایگزینی نیست")
+            return@LaunchedEffect
+        }
+        val res = snackState.showSnackbar(
+            message = "${o.why} ${o.next.name.ifEmpty { o.next.host }}؟",
+            actionLabel = "اتصال",
+            withDismissAction = true
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            if (android.net.VpnService.prepare(ctx) != null) {
+                snackState.showSnackbar("برای اتصال، مجوز VPN را تأیید کنید")
+            } else {
+                homeVm.startEngine(o.next)
+            }
+        }
+    }
+    // F3 suggestion (unchanged owner): confirmed dead tunnel offers the
+    // verified standby path via [تعویض].
     val deathSuggest by serversVm.deathSuggest.collectAsState()
     LaunchedEffect(deathSuggest) {
         val sug = deathSuggest ?: return@LaunchedEffect
@@ -296,11 +331,12 @@ fun AppNavHost(
                 onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) },
                 serversVm = serversVm,
                 vpnVm = vpnVm,
-                profilesVm = profilesVm
+                profilesVm = profilesVm,
+                homeVm = homeVm
             )
         }
         composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm, onNavigateToServers = { navigateToTab(navController, Screen.Servers.route) }) }
-        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm, onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }) }
+        composable(Screen.Servers.route) { ServersScreen(vm = serversVm, vpnVm = vpnVm, homeVm = homeVm, onNavigateToProfiles = { navigateToTab(navController, Screen.Profiles.route) }) }
         composable(Screen.Contribute.route) { ContributeScreen() }
         composable(Screen.Logs.route) { LogsScreen() }
         composable(Screen.Settings.route) { SettingsScreen() }

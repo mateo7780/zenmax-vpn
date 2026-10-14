@@ -163,9 +163,34 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Single manual test (one button): verify + 32KB proof on one core
-     * (~2-4s). Result shows inline on the row (latency/failed via DB flow);
-     * the score feeds the success rate, so manual tests help auto too.
+     * Shared single-verify core (1A): verify + 32KB proof on one core
+     * (~2-4s), DB isTesting spinner (sole source), scores kept, verdict
+     * reported to the crowd loop. Returns (ok, bytes). Never throws.
+     */
+    private suspend fun runSingleVerify(serverId: Long): Pair<Boolean, Long> {
+        try { serverDao.setTesting(listOf(serverId)) } catch (_: Exception) {}
+        try {
+            val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
+            // F0 loop-closed: every verdict flows to the crowd reporter
+            // (existing ReportSync — no new reporting code).
+            try {
+                val card = try { serverDao.getById(serverId) } catch (_: Exception) { null }
+                if (card != null && !card.isFakeInfo() && card.rawUri.isNotBlank()) {
+                    com.zenmax.vpn.cloud.ReportSync.pushLive(ctx, card.profileId, serverId, card.latencyMs ?: 0)
+                    com.zenmax.vpn.cloud.ReportSync.flushLive(ctx)
+                }
+            } catch (_: Exception) {}
+            return ok to bytes
+        } catch (_: Exception) {
+            return false to 0L
+        } finally {
+            try { serverDao.clearTesting(listOf(serverId)) } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Single manual test (one button): result shows inline on the row
+     * (latency/failed via DB flow); the score feeds the success rate.
      * No dialog, no deep run. A2: the DB isTesting flag is the SOLE
      * spinning source — no in-memory mirror.
      */
@@ -175,38 +200,96 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            try { serverDao.setTesting(listOf(serverId)) } catch (_: Exception) {}
-            try {
-                val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
-                // F0 loop-closed: every verdict flows to the crowd reporter
-                // (existing ReportSync — no new reporting code).
-                try {
-                    val card = servers.value.firstOrNull { it.id == serverId }
-                    if (card != null && !card.isFakeInfo() && card.rawUri.isNotBlank()) {
-                        com.zenmax.vpn.cloud.ReportSync.pushLive(ctx, card.profileId, serverId, card.latencyMs ?: 0)
-                        com.zenmax.vpn.cloud.ReportSync.flushLive(ctx)
-                    }
-                } catch (_: Exception) {}
-                if (!ok) {
-                    // Card tells dead from unknown: 0 = clean fail (dead),
-                    // -2 = timeout (unknown), -1/kept ping = ambiguous.
-                    // Only a clean fail is ever called "failed".
-                    val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
-                    _switchMessage.value = if (card != null && card.latencyMs == -1) {
-                        "سرور جواب نداد — failed"
-                    } else {
-                        "timeout شد — معلوم نیست، دوباره تست بگیر"
-                    }
-                } else if (bytes <= 0) {
-                    _switchMessage.value = "وصل شد ولی ترافیک رد نشد"
+            val (ok, bytes) = runSingleVerify(serverId)
+            if (!ok) {
+                // Card tells dead from unknown: -1 = clean fail (dead),
+                // -2 = timeout (unknown), null = ambiguous.
+                // Only a clean fail is ever called "failed".
+                val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
+                _switchMessage.value = if (card != null && card.latencyMs == -1) {
+                    "سرور جواب نداد — failed"
+                } else {
+                    "timeout شد — معلوم نیست، دوباره تست بگیر"
                 }
-            } catch (e: Exception) {
-                LogCollector.e("ServersViewModel", "single test failed: ${e.message}")
-                _switchMessage.value = "تست ناموفق بود"
-            } finally {
-                try { serverDao.clearTesting(listOf(serverId)) } catch (_: Exception) {}
+            } else if (bytes <= 0) {
+                _switchMessage.value = "وصل شد ولی ترافیک رد نشد"
             }
         }
+    }
+
+    // ── 1A row taps (zero dialogs) ─────────────────────────────
+
+    /**
+     * Row-tap outcome. Connect asks the composing screen to start the
+     * engine (it owns the VPN-permission flow); SuggestNext offers a
+     * one-tap switch to the next-best alive node (null = none known).
+     */
+    sealed interface TapOutcome {
+        data class Connect(val server: Server, val atMs: Long) : TapOutcome
+        data class SuggestNext(val why: String, val next: Server?, val atMs: Long) : TapOutcome
+    }
+
+    private val _tapOutcome = MutableStateFlow<TapOutcome?>(null)
+    val tapOutcome: StateFlow<TapOutcome?> = _tapOutcome
+    fun clearTapOutcome() { _tapOutcome.value = null }
+
+    /**
+     * 1A row tap (zero dialogs, single owner for all rows):
+     * - alive-fresh: select (+switch if live); Connect ask when down.
+     * - untested (null) / timeout (-2): inline single-test on the row
+     *   (DB spinner), Connect on pass, SuggestNext on fail.
+     * - known-dead (-1): SuggestNext directly, never retests.
+     */
+    fun tapServer(s: Server) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = try { serverDao.getById(s.id) } catch (_: Exception) { null }
+            if (row == null) {
+                LogCollector.w("ServersViewModel", "tap skipped — unknown id=${s.id}")
+                _switchMessage.value = "سرور یافت نشد"
+                return@launch
+            }
+            if (row.isFakeInfo()) {
+                LogCollector.i("ServersViewModel", "tap on info node ${row.name} — select only")
+                selectServer(row)
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (row.isAliveFresh(now)) {
+                selectServer(row)
+                val st = try { vpnVm?.state?.value } catch (_: Exception) { null }
+                if (st !is VpnViewModel.VpnState.Connected && st !is VpnViewModel.VpnState.Switching) {
+                    _tapOutcome.value = TapOutcome.Connect(row, now)
+                }
+                return@launch
+            }
+            if (row.latencyMs == -1) {
+                // Known-dead: suggest-next directly, never retest the corpse.
+                LogCollector.i("ServersViewModel", "tap on dead ${row.name} — suggesting next, no retest")
+                suggestNext(row, "این سرور جواب نمی‌دهد.")
+                return@launch
+            }
+            // Untested / timeout: inline single test, spinner on the row.
+            val (ok, bytes) = runSingleVerify(row.id)
+            val after = try { serverDao.getById(row.id) } catch (_: Exception) { null } ?: row
+            if (ok && bytes > 0) {
+                selectServer(after)
+                _tapOutcome.value = TapOutcome.Connect(after, System.currentTimeMillis())
+            } else {
+                suggestNext(after, if (!ok) "سرور جواب نداد." else "وصل شد ولی ترافیک رد نشد.")
+            }
+        }
+    }
+
+    /** Best alive-fresh node excluding [failed], offered as one-tap next. */
+    private suspend fun suggestNext(failed: Server, why: String) {
+        val now = System.currentTimeMillis()
+        val next = try {
+            servers.value.filter { it.id != failed.id && !it.isFakeInfo() && it.isAliveFresh(now) }
+                .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
+                .firstOrNull()
+        } catch (_: Exception) { null }
+        LogCollector.i("ServersViewModel", "tap suggest: ${failed.name} ($why) -> ${next?.name ?: "none"}")
+        _tapOutcome.value = TapOutcome.SuggestNext(why, next, now)
     }
 
     /** Server -> engine descriptor (shared with Home connect path). */
