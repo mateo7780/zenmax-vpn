@@ -201,17 +201,31 @@ object ConfigCloud {
             else -> null
         }
     }
-    /** MCC+MNC ("43211") -> operator id + raw MNC, or null when unmapped. */
+    /**
+     * MNC digits compared WITHOUT leading zeros: Samantel is 404/010 while
+     * some ROMs/tables write 404/10, and the two must not be different
+     * operators. "010"->"10", "08"->"8", "0"->"0".
+     */
+    private fun normMnc(s: String): String = s.trim().trimStart('0').ifEmpty { "0" }
+
+    /**
+     * MCC+MNC ("43211", "404010") -> operator id + RAW MNC, or null.
+     * The RAW MNC (as the SIM reports it) is returned on purpose: it keys
+     * per-net memory (`cell/<MNC>`) and must stay stable across releases.
+     * Comparison alone is normalized, so 3-digit MNCs now resolve.
+     */
     fun operatorForMccMnc(mccMnc: String): Pair<String, String>? {
         if (mccMnc.length < 5) return null
-        return when (mccMnc.substring(3)) {
-            "11" -> "mci" to "11"
-            "35" -> "mtn" to "35"
-            "08" -> "sht" to "08"
-            "10" -> "sam" to "10"
-            "20", "21" -> "rightel" to mccMnc.substring(3)
-            "40" -> "mobinnet" to "40"
-            "12" -> "hiweb" to "12"
+        val raw = mccMnc.substring(3)
+        val n = normMnc(raw)
+        return when (n) {
+            normMnc("11") -> "mci" to raw
+            normMnc("35") -> "mtn" to raw
+            normMnc("08") -> "sht" to raw
+            normMnc("10") -> "sam" to raw
+            normMnc("20"), normMnc("21") -> "rightel" to raw
+            normMnc("40") -> "mobinnet" to raw
+            normMnc("12") -> "hiweb" to raw
             // TODO(server mncs): /api/operators `mncs[]` replaces this map.
             else -> null
         }
@@ -278,23 +292,26 @@ object ConfigCloud {
 
     /**
      * Full-auto detect chain (permission-free — no READ_PHONE_STATE, no
-     * location): SIM MNC map, then network MNC map when it differs; a
-     * conflict (SIM says one carrier, network another — dual-SIM or
-     * roaming) falls back to general with a WARN. Then worker hint by
-     * request IP, then general. Every decision is logged
-     * (`operator=X src=Y`) by the caller-visible path below.
-     * 1B root cause note: phoneCount counts SLOTS, not active SIMs — a
-     * dual-slot phone with one SIM must map, never blanket-general. So no
-     * early-return on phoneCount; conflict is decided on mapped values.
+     * location). [tunnelUp] must be passed from the caller: while OUR tunnel
+     * is up the worker's IP→ASN hint sees the EXIT server's ISP, not the
+     * user's line, so the hint is evidence ONLY when nothing is tunnelled.
+     *
+     * TRANSPORT-AWARE (root fix for "my Samantel line shows as MCI"):
+     * Android cannot report the ISP behind a fixed line. On Wi-Fi/other
+     * transports the SIM only says WHO ISSUED THE SIM CARD — not who carries
+     * the bytes — so the SIM is not evidence and the IP→ASN hint decides
+     * first (general when unknown; honest beats confidently wrong).
+     * On cellular the SERVING network decides (getNetworkOperator), the SIM
+     * is the fallback; a genuine disagreement stays a conflict→general.
      */
-    suspend fun detectOperator(ctx: Context): OperatorDecision {
+    suspend fun detectOperator(ctx: Context, tunnelUp: Boolean = false): OperatorDecision {
         return withContext(Dispatchers.IO) {
             val transport = activeTransport(ctx)
             fun decide(op: String, src: String, mnc: String): OperatorDecision {
                 val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
                 try { setOperator(ctx, op) } catch (_: Exception) {}
                 currentDecision = d
-                com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
+                com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport} tunnel=$tunnelUp")
                 return d
             }
             // Manual override wins over everything (user pick, Settings).
@@ -305,6 +322,9 @@ object ConfigCloud {
                     return@withContext decide(manual, "manual", mncForManual(manual))
                 }
             } catch (_: Exception) {}
+            // The hint is only worth asking for when it describes the user's
+            // own connection.
+            val hint: String? = if (tunnelUp) null else try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
@@ -317,18 +337,33 @@ object ConfigCloud {
                     "Operator",
                     "telephony sim=${sim.ifEmpty { "-" }} net=${net.ifEmpty { "-" }} " +
                     "simName=${simName.ifEmpty { "-" }} netName=${netName.ifEmpty { "-" }} " +
-                    "transport=$transport"
+                    "transport=$transport tunnel=$tunnelUp hint=${hint ?: "-"}"
                 )
                 val simMapped = operatorForMccMnc(sim)
                 val netMapped = if (net != sim) operatorForMccMnc(net) else null
+
+                if (transport != "cell") {
+                    // Fixed line / Wi-Fi / VPN transport: the SIM (and the SIM
+                    // NAME) describe the SIM issuer, never the ISP carrying
+                    // this traffic. Never let them decide here.
+                    if (hint != null) return@withContext decide(hint, "hint", "")
+                    com.zenmax.vpn.log.LogCollector.w(
+                        "Operator",
+                        "transport=$transport not cellular — SIM=$sim (${simName.ifEmpty { "-" }}) ignored as non-evidence, no IP hint"
+                    )
+                    return@withContext decide("general", "default", "")
+                }
+
                 if (simMapped != null && netMapped != null && simMapped.first != netMapped.first) {
                     // Conflict: SIM and network disagree (dual carriers /
                     // roaming) — general fallback with a WARN, never a guess.
                     com.zenmax.vpn.log.LogCollector.w("Operator", "conflict sim=${simMapped.first} net=${netMapped.first} — general fallback")
                     return@withContext decide("general", "conflict", "")
                 }
-                if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
+                // Cellular: the serving network carries the bytes, so it
+                // outranks the SIM card's carrier.
                 if (netMapped != null) return@withContext decide(netMapped.first, "net", netMapped.second)
+                if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
                 // Numeric reads empty (dual-SIM/odd ROMs) — fall back to the
                 // carrier NAME strings (still permission-free).
                 val simNameMapped = operatorForName(simName)
@@ -342,7 +377,9 @@ object ConfigCloud {
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
             }
-            val hint = try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
+            // Names and numbers both failed — the IP→ASN hint is the last
+            // honest signal (it was fetched once at the top, only when no
+            // tunnel is up).
             if (hint != null) return@withContext decide(hint, "hint", "")
             return@withContext decide("general", "default", "")
         }

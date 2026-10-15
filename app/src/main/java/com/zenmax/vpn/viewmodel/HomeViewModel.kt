@@ -137,7 +137,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val now = System.currentTimeMillis()
                 if (now - lastOpDetectMs < 5_000) return@launch
                 lastOpDetectMs = now
-                val d = ConfigCloud.detectOperator(ctx)
+                // The worker hint reads the PUBLIC IP's AS — through our own
+                // tunnel that is the EXIT server's ISP, so the hint must be
+                // declared untrustworthy while the tunnel is up or switching.
+                val st = try { vpnVm.state.value } catch (_: Exception) { null }
+                val up = st is VpnViewModel.VpnState.Connected ||
+                    st is VpnViewModel.VpnState.Switching ||
+                    st is VpnViewModel.VpnState.Connecting
+                val d = ConfigCloud.detectOperator(ctx, up)
                 if (_operator.value != d) _operator.value = d
             } catch (_: Exception) {}
         }
