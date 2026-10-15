@@ -264,7 +264,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             quotaRemain = (quota.max - quota.used).coerceAtLeast(0),
             quotaDays = quota.daysLeft,
             manualProbeConfirm = manualConfirm,
-            operatorFa = op?.let { "شبکه: ${it.faName}" },
+            operatorFa = op?.let { "شبکه: ${it.faName}" + if (it.src == "manual") " (دستی)" else "" },
         )
     }
 

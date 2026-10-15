@@ -110,6 +110,30 @@ object ConfigCloud {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OPERATOR, op).apply()
     }
 
+    private const val KEY_OP_MANUAL = "cloud_operator_manual"
+
+    /** Manual override (user pick, Settings): blank/null = auto-detect. */
+    fun getManualOperator(ctx: Context): String? = try {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_OP_MANUAL, null)?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) { null }
+
+    fun setManualOperator(ctx: Context, op: String?) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_OP_MANUAL, op ?: "").apply()
+        } catch (_: Exception) {}
+    }
+
+    /** Established SIM MNCs for the big four (same map as operatorForMccMnc). */
+    fun mncForManual(op: String): String = when (op) {
+        "mci" -> "11"
+        "mtn" -> "35"
+        "sht" -> "08"
+        "sam" -> "10"
+        else -> ""
+    }
+
     /** G: lifetime count of crowd verdicts this device sent (مشارکت screen). */
     fun addSentVerdicts(ctx: Context, n: Int) {
         if (n <= 0) return
@@ -257,6 +281,14 @@ object ConfigCloud {
                 com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport}")
                 return d
             }
+            // Manual override wins over everything (user pick, Settings).
+            // Auto-detect resumes the moment it is cleared.
+            try {
+                val manual = getManualOperator(ctx)
+                if (!manual.isNullOrBlank()) {
+                    return@withContext decide(manual, "manual", mncForManual(manual))
+                }
+            } catch (_: Exception) {}
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }

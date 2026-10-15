@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ServersViewModel(app: Application) : AndroidViewModel(app) {
     private val db = (app as ZenMaxApplication).database
@@ -438,7 +439,11 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                             slots.withPermit {
                                 try {
                                     ensureActive()
-                                    val (ok, bytes) = repo.verifyAndProof(s.id)
+                                    // Hard 20s budget per verify: a hung core
+                                    // counts as fail-fast, never wedges the
+                                    // lane (this was the stage-2 freeze).
+                                    val (ok, bytes) = withTimeoutOrNull(20_000) { repo.verifyAndProof(s.id) }
+                                        ?: (false to 0L)
                                     try {
                                         val after = repo.getServer(s.id)
                                         val lat = after?.latencyMs ?: 0

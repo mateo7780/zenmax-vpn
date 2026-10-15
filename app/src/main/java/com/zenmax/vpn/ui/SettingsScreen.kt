@@ -3,6 +3,8 @@ package com.zenmax.vpn.ui
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -13,9 +15,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.BuildConfig
 import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.service.SingBoxManager
+import com.zenmax.vpn.viewmodel.HomeViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -109,7 +113,14 @@ object AppSettings {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
+    val ctx = LocalContext.current
+    // Manual operator override: user pick beats auto-detect until cleared
+    // (null = auto). The effective operator flows from homeVm.operator.
+    val opDecision by homeVm.operator.collectAsState()
+    var showOperator by remember { mutableStateOf(false) }
+    var opOptions by remember { mutableStateOf(com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)) }
+    var opPick by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
@@ -198,8 +209,78 @@ fun SettingsScreen() {
                 }
             }
 
-            // C: operator picker UI deleted (E implements full-auto MNC
-            // detect with a non-interactive label — no override UI).
+            // Operator section — manual override beats auto-detect until
+            // cleared ("خودکار"). The effective value shows on Home.
+            Text("اپراتور", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        val curName = opDecision?.faName
+                            ?: com.zenmax.vpn.cloud.ConfigCloud.faNameFor(
+                                com.zenmax.vpn.cloud.ConfigCloud.getOperator(ctx)
+                            )
+                        val isManual = (opDecision?.src == "manual") ||
+                            com.zenmax.vpn.cloud.ConfigCloud.getManualOperator(ctx) != null
+                        Text(
+                            "اپراتور فعلی: $curName" + if (isManual) " (دستی)" else "",
+                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "تشخیص خودکار گاهی اشتباه می‌کند — دستی انتخاب کن.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(onClick = {
+                        opOptions = com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
+                        opPick = com.zenmax.vpn.cloud.ConfigCloud.getManualOperator(ctx)
+                        dnsScope.launch {
+                            try { opOptions = com.zenmax.vpn.cloud.ConfigCloud.fetchOperators(ctx) } catch (_: Exception) {}
+                        }
+                        showOperator = true
+                    }) { Text("تغییر") }
+                }
+            }
+            if (showOperator) {
+                AlertDialog(
+                    onDismissRequest = { showOperator = false },
+                    title = { Text("اپراتور") },
+                    text = {
+                        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                            item(key = "op-auto") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable { opPick = null }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = opPick == null, onClick = { opPick = null })
+                                    Text("خودکار (تشخیص خودکار)", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            items(opOptions, key = { "op-${it.id}" }) { o ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable { opPick = o.id }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = opPick == o.id, onClick = { opPick = o.id })
+                                    Text(o.nameFa, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            com.zenmax.vpn.cloud.ConfigCloud.setManualOperator(ctx, opPick)
+                            showOperator = false
+                            homeVm.refreshOperator()
+                        }) { Text("ذخیره") }
+                    },
+                    dismissButton = { TextButton(onClick = { showOperator = false }) { Text("انصراف") } }
+                )
+            }
 
             // C: auto-connect section deleted (always-manual).
 
