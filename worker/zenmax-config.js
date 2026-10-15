@@ -75,7 +75,7 @@ async function fetchT(url, timeoutMs = 15000) {
   finally { clearTimeout(t); }
 }
 
-const ADMIN_HTML = "<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>\u067e\u0646\u0644 \u0645\u062f\u06cc\u0631\u06cc\u062a ZenMax</title>\n<style>\n:root{--bg:#0f141b;--card:#1a2230;--line:#2a3648;--txt:#e8eef5;--mut:#93a1b5;--acc:#4da3ff;--ok:#3ecf6f;--bad:#ff6b6b}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:Tahoma,sans-serif;font-size:15px}\nheader{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;gap:8px;align-items:center;z-index:5}\nheader h1{font-size:17px;margin:0;flex:1}\nmain{padding:12px;max-width:860px;margin:0 auto}\n.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}\n.card h2{font-size:15px;margin:0 0 10px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}\n.stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}\n.stat b{font-size:20px;display:block}.stat span{font-size:12px;color:var(--mut)}\ntable{width:100%;border-collapse:collapse;font-size:13px}\nth,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}\nth{color:var(--mut);font-weight:normal}\ninput,textarea,select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:10px;font-family:inherit;font-size:14px;margin-bottom:8px}\ntextarea{min-height:120px;direction:ltr;text-align:left}\nbutton{background:var(--acc);border:0;color:#04121f;font-weight:bold;border-radius:8px;padding:10px 16px;font-family:inherit;font-size:14px;cursor:pointer}\nbutton.ghost{background:none;border:1px solid var(--line);color:var(--txt)}\nbutton.danger{background:none;border:1px solid var(--bad);color:var(--bad)}\nbutton:disabled{opacity:.5}\n.row{display:flex;gap:8px;align-items:center}\n.row>*{flex:1}.row .fit{flex:0 0 auto}\n.tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto}\n.tabs button{white-space:nowrap}\n.tabs button.on{background:var(--acc)}\n.score{display:inline-block;min-width:44px;text-align:center;border-radius:6px;padding:2px 6px;font-weight:bold}\n.s-hi{background:#123f24;color:var(--ok)}.s-mid{background:#3f3412;color:#ffd84d}.s-lo{background:#3f1212;color:var(--bad)}\n.pill{font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:20px;padding:2px 8px;color:var(--mut)}\n#login{max-width:420px;margin:60px auto}\n.hidden{display:none!important}\n.msg{font-size:13px;color:var(--mut);margin-top:8px;min-height:18px}\n.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}\n.oprow{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}\n.oprow .nm{flex:1}.oprow small{color:var(--mut)}\n</style>\n</head>\n<body>\n<header><h1>\ud83d\udee0 \u067e\u0646\u0644 ZenMax</h1><button id=\"logoutBtn\" class=\"ghost fit hidden\" onclick=\"logout()\">\u062e\u0631\u0648\u062c</button></header>\n<main>\n<div id=\"login\" class=\"card\">\n  <h2>\u0648\u0631\u0648\u062f \u0645\u062f\u06cc\u0631</h2>\n  <input id=\"tokenIn\" type=\"password\" placeholder=\"\u062a\u0648\u06a9\u0646 \u0627\u062f\u0645\u06cc\u0646 (x-admin-token)\">\n  <button onclick=\"login()\">\u0648\u0631\u0648\u062f</button>\n  <div id=\"loginMsg\" class=\"msg\"></div>\n</div>\n<div id=\"app\" class=\"hidden\">\n  <div class=\"tabs\">\n    <button id=\"t-dash\" class=\"on\" onclick=\"tab('dash')\">\ud83d\udcca \u062f\u0627\u0634\u0628\u0648\u0631\u062f</button>\n    <button id=\"t-add\" onclick=\"tab('add')\">\u2795 \u0627\u0641\u0632\u0648\u062f\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af</button>\n    <button id=\"t-sub\" onclick=\"tab('sub')\">\ud83d\udd17 \u0633\u0627\u0628\u200c\u0647\u0627</button>\n    <button id=\"t-dev\" onclick=\"tab('dev')\">\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</button>\n    <button id=\"t-ops\" onclick=\"tab('ops')\">\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</button>\n  </div>\n\n  <div id=\"p-dash\">\n    <div class=\"card\"><h2>تحلیل اپراتورها</h2>\n  <div class=\"row\"><select id=\"opPick\" class=\"fit\" style=\"max-width:200px\"></select>\n    <button class=\"ghost fit\" onclick=\"pickOp('')\">همه</button></div>\n  <div class=\"grid\" id=\"insightCards\" style=\"margin-top:10px\"></div>\n  <div id=\"opTable\" style=\"margin-top:10px\"></div>\n</div>\n<div class=\"card\"><h2>مسیر واقعی ترافیک (۲۴ ساعت)</h2>\n  <p class=\"msg\">اپراتور یعنی سیم‌کارت؛ این یعنی بِت‌ها واقعاً از کدام شبکه رد شدند.</p>\n  <div class=\"grid\" id=\"pathBox\"></div>\n</div>\n<div class=\"card\"><h2>کانفیگ‌ها</h2>\n  <div id=\"cfgBox\"></div>\n</div>\n    <div class=\"card\"><h2>\u0648\u0636\u0639\u06cc\u062a \u06a9\u0644\u06cc</h2><div class=\"grid\" id=\"statsGrid\"></div><div class=\"msg\" id=\"dashMsg\"></div>\n    <div class=\"card\"><h2>🧨 ریست crowd</h2>\n  <div class=\"row\"><select id=\"resetOp\" class=\"fit\" style=\"max-width:180px\"></select>\n  <button class=\"danger fit\" onclick=\"resetOpCrowd()\">ریست اپراتور</button>\n  <button class=\"danger\" onclick=\"resetAllCrowd()\">ریست کل</button>\n  <button class=\"danger\" onclick=\"nukeConfigs()\">🧨 حذف همه کانفیگ‌ها</button></div>\n  <div class=\"msg\" id=\"resetMsg\"></div></div>\n</div>\n    <div class=\"card\"><h2>\u0628\u0631\u062a\u0631\u06cc\u0646\u200c\u0647\u0627\u06cc \u0647\u0631 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><select id=\"topOp\" class=\"fit\" style=\"max-width:180px\"></select>\n      <button class=\"ghost fit\" onclick=\"loadTop()\">\u0646\u0645\u0627\u06cc\u0634</button></div>\n      <table><thead><tr><th>\u0627\u0645\u062a\u06cc\u0627\u0632</th><th>\u067e\u0631\u0648\u062a\u06a9\u0644</th><th>\u2705/\u274c</th><th>\u067e\u06cc\u0646\u06af</th><th></th></tr></thead>\n      <tbody id=\"topBody\"></tbody></table>\n    </div>\n  </div>\n\n  <div id=\"p-add\" class=\"hidden\">\n    <div class=\"card\"><h2>\u2795 \u062a\u06a9\u06cc / \u06af\u0631\u0648\u0647\u06cc (\u0644\u06cc\u0646\u06a9 \u0645\u0633\u062a\u0642\u06cc\u0645)</h2>\n      <textarea id=\"linksIn\" placeholder=\"vless://...&#10;ss://...&#10;(\u0647\u0631 \u062e\u0637 \u06cc\u06a9 \u0644\u06cc\u0646\u06a9\u060c \u06cc\u0627 \u0645\u062a\u0646 \u0633\u0627\u0628 base64)\"></textarea>\n      <button onclick=\"addLinks()\">\u0627\u0641\u0632\u0648\u062f\u0646</button><div class=\"msg\" id=\"addMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-sub\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udd17 \u062b\u0628\u062a \u0633\u0627\u0628 \u062c\u062f\u06cc\u062f</h2>\n      <input id=\"subUrl\" dir=\"ltr\" placeholder=\"https://... (vless.txt / ss.txt / ...) \">\n      <div class=\"row\"><input id=\"subProto\" dir=\"ltr\" placeholder=\"protocol hint (\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc: vless/ss/...)\"><button class=\"fit\" onclick=\"addSource()\">\u062b\u0628\u062a</button></div>\n      <div class=\"msg\" id=\"subMsg\"></div>\n    </div>\n    <div class=\"card\"><h2>\u0633\u0627\u0628\u200c\u0647\u0627\u06cc \u062b\u0628\u062a\u200c\u0634\u062f\u0647</h2><div id=\"srcList\"></div>\n      <div class=\"row\" style=\"margin-top:8px\"><button class=\"ghost\" onclick=\"refreshAll()\">\ud83d\udd04 \u067e\u0648\u0644 \u0647\u0645\u0647 (\u062a\u06a9\u0647\u200c\u062a\u06a9\u0647)</button></div>\n      <div class=\"msg\" id=\"refMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-dev\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</h2><div class=\"row\"><button class=\"ghost fit\" onclick=\"loadDevs()\">\ud83d\udd04</button></div>\n      <table><thead><tr><th>\u062f\u0633\u062a\u06af\u0627\u0647</th><th>model</th><th>\u0645\u0635\u0631\u0641</th><th>\u0633\u0647\u0645\u06cc\u0647</th><th>\u0631\u0648\u0632</th><th>\u0627\u067e\u0631\u0627\u062a\u0648\u0631</th><th>\u0646\u0633\u062e\u0647</th><th>\u0622\u062e\u0631\u06cc\u0646 \u0628\u0627\u0632\u062f\u06cc\u062f</th><th>\u0648\u0636\u0639\u06cc\u062a</th><th></th></tr></thead>\n      <tbody id=\"devBody\"></tbody></table><div class=\"msg\" id=\"devMsg\"></div></div>\n  </div>\n  <div id=\"p-ops\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</h2><div id=\"opsList\"></div></div>\n    <div class=\"card\"><h2>\u0627\u0641\u0632\u0648\u062f\u0646 / \u0648\u06cc\u0631\u0627\u06cc\u0634 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><input id=\"opId\" dir=\"ltr\" placeholder=\"id (\u0645\u062b\u0644: rtl)\"><input id=\"opFa\" placeholder=\"\u0646\u0627\u0645 \u0641\u0627\u0631\u0633\u06cc\"></div>\n      <div class=\"row\"><input id=\"opSort\" type=\"number\" placeholder=\"\u062a\u0631\u062a\u06cc\u0628\"><button class=\"fit\" onclick=\"saveOp()\">\u0630\u062e\u06cc\u0631\u0647</button></div>\n      <div class=\"msg\" id=\"opsMsg\"></div>\n    </div>\n  </div>\n</div>\n</main>\n<script>\nlet TOK = localStorage.getItem('zm_admin') || '';\nasync function api(path, opt={}) {\n  const r = await fetch(path, {...opt, headers: {'x-admin-token': TOK, 'Content-Type': 'application/json', ...(opt.headers||{})}});\n  if (r.status === 401) throw new Error('\u062a\u0648\u06a9\u0646 \u0627\u0634\u062a\u0628\u0627\u0647 \u0627\u0633\u062a');\n  const t = await r.text();\n  try { return JSON.parse(t); } catch { return {raw: t}; }\n}\nfunction msg(id, t, ok) { const e = document.getElementById(id); e.textContent = t; e.className = 'msg' + (ok===true?' ok':ok===false?' err':''); }\nasync function login() {\n  TOK = document.getElementById('tokenIn').value.trim();\n  if (!TOK) return;\n  try {\n    await api('/admin/stats');\n    localStorage.setItem('zm_admin', TOK);\n    showApp();\n  } catch(e) { msg('loginMsg', e.message, false); }\n}\nfunction logout() { localStorage.removeItem('zm_admin'); TOK=''; location.reload(); }\nfunction showApp() {\n  document.getElementById('login').classList.add('hidden');\n  document.getElementById('app').classList.remove('hidden');\n  document.getElementById('logoutBtn').classList.remove('hidden');\n  loadDash();\n}\nfunction tab(n) {\n  for (const t of ['dash','add','sub','ops','dev']) {\n    document.getElementById('p-'+t).classList.toggle('hidden', t!==n);\n    document.getElementById('t-'+t).classList.toggle('on', t===n);\n  }\n  if (n==='dash') { loadDash(); renderInsights(); renderCfgTable(); }\n  if (n==='ops') loadOps();\n  if (n==='dev') loadDevs();\n  if (n==='sub') loadSrcs();\n}\nfunction scoreCls(s){ return s>=0.6?'s-hi':s>=0.35?'s-mid':'s-lo'; }\n// ── dashboard: operator picker + stat cards + config table ──────────────\n// state.op     : '' = all operators, otherwise an operator id\n// state.filter : all | proven | untested | dead\n// state.sort   : score | median | served | runs | last_seen\nlet OP_PICK = '';\nlet CFG_FILTER = 'all';\nlet CFG_SORT = 'score';\nlet CFG_DIR = 'desc';\nlet CFG_Q = '';\n\nfunction renderInsights() {\n  var box = document.getElementById('insightCards');\n  var sel = document.getElementById('opPick');\n  var pathBox = document.getElementById('pathBox');\n  if (!box) return;\n  api('/admin/insights' + (OP_PICK ? '?op=' + OP_PICK : '')).then(function (d) {\n    var h = '';\n    h += '<div class=\"stat\"><b>' + d.total + '</b><span>کانفیگ فعال</span></div>';\n    h += '<div class=\"stat\"><b>' + d.proven + '</b><span>تست‌شده</span></div>';\n    var healthyCls = d.proven === 0 ? '' : (d.healthy / d.proven >= 0.5 ? ' good' : (d.healthy / d.proven >= 0.2 ? ' warn' : ' bad'));\n    h += '<div class=\"stat' + healthyCls + '\"><b>' + d.healthy + '</b><span>سالم (امتیاز≥۰.۵)</span></div>';\n    h += '<div class=\"stat warn\"><b>' + d.weak + '</b><span>ضعیف (۰.۱۵-۰.۵)</span></div>';\n    h += '<div class=\"stat\"><b>' + d.untested + '</b><span>تست‌نشده</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.avg_score === null ? '—' : d.avg_score) + '</b><span>میانگین امتیاز</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.avg_median_ms === null ? '—' : d.avg_median_ms) + '</b><span>میانه پینگ (ms)</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.worst_median_ms === null ? '—' : d.worst_median_ms) + '</b><span>بدترین پینگ</span></div>';\n    h += '<div class=\"stat\"><b>' + d.devices_24h + '</b><span>دستگاه ۲۴س</span></div>';\n    h += '<div class=\"stat\"><b>' + d.reports_24h + '</b><span>گزارش ۲۴س</span></div>';\n    box.innerHTML = h;\n    // per-operator table (only meaningful in the global view)\n    var tbl = document.getElementById('opTable');\n    if (tbl) {\n      var t = '<table><thead><tr><th>اپراتور</th><th>فعال</th><th>سالم</th><th>تست‌نشده</th><th>دستگاه۲۴س</th><th></th></tr></thead><tbody>';\n      for (var i = 0; i < d.operators.length; i++) {\n        var o = d.operators[i];\n        t += '<tr><td>' + o.name_fa + '</td><td>' + o.live + '</td><td>' + o.proven +\n             '</td><td>' + o.untested + '</td><td>' + o.devices_24h + '</td>' +\n             '<td><button class=\"ghost fit\" onclick=\"pickOp(\\'' + o.id + '\\')\">انتخاب</button></td></tr>';\n      }\n      t += '</tbody></table>';\n      tbl.innerHTML = t;\n    }\n    if (pathBox) {\n      var p = '';\n      if (!d.paths_24h || !d.paths_24h.length) {\n        p = '<div class=\"msg\">هنوز مسیر ترافیکی ثبت نشده — گزارش‌ها با path_as_org می‌آیند.</div>';\n      } else {\n        for (var j = 0; j < d.paths_24h.length; j++) {\n          var r = d.paths_24h[j];\n          p += '<div class=\"stat\"><b>' + r.n + '</b><span>' + esc(r.org) + '</span></div>';\n        }\n      }\n      pathBox.innerHTML = p;\n    }\n  }).catch(function (e) { box.innerHTML = '<div class=\"msg\">' + e.message + '</div>'; });\n}\n\nfunction pickOp(id) { OP_PICK = (id === OP_PICK) ? '' : id; if (OP_PICK === '') OP_PICK = id === 'all' ? '' : id; refreshOpSelect(); renderInsights(); renderCfgTable(); }\n\nfunction refreshOpSelect() {\n  var sel = document.getElementById('opPick');\n  if (!sel) return;\n  if (!sel.dataset.filled) {\n    api('/admin/operators').then(function (d) {\n      var h = '<option value=\"\">همهٔ اپراتورها</option>';\n      for (var i = 0; i < d.operators.length; i++) {\n        h += '<option value=\"' + d.operators[i].id + '\">' + d.operators[i].name_fa + '</option>';\n      }\n      sel.innerHTML = h;\n      sel.dataset.filled = '1';\n      sel.value = OP_PICK;\n      sel.onchange = function () { OP_PICK = sel.value; renderInsights(); renderCfgTable(); };\n    });\n  } else {\n    sel.value = OP_PICK;\n  }\n}\n\nfunction fmtMs(v) { return (v === null || v === undefined) ? '—' : v + 'ms'; }\nfunction ago(ts) {\n  if (!ts) return '—';\n  var s = Math.floor((Date.now() - ts) / 1000);\n  if (s < 60) return s + 'ث';\n  if (s < 3600) return Math.floor(s / 60) + 'د';\n  if (s < 86400) return Math.floor(s / 3600) + 'س';\n  return Math.floor(s / 86400) + 'ر';\n}\n\nfunction cfgQuery() {\n  var q = '?filter=' + CFG_FILTER + '&sort=' + CFG_SORT + '&dir=' + CFG_DIR + '&limit=100';\n  if (OP_PICK) q += '&op=' + OP_PICK;\n  if (CFG_Q) q += '&q=' + encodeURIComponent(CFG_Q);\n  return q;\n}\n\nfunction renderCfgTable() {\n  var box = document.getElementById('cfgBox');\n  if (!box) return;\n  api('/admin/configs/list' + cfgQuery()).then(function (d) {\n    var head = '<div class=\"row\" style=\"margin-bottom:8px\">' +\n      '<input id=\"cfgQ\" dir=\"ltr\" placeholder=\"جست‌وجوی نشانی…\" value=\"' + esc(CFG_Q) + '\" style=\"flex:1;margin:0\">' +\n      '<select id=\"cfgF\" class=\"fit\" style=\"max-width:120px\">' +\n        ['all:همه', 'proven:سالمِ تست‌شده', 'untested:تست‌نشده', 'dead:مرده', 'live:سالم و تازه']\n          .map(function (o) { var p = o.split(':'); return '<option value=\"' + p[0] + '\"' + (CFG_FILTER === p[0] ? ' selected' : '') + '>' + p[1] + '</option>'; }).join('') +\n      '</select>' +\n      '<select id=\"cfgS\" class=\"fit\" style=\"max-width:130px\">' +\n        [['score', 'امتیاز'], ['median', 'پینگ'], ['runs', 'تعداد اجرا'], ['served', 'تعداد سرو'], ['last_seen', 'آخرین سرو']]\n          .map(function (o) { return '<option value=\"' + o[0] + '\"' + (CFG_SORT === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +\n      '</select>' +\n      '<button class=\"ghost fit\" onclick=\"toggleDir()\">' + (CFG_DIR === 'desc' ? '▼' : '▲') + '</button>' +\n      '</div>';\n    var t = '<table><thead><tr><th>سورس</th><th>پروتکل</th><th>امتیاز</th><th>پینگ</th><th>اجرا</th><th>دستگاه</th><th>سرو</th><th>وضعیت</th></tr></thead><tbody>';\n    for (var i = 0; i < d.rows.length; i++) {\n      var r = d.rows[i];\n      var tag = (r.stale || r.archived) ? '❌ مرده' : (r.score > 0.15 ? '✅ سالم' : '🧪 تست‌نشده');\n      var sc = (r.score === null || r.score === undefined) ? '—' : r.score;\n      t += '<tr>' +\n        '<td>' + esc(r.source) + '</td><td>' + esc(r.protocol || '—') + '</td>' +\n        '<td>' + sc + '</td><td>' + fmtMs(r.median_ms) + '</td>' +\n        '<td>' + (r.ok || 0) + '/' + (r.fail || 0) + '</td>' +\n        '<td>' + (r.devices === null ? '—' : r.devices) + '</td>' +\n        '<td>' + r.served_count + ' · ' + ago(r.last_seen) + '</td>' +\n        '<td>' + tag + '</td></tr>';\n    }\n    t += '</tbody></table>';\n    t += '<div class=\"msg\">' + d.matched + ' مورد یافت شد' + (OP_PICK ? ' برای «' + opName(OP_PICK) + '»' : '') + '</div>';\n    box.innerHTML = head + t;\n    var f = document.getElementById('cfgF'); if (f) f.onchange = function () { CFG_FILTER = f.value; renderCfgTable(); };\n    var s = document.getElementById('cfgS'); if (s) s.onchange = function () { CFG_SORT = s.value; renderCfgTable(); };\n    var qi = document.getElementById('cfgQ');\n    if (qi) qi.oninput = function () { CFG_Q = qi.value; clearTimeout(qi._t); qi._t = setTimeout(renderCfgTable, 350); };\n  }).catch(function (e) { box.innerHTML = '<div class=\"msg\">' + e.message + '</div>'; });\n}\n\nfunction toggleDir() { CFG_DIR = CFG_DIR === 'desc' ? 'asc' : 'desc'; renderCfgTable(); }\n\nfunction opName(id) {\n  var sel = document.getElementById('opPick');\n  if (sel && sel.options) {\n    for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === id) return sel.options[i].text;\n  }\n  return id;\n}\n\nfunction esc(s) {\n  return String(s === null || s === undefined ? '' : s)\n    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}async function loadDash() {\n  try {\n    const [stats, ops] = await Promise.all([api('/admin/stats'), api('/admin/operators')]);\n    const g = document.getElementById('statsGrid');\n    let h = `<div class=\"stat\"><b>${stats.pool}</b><span>\u06a9\u0644 \u067e\u0648\u0644</span></div><div class=\"stat\"><b>${stats.devices}</b><span>\u062f\u0633\u062a\u06af\u0627\u0647</span></div>`;\n    h += `<div class=\"stat\"><b>${stats.disabled_configs||0}</b><span>غیرفعال</span></div>`;\n    for (const o of ops.operators) {\n      const c = (stats.healthy_by_operator||{})[o.id] || 0;\n      h += `<div class=\"stat\"><b>${c}</b><span>${o.name_fa}${o.enabled?'':' (\u062e\u0627\u0645\u0648\u0634)'}</span></div>`;\n    }\n    g.innerHTML = h;\n    refreshOpSelect();\n    renderInsights();\n    renderCfgTable();\n    const sel = document.getElementById('topOp');\n    sel.innerHTML = ops.operators.map(o=>`<option value=\"${o.id}\">${o.name_fa}</option>`).join('');\n    loadTop();\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function loadResetOps() {\n  try {\n    const d = await api('/admin/operators');\n    var h = '';\n    for (var k = 0; k < d.operators.length; k++) { h += '<option value=\"' + d.operators[k].id + '\">' + d.operators[k].name_fa + '</option>'; }\n    document.getElementById('resetOp').innerHTML = h;\n  } catch(e) {}\n}\nasync function resetOpCrowd() {\n  const op = document.getElementById('resetOp').value;\n  if (!op || !confirm('ریست آمار «'+op+'»؟ (reports+stats پاک می‌شود)')) return;\n  try {\n    const d = await api('/admin/crowd/reset', {method:'POST', body: JSON.stringify({operator: op})});\n    msg('resetMsg', ('✅ '+d.deleted_reports+' reports, '+d.cleared_stats+' stats (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\nasync function nukeConfigs() {\n  const w = prompt('⚠️ آخرین chance: همه کانفیگ‌ها، آمار و گزارش‌ها پاک می‌شود.\\nبرای تایید کلمه زیر را بنویسید:\\n\\nDELETE ALL', '');\n  if (!w || w.trim() !== 'DELETE ALL') { msg('resetMsg', 'لغو شد (کلمه تایید مطابقت نداشت).', false); return; }\n  if (!confirm('⚠️ مطمئنی؟ پول خالی می‌شود تا رفرش بعدی ساب‌ها.')) return;\n  msg('resetMsg', 'در حال پاک‌سازی…');\n  try {\n    const d = await api('/admin/configs/nuke', {method:'POST', body: JSON.stringify({confirm:'DELETE ALL'})});\n    msg('resetMsg', ('🧨 ' + d.deleted_configs + ' کانفیگ، ' + d.cleared_stats + ' آمار، ' + d.deleted_reports + ' گزارش حذف شد (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\nasync function resetAllCrowd() {\n  if (!confirm('ریست کل crowd؟ (همه reports+stats پاک می‌شود!)')) return;\n  if (!confirm('مطمئنی؟ این عمل قابل بازگشت نیست.')) return;\n  try {\n    const d = await api('/admin/crowd/reset', {method:'POST', body: JSON.stringify({})});\n    msg('resetMsg', ('✅ '+d.deleted_reports+' reports, '+d.cleared_stats+' stats (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\n\nasync function loadTop() {\n  try { loadResetOps(); } catch(e) {}\n  const op = document.getElementById('topOp').value || 'general';\n  try {\n    const d = await api('/admin/configs/top?op='+encodeURIComponent(op)+'&limit=50');\n    const tb = document.getElementById('topBody');\n    if (!d.configs.length) { tb.innerHTML = '<tr><td colspan=5 style=\"color:var(--mut)\">\u0647\u0646\u0648\u0632 \u0631\u06cc\u067e\u0648\u0631\u062a\u06cc \u0628\u0631\u0627\u06cc \u0627\u06cc\u0646 \u0627\u067e\u0631\u0627\u062a\u0648\u0631 \u0646\u06cc\u0633\u062a</td></tr>'; return; }\n    tb.innerHTML = d.configs.map(c=>`<tr><td><span class=\"score ${scoreCls(c.score)}\">${c.score.toFixed(2)}</span></td><td><span class=\"pill\">${c.protocol}</span></td><td>${c.success}/${c.fail}</td><td>${c.avg_delay}ms</td><td><button class=\"danger\" onclick=\"disCfg('${c.hash}')\">\u062d\u0630\u0641</button></td></tr>`).join('');\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function disCfg(hash) {\n  if (!confirm('\u0627\u06cc\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af \u0645\u062e\u0641\u06cc \u0634\u0648\u062f\u061f')) return;\n  await api('/admin/configs/disable', {method:'POST', body: JSON.stringify({hash})});\n  loadTop(); loadDash();\n}\nasync function addLinks() {\n  const t = document.getElementById('linksIn').value.trim();\n  if (!t) return;\n  msg('addMsg', '\u062f\u0631 \u062d\u0627\u0644 \u0627\u0631\u0633\u0627\u0644\u2026');\n  try {\n    const d = await api('/admin/configs/add', {method:'POST', body: JSON.stringify({text: t})});\n    msg('addMsg', `\u2705 ${d.added} \u06a9\u0627\u0646\u0641\u06cc\u06af \u0627\u0636\u0627\u0641\u0647 \u0634\u062f`, true);\n    document.getElementById('linksIn').value='';\n    loadDash();\n  } catch(e) { msg('addMsg', e.message, false); }\n}\nasync function addSource() {\n  const url = document.getElementById('subUrl').value.trim();\n  if (!url) return;\n  const protocol = document.getElementById('subProto').value.trim();\n  try {\n    await api('/admin/sources/add', {method:'POST', body: JSON.stringify({url, protocol})});\n    msg('subMsg', '\u2705 \u062b\u0628\u062a \u0634\u062f \u2014 \u062d\u0627\u0644\u0627 \u00ab\u067e\u0648\u0644\u00bb \u0631\u0627 \u0628\u0632\u0646', true);\n    document.getElementById('subUrl').value='';\n    loadSrcs();\n  } catch(e) { msg('subMsg', e.message, false); }\n}\nasync function loadSettings() {\n  try {\n    var s = await api('/admin/settings');\n    document.getElementById('setQuota').value = Math.round(s.quota_bytes / 1073741824);\n    document.getElementById('setPeriod').value = s.period_days;\n    msg('setMsg', 'defaults for new devices: GB / days', null);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function saveSettings() {\n  var q = parseFloat(document.getElementById('setQuota').value);\n  var p = parseInt(document.getElementById('setPeriod').value, 10);\n  try {\n    await api('/admin/settings', {method:'POST', body: JSON.stringify({quota_bytes: Math.round(q * 1073741824), period_days: p})});\n    msg('setMsg', 'saved', true);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function setQuota(id) {\n  var q = prompt('quota GB for this device (empty = global default):');\n  if (q === null) return;\n  var qb = q.trim() === '' ? null : Math.round(parseFloat(q) * 1073741824);\n  if (qb !== null && !(qb > 0)) return;\n  await api('/admin/devices/quota', {method:'POST', body: JSON.stringify({device_id: id, quota_bytes: qb})});\n  loadDevs();\n}\nasync function resetUsage(id) {\n  if (!confirm('restart cycle for this device now?')) return;\n  await api('/admin/devices/reset-usage', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function loadSrcs() {\n  try {\n    var d = await api('/admin/sources');\n    var el = document.getElementById('srcList');\n    if (!d.sources.length) { el.innerHTML = 'none'; return; }\n    var h = '';\n    for (var i = 0; i < d.sources.length; i++) {\n      var s = d.sources[i];\n      var short = String(s.url).length > 48 ? String(s.url).slice(0, 48) + '...' : s.url;\n      h += '<div class=oprow><div class=nm>' + short + ' <small>' + s.id + ' | ' + (s.protocol || 'auto') + ' | got ' + (s.last_count || 0) + '</small></div>';\n      h += '<button data-s=' + (s.enabled ? 'off' : 'on') + ' data-id=' + s.id + '>' + (s.enabled ? 'ON' : 'OFF') + '</button> ';\n      h += '<button data-a=pull data-id=' + s.id + '>\u27f3</button> ' + '<button data-a=edit data-id=' + s.id + '>\u270e</button> ' + '<button data-s=del data-id=' + s.id + '>X</button></div>';\n    }\n    el.innerHTML = h;\n    var btns = el.querySelectorAll('button[data-s],button[data-a]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(x) {\n        var act = x.getAttribute('data-s') || x.getAttribute('data-a');\n        var sid = x.getAttribute('data-id');\n        x.addEventListener('click', function() {\n          if (act === 'del') delSrc(sid);\n          else if (act === 'pull') pullSrc(sid);\n          else if (act === 'edit') editSrc(sid);\n          else toggleSrc(sid, act === 'on');\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function pullSrc(id) {\n  msg('refMsg', 'در حال پول…');\n  try {\n    const d = await api('/admin/sources/refresh?id='+id, {method:'POST'});\n    const r = (d.sources||[])[0];\n    msg('refMsg', r && r.count ? ('✅ ساب '+r.id+': '+r.count.imported+'/'+r.count.total) : ('⚠️ '+(r?r.error:'?')), !!(r && r.count));\n    loadSrcs();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function editSrc(id) {\n  try {\n    const all = await api('/admin/sources');\n    const cur = (all.sources||[]).find(x=>String(x.id)===String(id));\n    if (!cur) return;\n    const url = prompt('آدرس جدید ساب:', cur.url);\n    if (!url || url.trim() === cur.url) return;\n    await api('/admin/sources/update', {method:'POST', body: JSON.stringify({id: parseInt(id, 10), url: url.trim()})});\n    loadSrcs();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\n\nasync function toggleSrc(id, en) {\n  await api('/admin/sources/toggle', {method:'POST', body: JSON.stringify({id: parseInt(id, 10), enabled: en})});\n  loadSrcs();\n}\nasync function delSrc(id) {\n  if (!confirm('remove this source? (its configs stay)')) return;\n  await api('/admin/sources/delete', {method:'POST', body: JSON.stringify({id: parseInt(id, 10)})});\n  loadSrcs();\n}\nasync function refreshAll() {\n  msg('refMsg', '\u062f\u0631 \u062d\u0627\u0644 \u067e\u0648\u0644\u2026 (\u06a9\u0645\u06cc \u0637\u0648\u0644 \u0645\u06cc\u200c\u06a9\u0634\u062f)');\n  try {\n    const d = await api('/admin/sources/refresh', {method:'POST'});\n    msg('refMsg', '\u2705 ' + d.sources.map(s=>`\u0633\u0627\u0628 ${s.id}: ${s.count? s.count.imported+'/'+s.count.total : s.error}`).join(' | '), true);\n    loadDash();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function loadOps() {\n  try {\n    const d = await api('/admin/operators');\n    document.getElementById('opsList').innerHTML = d.operators.map(o=>\n      `<div class=\"oprow\"><div class=\"nm\">${o.name_fa} <small>${o.id} \u2022 \u062a\u0631\u062a\u06cc\u0628 ${o.sort}</small></div>\n       <button class=\"ghost fit\" onclick=\"toggleOp('${o.id}',${o.enabled?0:1})\">${o.enabled?'\u062e\u0627\u0645\u0648\u0634':'\u0631\u0648\u0634\u0646'}</button></div>`).join('');\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function toggleOp(id, en) {\n  await api('/admin/operators', {method:'POST', body: JSON.stringify({id, enabled: !!en})});\n  loadOps(); loadDash();\n}\nasync function saveOp() {\n  const id = document.getElementById('opId').value.trim().toLowerCase();\n  const name_fa = document.getElementById('opFa').value.trim();\n  const sort = parseInt(document.getElementById('opSort').value, 10);\n  if (!id) { msg('opsMsg', 'id \u0644\u0627\u0632\u0645 \u0627\u0633\u062a', false); return; }\n  const body = {id};\n  if (name_fa) body.name_fa = name_fa;\n  if (!isNaN(sort)) body.sort = sort;\n  try {\n    const d = await api('/admin/operators', {method:'POST', body: JSON.stringify(body)});\n    msg('opsMsg', `\u2705 \u0630\u062e\u06cc\u0631\u0647 \u0634\u062f: ${d.operator.name_fa}`, true);\n    loadOps();\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function loadDevs() {\n  try {\n    var d = await api('/admin/devices');\n    var tb = document.getElementById('devBody');\n    if (!d.devices.length) { tb.innerHTML = '<tr><td colspan=10>none</td></tr>'; return; }\n    var h = '';\n    for (var i = 0; i < d.devices.length; i++) {\n      var v = d.devices[i];\n      var id = String(v.device_id);\n      var sh = id.length > 24 ? id.slice(0, 24) + '...' : id;\n      var when = v.last_seen ? new Date(v.last_seen).toLocaleString() : '';\n      var b1 = v.blocked ? 'unblock' : 'block';\n      var i1 = v.blocked ? '&#9654;' : '&#10074;&#10074;';\n      h += '<tr><td>' + sh + '</td><td>' + (v.phone_model || '') + '</td><td>' + (v.operator || '') + '</td><td>' + (v.app_version || '') + '</td><td>' + when + '</td><td>' + (v.blocked ? 'paused' : 'active') + '</td><td>';\n      h += '<button data-a=' + b1 + ' data-id=' + id + '>' + i1 + '</button> ';\n      h += '<button data-a=del data-id=' + id + '>&#128465;</button>';\n      h += '</td></tr>';\n    }\n    tb.innerHTML = h;\n    var btns = tb.querySelectorAll('button[data-a]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(el) {\n        var act = el.getAttribute('data-a');\n        var did = el.getAttribute('data-id');\n        el.addEventListener('click', function() {\n          if (act === 'block') blockDev(did);\n          else if (act === 'unblock') unblockDev(did);\n          else if (act === 'del') delDev(did);\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('devMsg', e.message, false); }\n}\nasync function blockDev(id) {\n  if (!confirm('pause this device? (cuts configs, reports, usage)')) return;\n  await api('/admin/devices/block', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function unblockDev(id) {\n  await api('/admin/devices/unblock', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function delDev(id) {\n  if (!confirm('delete this device data? (does NOT block it)')) return;\n  await api('/admin/devices/delete', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nif (TOK) { document.getElementById('tokenIn').value = TOK; login(); }\n</script>\n</body>\n</html>\n";
+const ADMIN_HTML = "<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>\u067e\u0646\u0644 \u0645\u062f\u06cc\u0631\u06cc\u062a ZenMax</title>\n<style>\n:root{--bg:#0f141b;--card:#1a2230;--line:#2a3648;--txt:#e8eef5;--mut:#93a1b5;--acc:#4da3ff;--ok:#3ecf6f;--bad:#ff6b6b}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:Tahoma,sans-serif;font-size:15px}\nheader{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;gap:8px;align-items:center;z-index:5}\nheader h1{font-size:17px;margin:0;flex:1}\nmain{padding:12px;max-width:860px;margin:0 auto}\n.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}\n.card h2{font-size:15px;margin:0 0 10px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}\n.stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}\n.stat b{font-size:20px;display:block}.stat span{font-size:12px;color:var(--mut)}\ntable{width:100%;border-collapse:collapse;font-size:13px}\nth,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}\nth{color:var(--mut);font-weight:normal}\ninput,textarea,select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:10px;font-family:inherit;font-size:14px;margin-bottom:8px}\ntextarea{min-height:120px;direction:ltr;text-align:left}\nbutton{background:var(--acc);border:0;color:#04121f;font-weight:bold;border-radius:8px;padding:10px 16px;font-family:inherit;font-size:14px;cursor:pointer}\nbutton.ghost{background:none;border:1px solid var(--line);color:var(--txt)}\nbutton.danger{background:none;border:1px solid var(--bad);color:var(--bad)}\nbutton:disabled{opacity:.5}\n.row{display:flex;gap:8px;align-items:center}\n.row>*{flex:1}.row .fit{flex:0 0 auto}\n.tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto}\n.tabs button{white-space:nowrap}\n.tabs button.on{background:var(--acc)}\n.score{display:inline-block;min-width:44px;text-align:center;border-radius:6px;padding:2px 6px;font-weight:bold}\n.s-hi{background:#123f24;color:var(--ok)}.s-mid{background:#3f3412;color:#ffd84d}.s-lo{background:#3f1212;color:var(--bad)}\n.pill{font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:20px;padding:2px 8px;color:var(--mut)}\n#login{max-width:420px;margin:60px auto}\n.hidden{display:none!important}\n.msg{font-size:13px;color:var(--mut);margin-top:8px;min-height:18px}\n.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}\n.oprow{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}\n.oprow .nm{flex:1}.oprow small{color:var(--mut)}\n</style>\n</head>\n<body>\n<header><h1>\ud83d\udee0 \u067e\u0646\u0644 ZenMax</h1><button id=\"logoutBtn\" class=\"ghost fit hidden\" onclick=\"logout()\">\u062e\u0631\u0648\u062c</button></header>\n<main>\n<div id=\"login\" class=\"card\">\n  <h2>\u0648\u0631\u0648\u062f \u0645\u062f\u06cc\u0631</h2>\n  <input id=\"tokenIn\" type=\"password\" placeholder=\"\u062a\u0648\u06a9\u0646 \u0627\u062f\u0645\u06cc\u0646 (x-admin-token)\">\n  <button onclick=\"login()\">\u0648\u0631\u0648\u062f</button>\n  <div id=\"loginMsg\" class=\"msg\"></div>\n</div>\n<div id=\"app\" class=\"hidden\">\n  <div class=\"tabs\">\n    <button id=\"t-dash\" class=\"on\" onclick=\"tab('dash')\">\ud83d\udcca \u062f\u0627\u0634\u0628\u0648\u0631\u062f</button>\n    <button id=\"t-add\" onclick=\"tab('add')\">\u2795 \u0627\u0641\u0632\u0648\u062f\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af</button>\n    <button id=\"t-sub\" onclick=\"tab('sub')\">\ud83d\udd17 \u0633\u0627\u0628\u200c\u0647\u0627</button>\n    <button id=\"t-dev\" onclick=\"tab('dev')\">\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</button>\n    <button id=\"t-ops\" onclick=\"tab('ops')\">\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</button>\n  </div>\n\n  <div id=\"p-dash\">\n    <div class=\"card\"><h2>تحلیل اپراتورها</h2>\n  <div class=\"row\"><select id=\"opPick\" class=\"fit\" style=\"max-width:200px\"></select>\n    <button class=\"ghost fit\" onclick=\"pickOp('')\">همه</button></div>\n  <div class=\"grid\" id=\"insightCards\" style=\"margin-top:10px\"></div>\n  <div id=\"opTable\" style=\"margin-top:10px\"></div>\n</div>\n<div class=\"card\"><h2>مسیر واقعی ترافیک (۲۴ ساعت)</h2>\n  <p class=\"msg\">اپراتور یعنی سیم‌کارت؛ این یعنی بِت‌ها واقعاً از کدام شبکه رد شدند.</p>\n  <div class=\"grid\" id=\"pathBox\"></div>\n</div>\n<div class=\"card\"><h2>کانفیگ‌ها</h2>\n  <div id=\"cfgBox\"></div>\n</div>\n    <div class=\"card\"><h2>\u0648\u0636\u0639\u06cc\u062a \u06a9\u0644\u06cc</h2><div class=\"grid\" id=\"statsGrid\"></div><div class=\"msg\" id=\"dashMsg\"></div>\n    <div class=\"card\"><h2>🧨 ریست crowd</h2>\n  <div class=\"row\"><select id=\"resetOp\" class=\"fit\" style=\"max-width:180px\"></select>\n  <button class=\"danger fit\" onclick=\"resetOpCrowd()\">ریست اپراتور</button>\n  <button class=\"danger\" onclick=\"resetAllCrowd()\">ریست کل</button>\n  <button class=\"danger\" onclick=\"nukeConfigs()\">🧨 حذف همه کانفیگ‌ها</button></div>\n  <div class=\"msg\" id=\"resetMsg\"></div></div>\n</div>\n    <div class=\"card\"><h2>\u0628\u0631\u062a\u0631\u06cc\u0646\u200c\u0647\u0627\u06cc \u0647\u0631 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><select id=\"topOp\" class=\"fit\" style=\"max-width:180px\"></select>\n      <button class=\"ghost fit\" onclick=\"loadTop()\">\u0646\u0645\u0627\u06cc\u0634</button></div>\n      <table><thead><tr><th>\u0627\u0645\u062a\u06cc\u0627\u0632</th><th>\u067e\u0631\u0648\u062a\u06a9\u0644</th><th>\u2705/\u274c</th><th>\u067e\u06cc\u0646\u06af</th><th></th></tr></thead>\n      <tbody id=\"topBody\"></tbody></table>\n    </div>\n  </div>\n\n  <div id=\"p-add\" class=\"hidden\">\n    <div class=\"card\"><h2>\u2795 \u062a\u06a9\u06cc / \u06af\u0631\u0648\u0647\u06cc (\u0644\u06cc\u0646\u06a9 \u0645\u0633\u062a\u0642\u06cc\u0645)</h2>\n      <textarea id=\"linksIn\" placeholder=\"vless://...&#10;ss://...&#10;(\u0647\u0631 \u062e\u0637 \u06cc\u06a9 \u0644\u06cc\u0646\u06a9\u060c \u06cc\u0627 \u0645\u062a\u0646 \u0633\u0627\u0628 base64)\"></textarea>\n      <button onclick=\"addLinks()\">\u0627\u0641\u0632\u0648\u062f\u0646</button><div class=\"msg\" id=\"addMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-sub\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udd17 \u062b\u0628\u062a \u0633\u0627\u0628 \u062c\u062f\u06cc\u062f</h2>\n      <input id=\"subUrl\" dir=\"ltr\" placeholder=\"https://... (vless.txt / ss.txt / ...) \">\n      <div class=\"row\"><input id=\"subProto\" dir=\"ltr\" placeholder=\"protocol hint (\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc: vless/ss/...)\"><button class=\"fit\" onclick=\"addSource()\">\u062b\u0628\u062a</button></div>\n      <div class=\"msg\" id=\"subMsg\"></div>\n    </div>\n    <div class=\"card\"><h2>\u0633\u0627\u0628\u200c\u0647\u0627\u06cc \u062b\u0628\u062a\u200c\u0634\u062f\u0647</h2><div id=\"srcList\"></div>\n      <div class=\"row\" style=\"margin-top:8px\"><button class=\"ghost\" onclick=\"refreshAll()\">\ud83d\udd04 \u067e\u0648\u0644 \u0647\u0645\u0647 (\u062a\u06a9\u0647\u200c\u062a\u06a9\u0647)</button></div>\n      <div class=\"msg\" id=\"refMsg\"></div>\n    </div>\n  </div>\n\n  <div id=\"p-dev\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udcf1 \u062f\u0633\u062a\u06af\u0627\u0647\u200c\u0647\u0627</h2><div class=\"row\"><button class=\"ghost fit\" onclick=\"loadDevs()\">\ud83d\udd04</button></div>\n      <table><thead><tr><th>\u062f\u0633\u062a\u06af\u0627\u0647</th><th>model</th><th>\u0645\u0635\u0631\u0641</th><th>\u0633\u0647\u0645\u06cc\u0647</th><th>\u0631\u0648\u0632</th><th>\u0627\u067e\u0631\u0627\u062a\u0648\u0631</th><th>\u0646\u0633\u062e\u0647</th><th>\u0622\u062e\u0631\u06cc\u0646 \u0628\u0627\u0632\u062f\u06cc\u062f</th><th>\u0648\u0636\u0639\u06cc\u062a</th><th></th></tr></thead>\n      <tbody id=\"devBody\"></tbody></table><div class=\"msg\" id=\"devMsg\"></div></div>\n  </div>\n  <div id=\"p-ops\" class=\"hidden\">\n    <div class=\"card\"><h2>\ud83d\udce1 \u0627\u067e\u0631\u0627\u062a\u0648\u0631\u0647\u0627</h2><div id=\"opsList\"></div></div>\n    <div class=\"card\"><h2>\u0627\u0641\u0632\u0648\u062f\u0646 / \u0648\u06cc\u0631\u0627\u06cc\u0634 \u0627\u067e\u0631\u0627\u062a\u0648\u0631</h2>\n      <div class=\"row\"><input id=\"opId\" dir=\"ltr\" placeholder=\"id (\u0645\u062b\u0644: rtl)\"><input id=\"opFa\" placeholder=\"\u0646\u0627\u0645 \u0641\u0627\u0631\u0633\u06cc\"></div>\n      <div class=\"row\"><input id=\"opSort\" type=\"number\" placeholder=\"\u062a\u0631\u062a\u06cc\u0628\"><button class=\"fit\" onclick=\"saveOp()\">\u0630\u062e\u06cc\u0631\u0647</button></div>\n      <div class=\"msg\" id=\"opsMsg\"></div>\n    </div>\n  </div>\n</div>\n</main>\n<script>\nlet TOK = localStorage.getItem('zm_admin') || '';\nasync function api(path, opt={}) {\n  const r = await fetch(path, {...opt, headers: {'x-admin-token': TOK, 'Content-Type': 'application/json', ...(opt.headers||{})}});\n  if (r.status === 401) throw new Error('\u062a\u0648\u06a9\u0646 \u0627\u0634\u062a\u0628\u0627\u0647 \u0627\u0633\u062a');\n  const t = await r.text();\n  try { return JSON.parse(t); } catch { return {raw: t}; }\n}\nfunction msg(id, t, ok) { const e = document.getElementById(id); e.textContent = t; e.className = 'msg' + (ok===true?' ok':ok===false?' err':''); }\nasync function login() {\n  TOK = document.getElementById('tokenIn').value.trim();\n  if (!TOK) return;\n  try {\n    await api('/admin/stats');\n    localStorage.setItem('zm_admin', TOK);\n    showApp();\n  } catch(e) { msg('loginMsg', e.message, false); }\n}\nfunction logout() { localStorage.removeItem('zm_admin'); TOK=''; location.reload(); }\nfunction showApp() {\n  document.getElementById('login').classList.add('hidden');\n  document.getElementById('app').classList.remove('hidden');\n  document.getElementById('logoutBtn').classList.remove('hidden');\n  loadDash();\n}\nfunction tab(n) {\n  for (const t of ['dash','add','sub','ops','dev']) {\n    document.getElementById('p-'+t).classList.toggle('hidden', t!==n);\n    document.getElementById('t-'+t).classList.toggle('on', t===n);\n  }\n  if (n==='dash') { loadDash(); renderInsights(); renderCfgTable(); }\n  if (n==='ops') loadOps();\n  if (n==='dev') loadDevs();\n  if (n==='sub') loadSrcs();\n}\nfunction scoreCls(s){ return s>=0.6?'s-hi':s>=0.35?'s-mid':'s-lo'; }\n// ── dashboard: operator picker + stat cards + config table ──────────────\n// state.op     : '' = all operators, otherwise an operator id\n// state.filter : all | proven | untested | dead\n// state.sort   : score | median | served | runs | last_seen\nlet OP_PICK = '';\nlet CFG_FILTER = 'all';\nlet CFG_SORT = 'score';\nlet CFG_DIR = 'desc';\nlet CFG_Q = '';\n\nfunction renderInsights() {\n  var box = document.getElementById('insightCards');\n  var sel = document.getElementById('opPick');\n  var pathBox = document.getElementById('pathBox');\n  if (!box) return;\n  api('/admin/insights' + (OP_PICK ? '?op=' + OP_PICK : '')).then(function (d) {\n    var h = '';\n    h += '<div class=\"stat\"><b>' + d.total + '</b><span>کانفیگ فعال</span></div>';\n    h += '<div class=\"stat\"><b>' + d.proven + '</b><span>تست‌شده</span></div>';\n    var healthyCls = d.proven === 0 ? '' : (d.healthy / d.proven >= 0.5 ? ' good' : (d.healthy / d.proven >= 0.2 ? ' warn' : ' bad'));\n    h += '<div class=\"stat' + healthyCls + '\"><b>' + d.healthy + '</b><span>سالم (امتیاز≥۰.۵)</span></div>';\n    h += '<div class=\"stat warn\"><b>' + d.weak + '</b><span>ضعیف (۰.۱۵-۰.۵)</span></div>';\n    if (d.dead_for_op !== null && d.dead_for_op !== undefined) { h += '<div class=\"stat\"><b>' + d.dead_for_op + '</b><span>مرده (این اپراتور)</span></div>'; }\n    h += '<div class=\"stat\"><b>' + d.untested + '</b><span>تست‌نشده</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.avg_score === null ? '—' : d.avg_score) + '</b><span>میانگین امتیاز</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.avg_median_ms === null ? '—' : d.avg_median_ms) + '</b><span>میانه پینگ (ms)</span></div>';\n    h += '<div class=\"stat\"><b>' + (d.worst_median_ms === null ? '—' : d.worst_median_ms) + '</b><span>بدترین پینگ</span></div>';\n    h += '<div class=\"stat\"><b>' + d.devices_24h + '</b><span>دستگاه ۲۴س</span></div>';\n    h += '<div class=\"stat\"><b>' + d.reports_24h + '</b><span>گزارش ۲۴س</span></div>';\n    box.innerHTML = h;\n    // per-operator table (only meaningful in the global view)\n    var tbl = document.getElementById('opTable');\n    if (tbl) {\n      var t = '<table><thead><tr><th>اپراتور</th><th>فعال</th><th>سالم</th><th>تست‌نشده</th><th>مرده</th><th>دستگاه۲۴س</th><th></th></tr></thead><tbody>';\n      for (var i = 0; i < d.operators.length; i++) {\n        var o = d.operators[i];\n        t += '<tr><td>' + o.name_fa + '</td><td>' + o.live + '</td><td>' + o.proven +\n             '</td><td>' + o.untested + '</td><td>' + (o.dead || 0) + '</td><td>' + o.devices_24h + '</td>' +\n             '<td><button class=\"ghost fit\" onclick=\"pickOp(\\'' + o.id + '\\')\">انتخاب</button></td></tr>';\n      }\n      t += '</tbody></table>';\n      tbl.innerHTML = t;\n    }\n    if (pathBox) {\n      var p = '';\n      if (!d.paths_24h || !d.paths_24h.length) {\n        p = '<div class=\"msg\">هنوز مسیر ترافیکی ثبت نشده — گزارش‌ها با path_as_org می‌آیند.</div>';\n      } else {\n        for (var j = 0; j < d.paths_24h.length; j++) {\n          var r = d.paths_24h[j];\n          p += '<div class=\"stat\"><b>' + r.n + '</b><span>' + esc(r.org) + '</span></div>';\n        }\n      }\n      pathBox.innerHTML = p;\n    }\n  }).catch(function (e) { box.innerHTML = '<div class=\"msg\">' + e.message + '</div>'; });\n}\n\nfunction pickOp(id) { OP_PICK = (id === OP_PICK) ? '' : id; if (OP_PICK === '') OP_PICK = id === 'all' ? '' : id; refreshOpSelect(); renderInsights(); renderCfgTable(); }\n\nfunction refreshOpSelect() {\n  var sel = document.getElementById('opPick');\n  if (!sel) return;\n  if (!sel.dataset.filled) {\n    api('/admin/operators').then(function (d) {\n      var h = '<option value=\"\">همهٔ اپراتورها</option>';\n      for (var i = 0; i < d.operators.length; i++) {\n        h += '<option value=\"' + d.operators[i].id + '\">' + d.operators[i].name_fa + '</option>';\n      }\n      sel.innerHTML = h;\n      sel.dataset.filled = '1';\n      sel.value = OP_PICK;\n      sel.onchange = function () { OP_PICK = sel.value; renderInsights(); renderCfgTable(); };\n    });\n  } else {\n    sel.value = OP_PICK;\n  }\n}\n\nfunction fmtMs(v) { return (v === null || v === undefined) ? '—' : v + 'ms'; }\nfunction ago(ts) {\n  if (!ts) return '—';\n  var s = Math.floor((Date.now() - ts) / 1000);\n  if (s < 60) return s + 'ث';\n  if (s < 3600) return Math.floor(s / 60) + 'د';\n  if (s < 86400) return Math.floor(s / 3600) + 'س';\n  return Math.floor(s / 86400) + 'ر';\n}\n\nfunction cfgQuery() {\n  var q = '?filter=' + CFG_FILTER + '&sort=' + CFG_SORT + '&dir=' + CFG_DIR + '&limit=100';\n  if (OP_PICK) q += '&op=' + OP_PICK;\n  if (CFG_Q) q += '&q=' + encodeURIComponent(CFG_Q);\n  return q;\n}\n\nfunction renderCfgTable() {\n  var box = document.getElementById('cfgBox');\n  if (!box) return;\n  api('/admin/configs/list' + cfgQuery()).then(function (d) {\n    var head = '<div class=\"row\" style=\"margin-bottom:8px\">' +\n      '<input id=\"cfgQ\" dir=\"ltr\" placeholder=\"جست‌وجوی نشانی…\" value=\"' + esc(CFG_Q) + '\" style=\"flex:1;margin:0\">' +\n      '<select id=\"cfgF\" class=\"fit\" style=\"max-width:120px\">' +\n        ['all:همه', 'proven:سالمِ تست‌شده', 'untested:تست‌نشده', 'dead:مرده', 'live:سالم و تازه']\n          .map(function (o) { var p = o.split(':'); return '<option value=\"' + p[0] + '\"' + (CFG_FILTER === p[0] ? ' selected' : '') + '>' + p[1] + '</option>'; }).join('') +\n      '</select>' +\n      '<select id=\"cfgS\" class=\"fit\" style=\"max-width:130px\">' +\n        [['score', 'امتیاز'], ['median', 'پینگ'], ['runs', 'تعداد اجرا'], ['served', 'تعداد سرو'], ['last_seen', 'آخرین سرو']]\n          .map(function (o) { return '<option value=\"' + o[0] + '\"' + (CFG_SORT === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +\n      '</select>' +\n      '<button class=\"ghost fit\" onclick=\"toggleDir()\">' + (CFG_DIR === 'desc' ? '▼' : '▲') + '</button>' +\n      '</div>';\n    var t = '<table><thead><tr><th>سورس</th><th>پروتکل</th><th>امتیاز</th><th>پینگ</th><th>اجرا</th><th>دستگاه</th><th>سرو</th><th>وضعیت</th></tr></thead><tbody>';\n    for (var i = 0; i < d.rows.length; i++) {\n      var r = d.rows[i];\n      var tag = (r.health === 'dead') ? '💀 مرده (این اپراتور)' : ((r.stale || r.archived) ? '❌ مرده' : (r.score > 0.15 ? '✅ سالم' : '🧪 تست‌نشده'));\n      var sc = (r.score === null || r.score === undefined) ? '—' : r.score;\n      t += '<tr>' +\n        '<td>' + esc(r.source) + '</td><td>' + esc(r.protocol || '—') + '</td>' +\n        '<td>' + sc + '</td><td>' + fmtMs(r.median_ms) + '</td>' +\n        '<td>' + (r.ok || 0) + '/' + (r.fail || 0) + '</td>' +\n        '<td>' + (r.devices === null ? '—' : r.devices) + '</td>' +\n        '<td>' + r.served_count + ' · ' + ago(r.last_seen) + '</td>' +\n        '<td>' + tag + '</td></tr>';\n    }\n    t += '</tbody></table>';\n    t += '<div class=\"msg\">' + d.matched + ' مورد یافت شد' + (OP_PICK ? ' برای «' + opName(OP_PICK) + '»' : '') + '</div>';\n    box.innerHTML = head + t;\n    var f = document.getElementById('cfgF'); if (f) f.onchange = function () { CFG_FILTER = f.value; renderCfgTable(); };\n    var s = document.getElementById('cfgS'); if (s) s.onchange = function () { CFG_SORT = s.value; renderCfgTable(); };\n    var qi = document.getElementById('cfgQ');\n    if (qi) qi.oninput = function () { CFG_Q = qi.value; clearTimeout(qi._t); qi._t = setTimeout(renderCfgTable, 350); };\n  }).catch(function (e) { box.innerHTML = '<div class=\"msg\">' + e.message + '</div>'; });\n}\n\nfunction toggleDir() { CFG_DIR = CFG_DIR === 'desc' ? 'asc' : 'desc'; renderCfgTable(); }\n\nfunction opName(id) {\n  var sel = document.getElementById('opPick');\n  if (sel && sel.options) {\n    for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === id) return sel.options[i].text;\n  }\n  return id;\n}\n\nfunction esc(s) {\n  return String(s === null || s === undefined ? '' : s)\n    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}async function loadDash() {\n  try {\n    const [stats, ops] = await Promise.all([api('/admin/stats'), api('/admin/operators')]);\n    const g = document.getElementById('statsGrid');\n    let h = `<div class=\"stat\"><b>${stats.pool}</b><span>\u06a9\u0644 \u067e\u0648\u0644</span></div><div class=\"stat\"><b>${stats.devices}</b><span>\u062f\u0633\u062a\u06af\u0627\u0647</span></div>`;\n    h += `<div class=\"stat\"><b>${stats.disabled_configs||0}</b><span>غیرفعال</span></div>`;\n    for (const o of ops.operators) {\n      const c = (stats.healthy_by_operator||{})[o.id] || 0;\n      h += `<div class=\"stat\"><b>${c}</b><span>${o.name_fa}${o.enabled?'':' (\u062e\u0627\u0645\u0648\u0634)'}</span></div>`;\n    }\n    g.innerHTML = h;\n    refreshOpSelect();\n    renderInsights();\n    renderCfgTable();\n    const sel = document.getElementById('topOp');\n    sel.innerHTML = ops.operators.map(o=>`<option value=\"${o.id}\">${o.name_fa}</option>`).join('');\n    loadTop();\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function loadResetOps() {\n  try {\n    const d = await api('/admin/operators');\n    var h = '';\n    for (var k = 0; k < d.operators.length; k++) { h += '<option value=\"' + d.operators[k].id + '\">' + d.operators[k].name_fa + '</option>'; }\n    document.getElementById('resetOp').innerHTML = h;\n  } catch(e) {}\n}\nasync function resetOpCrowd() {\n  const op = document.getElementById('resetOp').value;\n  if (!op || !confirm('ریست آمار «'+op+'»؟ (reports+stats پاک می‌شود)')) return;\n  try {\n    const d = await api('/admin/crowd/reset', {method:'POST', body: JSON.stringify({operator: op})});\n    msg('resetMsg', ('✅ '+d.deleted_reports+' reports, '+d.cleared_stats+' stats (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\nasync function nukeConfigs() {\n  const w = prompt('⚠️ آخرین chance: همه کانفیگ‌ها، آمار و گزارش‌ها پاک می‌شود.\\nبرای تایید کلمه زیر را بنویسید:\\n\\nDELETE ALL', '');\n  if (!w || w.trim() !== 'DELETE ALL') { msg('resetMsg', 'لغو شد (کلمه تایید مطابقت نداشت).', false); return; }\n  if (!confirm('⚠️ مطمئنی؟ پول خالی می‌شود تا رفرش بعدی ساب‌ها.')) return;\n  msg('resetMsg', 'در حال پاک‌سازی…');\n  try {\n    const d = await api('/admin/configs/nuke', {method:'POST', body: JSON.stringify({confirm:'DELETE ALL'})});\n    msg('resetMsg', ('🧨 ' + d.deleted_configs + ' کانفیگ، ' + d.cleared_stats + ' آمار، ' + d.deleted_reports + ' گزارش حذف شد (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\nasync function resetAllCrowd() {\n  if (!confirm('ریست کل crowd؟ (همه reports+stats پاک می‌شود!)')) return;\n  if (!confirm('مطمئنی؟ این عمل قابل بازگشت نیست.')) return;\n  try {\n    const d = await api('/admin/crowd/reset', {method:'POST', body: JSON.stringify({})});\n    msg('resetMsg', ('✅ '+d.deleted_reports+' reports, '+d.cleared_stats+' stats (audited)'), true);\n    loadDash();\n  } catch(e) { msg('resetMsg', e.message, false); }\n}\n\nasync function loadTop() {\n  try { loadResetOps(); } catch(e) {}\n  const op = document.getElementById('topOp').value || 'general';\n  try {\n    const d = await api('/admin/configs/top?op='+encodeURIComponent(op)+'&limit=50');\n    const tb = document.getElementById('topBody');\n    if (!d.configs.length) { tb.innerHTML = '<tr><td colspan=5 style=\"color:var(--mut)\">\u0647\u0646\u0648\u0632 \u0631\u06cc\u067e\u0648\u0631\u062a\u06cc \u0628\u0631\u0627\u06cc \u0627\u06cc\u0646 \u0627\u067e\u0631\u0627\u062a\u0648\u0631 \u0646\u06cc\u0633\u062a</td></tr>'; return; }\n    tb.innerHTML = d.configs.map(c=>`<tr><td><span class=\"score ${scoreCls(c.score)}\">${c.score.toFixed(2)}</span></td><td><span class=\"pill\">${c.protocol}</span></td><td>${c.success}/${c.fail}</td><td>${c.avg_delay}ms</td><td><button class=\"danger\" onclick=\"disCfg('${c.hash}')\">\u062d\u0630\u0641</button></td></tr>`).join('');\n  } catch(e) { msg('dashMsg', e.message, false); }\n}\nasync function disCfg(hash) {\n  if (!confirm('\u0627\u06cc\u0646 \u06a9\u0627\u0646\u0641\u06cc\u06af \u0645\u062e\u0641\u06cc \u0634\u0648\u062f\u061f')) return;\n  await api('/admin/configs/disable', {method:'POST', body: JSON.stringify({hash})});\n  loadTop(); loadDash();\n}\nasync function addLinks() {\n  const t = document.getElementById('linksIn').value.trim();\n  if (!t) return;\n  msg('addMsg', '\u062f\u0631 \u062d\u0627\u0644 \u0627\u0631\u0633\u0627\u0644\u2026');\n  try {\n    const d = await api('/admin/configs/add', {method:'POST', body: JSON.stringify({text: t})});\n    msg('addMsg', `\u2705 ${d.added} \u06a9\u0627\u0646\u0641\u06cc\u06af \u0627\u0636\u0627\u0641\u0647 \u0634\u062f`, true);\n    document.getElementById('linksIn').value='';\n    loadDash();\n  } catch(e) { msg('addMsg', e.message, false); }\n}\nasync function addSource() {\n  const url = document.getElementById('subUrl').value.trim();\n  if (!url) return;\n  const protocol = document.getElementById('subProto').value.trim();\n  try {\n    await api('/admin/sources/add', {method:'POST', body: JSON.stringify({url, protocol})});\n    msg('subMsg', '\u2705 \u062b\u0628\u062a \u0634\u062f \u2014 \u062d\u0627\u0644\u0627 \u00ab\u067e\u0648\u0644\u00bb \u0631\u0627 \u0628\u0632\u0646', true);\n    document.getElementById('subUrl').value='';\n    loadSrcs();\n  } catch(e) { msg('subMsg', e.message, false); }\n}\nasync function loadSettings() {\n  try {\n    var s = await api('/admin/settings');\n    document.getElementById('setQuota').value = Math.round(s.quota_bytes / 1073741824);\n    document.getElementById('setPeriod').value = s.period_days;\n    msg('setMsg', 'defaults for new devices: GB / days', null);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function saveSettings() {\n  var q = parseFloat(document.getElementById('setQuota').value);\n  var p = parseInt(document.getElementById('setPeriod').value, 10);\n  try {\n    await api('/admin/settings', {method:'POST', body: JSON.stringify({quota_bytes: Math.round(q * 1073741824), period_days: p})});\n    msg('setMsg', 'saved', true);\n  } catch(e) { msg('setMsg', e.message, false); }\n}\nasync function setQuota(id) {\n  var q = prompt('quota GB for this device (empty = global default):');\n  if (q === null) return;\n  var qb = q.trim() === '' ? null : Math.round(parseFloat(q) * 1073741824);\n  if (qb !== null && !(qb > 0)) return;\n  await api('/admin/devices/quota', {method:'POST', body: JSON.stringify({device_id: id, quota_bytes: qb})});\n  loadDevs();\n}\nasync function resetUsage(id) {\n  if (!confirm('restart cycle for this device now?')) return;\n  await api('/admin/devices/reset-usage', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function loadSrcs() {\n  try {\n    var d = await api('/admin/sources');\n    var el = document.getElementById('srcList');\n    if (!d.sources.length) { el.innerHTML = 'none'; return; }\n    var h = '';\n    for (var i = 0; i < d.sources.length; i++) {\n      var s = d.sources[i];\n      var short = String(s.url).length > 48 ? String(s.url).slice(0, 48) + '...' : s.url;\n      h += '<div class=oprow><div class=nm>' + short + ' <small>' + s.id + ' | ' + (s.protocol || 'auto') + ' | got ' + (s.last_count || 0) + '</small></div>';\n      h += '<button data-s=' + (s.enabled ? 'off' : 'on') + ' data-id=' + s.id + '>' + (s.enabled ? 'ON' : 'OFF') + '</button> ';\n      h += '<button data-a=pull data-id=' + s.id + '>\u27f3</button> ' + '<button data-a=edit data-id=' + s.id + '>\u270e</button> ' + '<button data-s=del data-id=' + s.id + '>X</button></div>';\n    }\n    el.innerHTML = h;\n    var btns = el.querySelectorAll('button[data-s],button[data-a]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(x) {\n        var act = x.getAttribute('data-s') || x.getAttribute('data-a');\n        var sid = x.getAttribute('data-id');\n        x.addEventListener('click', function() {\n          if (act === 'del') delSrc(sid);\n          else if (act === 'pull') pullSrc(sid);\n          else if (act === 'edit') editSrc(sid);\n          else toggleSrc(sid, act === 'on');\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function pullSrc(id) {\n  msg('refMsg', 'در حال پول…');\n  try {\n    const d = await api('/admin/sources/refresh?id='+id, {method:'POST'});\n    const r = (d.sources||[])[0];\n    msg('refMsg', r && r.count ? ('✅ ساب '+r.id+': '+r.count.imported+'/'+r.count.total) : ('⚠️ '+(r?r.error:'?')), !!(r && r.count));\n    loadSrcs();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function editSrc(id) {\n  try {\n    const all = await api('/admin/sources');\n    const cur = (all.sources||[]).find(x=>String(x.id)===String(id));\n    if (!cur) return;\n    const url = prompt('آدرس جدید ساب:', cur.url);\n    if (!url || url.trim() === cur.url) return;\n    await api('/admin/sources/update', {method:'POST', body: JSON.stringify({id: parseInt(id, 10), url: url.trim()})});\n    loadSrcs();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\n\nasync function toggleSrc(id, en) {\n  await api('/admin/sources/toggle', {method:'POST', body: JSON.stringify({id: parseInt(id, 10), enabled: en})});\n  loadSrcs();\n}\nasync function delSrc(id) {\n  if (!confirm('remove this source? (its configs stay)')) return;\n  await api('/admin/sources/delete', {method:'POST', body: JSON.stringify({id: parseInt(id, 10)})});\n  loadSrcs();\n}\nasync function refreshAll() {\n  msg('refMsg', '\u062f\u0631 \u062d\u0627\u0644 \u067e\u0648\u0644\u2026 (\u06a9\u0645\u06cc \u0637\u0648\u0644 \u0645\u06cc\u200c\u06a9\u0634\u062f)');\n  try {\n    const d = await api('/admin/sources/refresh', {method:'POST'});\n    msg('refMsg', '\u2705 ' + d.sources.map(s=>`\u0633\u0627\u0628 ${s.id}: ${s.count? s.count.imported+'/'+s.count.total : s.error}`).join(' | '), true);\n    loadDash();\n  } catch(e) { msg('refMsg', e.message, false); }\n}\nasync function loadOps() {\n  try {\n    const d = await api('/admin/operators');\n    document.getElementById('opsList').innerHTML = d.operators.map(o=>\n      `<div class=\"oprow\"><div class=\"nm\">${o.name_fa} <small>${o.id} \u2022 \u062a\u0631\u062a\u06cc\u0628 ${o.sort}</small></div>\n       <button class=\"ghost fit\" onclick=\"toggleOp('${o.id}',${o.enabled?0:1})\">${o.enabled?'\u062e\u0627\u0645\u0648\u0634':'\u0631\u0648\u0634\u0646'}</button></div>`).join('');\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function toggleOp(id, en) {\n  await api('/admin/operators', {method:'POST', body: JSON.stringify({id, enabled: !!en})});\n  loadOps(); loadDash();\n}\nasync function saveOp() {\n  const id = document.getElementById('opId').value.trim().toLowerCase();\n  const name_fa = document.getElementById('opFa').value.trim();\n  const sort = parseInt(document.getElementById('opSort').value, 10);\n  if (!id) { msg('opsMsg', 'id \u0644\u0627\u0632\u0645 \u0627\u0633\u062a', false); return; }\n  const body = {id};\n  if (name_fa) body.name_fa = name_fa;\n  if (!isNaN(sort)) body.sort = sort;\n  try {\n    const d = await api('/admin/operators', {method:'POST', body: JSON.stringify(body)});\n    msg('opsMsg', `\u2705 \u0630\u062e\u06cc\u0631\u0647 \u0634\u062f: ${d.operator.name_fa}`, true);\n    loadOps();\n  } catch(e) { msg('opsMsg', e.message, false); }\n}\nasync function loadDevs() {\n  try {\n    var d = await api('/admin/devices');\n    var tb = document.getElementById('devBody');\n    if (!d.devices.length) { tb.innerHTML = '<tr><td colspan=10>none</td></tr>'; return; }\n    var h = '';\n    for (var i = 0; i < d.devices.length; i++) {\n      var v = d.devices[i];\n      var id = String(v.device_id);\n      var sh = id.length > 24 ? id.slice(0, 24) + '...' : id;\n      var when = v.last_seen ? new Date(v.last_seen).toLocaleString() : '';\n      var b1 = v.blocked ? 'unblock' : 'block';\n      var i1 = v.blocked ? '&#9654;' : '&#10074;&#10074;';\n      h += '<tr><td>' + sh + '</td><td>' + (v.phone_model || '') + '</td><td>' + (v.operator || '') + '</td><td>' + (v.app_version || '') + '</td><td>' + when + '</td><td>' + (v.blocked ? 'paused' : 'active') + '</td><td>';\n      h += '<button data-a=' + b1 + ' data-id=' + id + '>' + i1 + '</button> ';\n      h += '<button data-a=del data-id=' + id + '>&#128465;</button>';\n      h += '</td></tr>';\n    }\n    tb.innerHTML = h;\n    var btns = tb.querySelectorAll('button[data-a]');\n    for (var j = 0; j < btns.length; j++) {\n      (function(el) {\n        var act = el.getAttribute('data-a');\n        var did = el.getAttribute('data-id');\n        el.addEventListener('click', function() {\n          if (act === 'block') blockDev(did);\n          else if (act === 'unblock') unblockDev(did);\n          else if (act === 'del') delDev(did);\n        });\n      })(btns[j]);\n    }\n  } catch(e) { msg('devMsg', e.message, false); }\n}\nasync function blockDev(id) {\n  if (!confirm('pause this device? (cuts configs, reports, usage)')) return;\n  await api('/admin/devices/block', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function unblockDev(id) {\n  await api('/admin/devices/unblock', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nasync function delDev(id) {\n  if (!confirm('delete this device data? (does NOT block it)')) return;\n  await api('/admin/devices/delete', {method:'POST', body: JSON.stringify({device_id: id})});\n  loadDevs();\n}\nif (TOK) { document.getElementById('tokenIn').value = TOK; login(); }\n</script>\n</body>\n</html>\n";
 
 // ── operators (server-driven) ──────────────────────────────
 async function getOperators(db) {
@@ -270,6 +270,104 @@ async function getCycleUsage(db, deviceId, q) {
 const visibleSrc = (a) => `('manual'=${a}.source OR EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=1))`;
 const hiddenSrc = (a) => `(${a}.source LIKE 'sub:%' AND NOT EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=1))`;
 
+// ── Per-operator health (the list of healthy configs, per operator) ────
+//
+// configs.stale is GLOBAL: it means "dead everywhere" (mass death of the
+// config itself). A config that fails on MCI can be perfectly healthy on
+// Irancell, so that verdict must NOT touch the global flag. This table is
+// the per-operator bucket the mix contract reads from:
+//
+//   config_health(config_hash, operator, miss_count, verdict, updated_at)
+//     verdict    : 'ok' | 'dead'      (null = no opinion yet)
+//     miss_count : consecutive failed runs; the delete guard (how many, over
+//                  what window) is applied here when it is defined
+//     PRIMARY KEY (config_hash, operator)
+//
+// A dead row removes the config from THAT operator's bucket only; the config
+// itself stays in configs and keeps serving every other operator. The
+// serving queries exclude it with notDeadFor(op, alias).
+async function ensureOperatorHealth(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS config_health (
+    config_hash TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    miss_count INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (config_hash, operator))`).run();
+  try { await db.prepare(`CREATE INDEX IF NOT EXISTS idx_health_op ON config_health(operator, verdict)`).run(); } catch (_) {}
+  try {
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_health_op_upd ON config_health(operator, updated_at)`).run();
+  } catch (_) {}
+  // One-time backfill from the existing per-operator aggregates: a bucket
+  // with >= threshold windowed failures starts dead. ON CONFLICT DO NOTHING
+  // so live verdicts recorded after the backfill always win.
+  try {
+    await db.prepare(
+      `INSERT INTO config_health (config_hash, operator, miss_count, verdict, updated_at)
+       SELECT config_hash, operator, fail, 'dead', ? FROM config_stats WHERE fail >= ?
+       ON CONFLICT(config_hash, operator) DO NOTHING`
+    ).bind(nowMs(), DEAD_MISS_THRESHOLD).run();
+  } catch (_) {}
+}
+
+/** SQL: TRUE when this config has no 'dead' verdict for THIS operator. */
+const notDeadFor = (op, a) => `NOT EXISTS (
+  SELECT 1 FROM config_health h WHERE h.config_hash = ${a}.hash AND h.operator = '${op}' AND h.verdict = 'dead')`;
+
+/**
+ * PROVISIONAL delete guard: consecutive failures needed before a config is
+ * marked dead for one operator. The real guard (how many, over what window,
+ * corroborated by how many devices) is defined later with the owner; until
+ * then 3 consecutive misses keeps a single flaky test from hiding a config
+ * while still reacting within one evening of real failures. Success resets
+ * the run and marks 'ok'.
+ */
+const DEAD_MISS_THRESHOLD = 3;
+
+/**
+ * Record one verdict for one operator. Success clears the miss run and marks
+ * 'ok'; a failure bumps the miss run and marks 'dead' ONLY for this
+ * operator once the run hits DEAD_MISS_THRESHOLD. Returns true when the row
+ * transitioned to dead.
+ */
+async function recordHealth(db, hash, op, ok) {
+  await ensureOperatorHealth(db);
+  const t = nowMs();
+  const row = (await db.prepare(
+    `SELECT miss_count, verdict FROM config_health WHERE config_hash=? AND operator=?`
+  ).bind(String(hash), op).first()) || { miss_count: 0, verdict: "" };
+  const miss = ok ? 0 : (row.miss_count || 0) + 1;
+  const verdict = ok ? "ok" : (miss >= DEAD_MISS_THRESHOLD ? "dead" : row.verdict || "");
+  const died = !ok && verdict === "dead" && row.verdict !== "dead";
+  await db.prepare(
+    `INSERT INTO config_health (config_hash, operator, miss_count, verdict, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(config_hash, operator) DO UPDATE SET miss_count=excluded.miss_count,
+       verdict=excluded.verdict, updated_at=excluded.updated_at`
+  ).bind(String(hash), op, miss, verdict, t).run();
+  return died;
+}
+
+let healthTableReady = false;
+/** Cached ensure for the hot serving paths: one CREATE per isolate lifetime,
+ * then a boolean check. The table persists in D1; the flag only skips the
+ * repeat DDL (a write op) on every mix/configs request. */
+async function ensureOperatorHealthCached(db) {
+  if (healthTableReady) return;
+  await ensureOperatorHealth(db);
+  healthTableReady = true;
+}
+
+async function isDeadFor(db, hash, op) {
+  try {
+    await ensureOperatorHealth(db);
+    const r = await db.prepare(
+      `SELECT verdict FROM config_health WHERE config_hash=? AND operator=? AND verdict='dead'`
+    ).bind(String(hash), op).first();
+    return !!r;
+  } catch (_) { return false; }
+}
+
 // ── DB ops ─────────────────────────────────────────────────
 async function upsertConfig(db, uri, source) {
   const ident = identityOf(uri);
@@ -342,7 +440,12 @@ async function recomputeScore(db, hash, operator) {
   ).bind(hash, operator, ok, n - ok, mean, score, nowMs(), devs.size, med).run();
 }
 
-// W2: mass-death (>=3 devices FAIL in 1h) marks the config instantly stale.
+// W2: mass-death (>=3 devices FAIL in 1h) used to mark the config stale
+// GLOBALLY — killing it for every operator on one operator's evidence. Now
+// it only feeds this operator's bucket (recordHealth); the global stale flag
+// is reserved for configs that are dead in EVERY operator that has an
+// opinion (see sweepGlobalDeath, cron). Per-operator evidence must never
+// take down other operators' lists.
 async function checkMassDeath(db, hash, operator) {
   const t = nowMs();
   const r = await db.prepare(
@@ -350,10 +453,58 @@ async function checkMassDeath(db, hash, operator) {
      WHERE config_hash=? AND operator=? AND success=0 AND created_at>?`
   ).bind(hash, operator, t - 3600 * 1000).first();
   if ((r?.d || 0) >= 3) {
-    await db.prepare(`UPDATE configs SET stale=1 WHERE hash=?`).bind(hash).run();
-    return true;
+    // 3 INDEPENDENT devices failed within the hour: corroborated death for
+    // this operator, forced regardless of the consecutive-miss run. Forced
+    // WITHOUT bumping miss_count — the ingest path already counted this
+    // verdict, and double counting would trip the threshold early.
+    await ensureOperatorHealth(db);
+    const cur = await db.prepare(
+      `SELECT verdict FROM config_health WHERE config_hash=? AND operator=?`
+    ).bind(hash, operator).first();
+    if (!cur || cur.verdict !== "dead") {
+      await db.prepare(
+        `INSERT INTO config_health (config_hash, operator, miss_count, verdict, updated_at)
+         VALUES (?, ?, ?, 'dead', ?)
+         ON CONFLICT(config_hash, operator) DO UPDATE SET verdict='dead', updated_at=excluded.updated_at`
+      ).bind(hash, operator, cur?.miss_count ?? 0, t).run();
+      return true;
+    }
   }
   return false;
+}
+
+/**
+ * Global death sweep (cron): a config becomes stale=1 only when EVERY
+ * operator that holds an opinion calls it dead AND at least one operator
+ * does. A config nobody tested is untested, never dead. Runs on the hourly
+ * refresh path; best-effort, never throws.
+ */
+async function sweepGlobalDeath(db) {
+  try {
+    await ensureOperatorHealth(db);
+    const rows = (await db.prepare(
+      `SELECT config_hash,
+        SUM(CASE WHEN verdict = 'dead' THEN 1 ELSE 0 END) dead_ops,
+        COUNT(*) ops
+       FROM config_health GROUP BY config_hash`
+    ).all()).results || [];
+    let killed = 0;
+    for (const r of rows) {
+      if ((r.ops || 0) > 0 && (r.dead_ops || 0) === (r.ops || 0)) {
+        try {
+          await db.prepare(`UPDATE configs SET stale=1 WHERE hash=? AND stale=0`).bind(r.config_hash).run();
+          killed++;
+        } catch (_) {}
+      }
+    }
+    if (killed > 0) {
+      try {
+        await db.prepare(`INSERT INTO admin_audit (action, target, detail, created_at) VALUES (?, ?, ?, ?)`)
+          .bind("global_death_sweep", "cron", JSON.stringify({ killed }), nowMs()).run();
+      } catch (_) {}
+    }
+    return killed;
+  } catch (_) { return 0; }
 }
 
 /**
@@ -391,6 +542,7 @@ async function ingestReport(db, hash, op, ok, delay, device, path) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(String(hash), op, ok, Math.max(0, delay | 0), String(device), "", t, pOrg, pAsn).run();
   await recomputeScore(db, String(hash), op);
+  await recordHealth(db, String(hash), op, !!ok);
   await checkMassDeath(db, String(hash), op);
   return "inserted";
 }
@@ -447,6 +599,7 @@ async function refreshUpstream(db, src) {
 
 // ── route handlers ─────────────────────────────────────────
 async function handleLists(db) {
+  try { await ensureOperatorHealthCached(db); } catch (_) {}
   const ops = await getOperators(db);
   const out = {};
   for (const o of ops) {
@@ -454,7 +607,7 @@ async function handleLists(db) {
     const row = await db.prepare(
       `SELECT COUNT(*) c, MAX(s.updated_at) u FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}`
+       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}`
     ).bind(op).first();
     const gen = op === "general" ? await db.prepare(
       `SELECT COUNT(*) c FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')}`
@@ -479,6 +632,7 @@ async function handleConfigs(db, url) {
   if (devParam && await isBlocked(db, devParam)) return json({ error: "device blocked" }, 403);
   if (devParam) {
     try {
+      try { await ensureOperatorHealthCached(db); } catch (_) {}
       const t = nowMs();
       const av = url.searchParams.get("appv") || "";
       await db.prepare(`INSERT INTO devices (device_id, operator, app_version, phone_model, first_seen, last_seen)
@@ -497,14 +651,14 @@ async function handleConfigs(db, url) {
     rows = (await db.prepare(
       `SELECT c.uri, COALESCE(s.score, 0.5) score FROM configs c
        LEFT JOIN config_stats s ON s.config_hash=c.hash AND s.operator='general'
-       WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
+       WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
        ORDER BY score DESC, c.last_seen DESC LIMIT ?`
     ).bind(limit).all()).results || [];
   } else {
     rows = (await db.prepare(
       `SELECT c.uri, s.score FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND s.score>0.15 AND ${visibleSrc('c')}
+       WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND s.score>0.15 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
        ORDER BY s.score DESC LIMIT ?`
     ).bind(op, limit).all()).results || [];
     // top-up: scored rows first, then freshest pool configs to fill the list.
@@ -512,7 +666,7 @@ async function handleConfigs(db, url) {
     if (rows.length < limit) {
       const have = new Set(rows.map((r) => r.uri));
       const extra = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} AND ${notDeadFor(op, 'configs')} ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit * 2).all()).results || [];
       for (const r of extra) {
         if (rows.length >= limit) break;
@@ -522,7 +676,7 @@ async function handleConfigs(db, url) {
     // absolute fallback (empty pool edge): whatever is enabled
     if (rows.length === 0) {
       rows = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} AND ${notDeadFor(op, 'configs')} ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit).all()).results || [];
     }
   }
@@ -634,6 +788,7 @@ async function handleMix(db, url, req) {
   if (!/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "unknown operator" }, 400);
   const devParam = url.searchParams.get("device") || "";
   if (devParam && await isBlocked(db, devParam)) return json({ error: "device blocked" }, 403);
+  try { await ensureOperatorHealthCached(db); } catch (_) {}
   const t = nowMs();
   if (devParam) {
     try {
@@ -656,7 +811,7 @@ async function handleMix(db, url, req) {
      FROM reports r
      JOIN configs c ON c.hash = r.config_hash
      LEFT JOIN config_stats s ON s.config_hash = c.hash AND s.operator = ?
-     WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')}
+     WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
      GROUP BY c.hash
      HAVING COUNT(*) >= 3 AND COUNT(DISTINCT r.device_id) >= 2
      ORDER BY score DESC LIMIT 300`
@@ -675,18 +830,25 @@ async function handleMix(db, url, req) {
   const K = provenAvail >= limit / 2 ? 3 : 5;
   const provenTarget = Math.min(limit - K, provenAvail);
 
-  // Untested pool: enabled, fresh, zero windowed reports anywhere.
+  // Explore pool. "Untested" means untested FOR THIS OPERATOR (no windowed
+// verdict from anyone on `op`) - not untested on earth. With the global
+// reading, one user testing a config on MCI hid it from Irancell, Samantel
+// and everyone else forever, so operators with few reporters could never
+// explore at all. Cross-operator reuse of a verdict is safe precisely
+// BECAUSE they are the same Iranian mobile networks: a config that answered
+// on MCI's core answers on Irancell's far more often than not, and a wrong
+// guess costs one sample, not a wrong "healthy" label.
   const untestedRows = (await db.prepare(
     `SELECT c.hash, c.uri, c.protocol, c.served_count FROM configs c
-     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
-     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
+     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.operator=? AND r.created_at>?)
      ORDER BY c.served_count ASC, c.last_seen DESC LIMIT ?`
-  ).bind(since, K * 4 + 20).all()).results || [];
+  ).bind(op, since, K * 4 + 20).all()).results || [];
   const untestedAvail = (await db.prepare(
     `SELECT COUNT(*) c FROM configs c
-     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
-     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)`
-  ).bind(since).first())?.c || 0;
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
+     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.operator=? AND r.created_at>?)`
+  ).bind(op, since).first())?.c || 0;
   const exploreTarget = Math.min(K, untestedAvail);
 
   // Hourly per-config assignment cap (skip capped, take next in order).
@@ -705,18 +867,19 @@ async function handleMix(db, url, req) {
   };
   let provenList, exploreList;
   if (provenAvail === 0) {
-    // Cold op: whatever exists fills proven slots — least-served first so
-    // repeated fetches rotate instead of hammering the same newest rows.
-    const cold = (await db.prepare(
-      `SELECT hash, uri, protocol FROM configs
-       WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')}
-       ORDER BY served_count ASC, last_seen DESC LIMIT ?`
-    ).bind(Math.max(limit - K, 0) + 20).all()).results || [];
-    provenList = await takeCapped(cold.map((r) => ({ ...r, score: 0.5 })), Math.max(limit - K, 0));
+    // Cold operator: it has NO proven config at all. Filling the "proven"
+    // slots with untested rows used to be reported as x-proven-count, which
+    // told the app "these are healthy" - the app then sent POSITIVE verdicts
+    // for configs nobody ever tested, so the crowd data was manufacturing
+    // its own "healthy" set. Honest split instead: EVERYTHING goes out as
+    // untested (explore), labelled as such, so the user's own verdicts are
+    // the first real signal for this operator.
+    provenList = [];
+    exploreList = await takeCapped(untestedRows, limit);
   } else {
     provenList = await takeCapped(qualified, provenTarget);
+    exploreList = await takeCapped(untestedRows, exploreTarget);
   }
-  exploreList = await takeCapped(untestedRows, exploreTarget);
 
   // Served accounting (one batch): assignments + served_count bumps.
   try {
@@ -913,6 +1076,7 @@ export default {
           if (!b?.id || !/^[a-z0-9]{2,12}$/.test(b.id)) return json({ error: "bad id (a-z0-9, 2-12 chars)" }, 400);
           await ensureOperators(db);
           await ensureCrowdTables(db);
+          try { await ensureOperatorHealth(db); } catch (_) {}
           const cur = await db.prepare(`SELECT * FROM operators WHERE id=?`).bind(b.id).first();
           let mncs = null;
           try {
@@ -938,12 +1102,14 @@ export default {
         }
         if (url.pathname === "/admin/configs/top" && req.method === "GET") {
           const op = (url.searchParams.get("op") || "general").toLowerCase();
+          if (!/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "bad operator" }, 400);
+          try { await ensureOperatorHealth(db); } catch (_) {}
           const limit = Math.min(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 200);
           const rows = (await db.prepare(
             `SELECT c.hash, c.protocol, c.source, c.last_seen, s.success, s.fail, s.avg_delay, s.score,
               s.devices, s.median_delay
              FROM config_stats s JOIN configs c ON c.hash=s.config_hash
-             WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} ORDER BY s.score DESC LIMIT ?`
+             WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')} ORDER BY s.score DESC LIMIT ?`
           ).bind(op, limit).all()).results || [];
           return json({ operator: op, configs: rows });
         }
@@ -975,11 +1141,12 @@ export default {
           // aggregate ("N غیرفعال") instead of per-list counts.
           const dis = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE ${hiddenSrc('configs')}`).first();
           const ops = await getOperators(db);
+          try { await ensureOperatorHealth(db); } catch (_) {}
           const byOp = {};
           for (const o of ops) {
             const r = await db.prepare(
               `SELECT COUNT(*) c FROM config_stats s JOIN configs c ON c.hash=s.config_hash
-               WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}`
+               WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} AND ${notDeadFor(o.id, 'c')}`
             ).bind(o.id).first();
             byOp[o.id] = r?.c || 0;
           }
@@ -998,6 +1165,7 @@ export default {
           if (op && !/^[a-z0-9]{2,12}$/.test(op)) return json({ error: "bad operator" }, 400);
           await ensureOperators(db);
           await ensureCrowdTables(db);
+          try { await ensureOperatorHealth(db); } catch (_) {}
           // The id is regex-validated above, so a literal is safe here and keeps the
           // binding count of every query below exact.
           const opFilter = op ? " AND operator = '" + op + "'" : "";
@@ -1008,23 +1176,26 @@ export default {
           // One row per config, joined to the (optional) operator stats, so
           // every bucket below is a WHERE over the same shape.
           const base = `FROM configs c
-            LEFT JOIN config_stats s ON s.config_hash = c.hash ${op ? "AND s.operator = '" + op + "'" : ""}`;
+            LEFT JOIN config_stats s ON s.config_hash = c.hash ${op ? "AND s.operator = '" + op + "'" : ""}${op ? " LEFT JOIN config_health h ON h.config_hash = c.hash AND h.operator = '" + op + "'" : ""}`;
           const live = `c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')}`;
+          // A bucket is what THIS operator can actually be served: rows it
+          // marked dead are out of every servable bucket and counted apart.
+          const liveOp = live + (op ? ` AND (h.verdict IS NULL OR h.verdict != 'dead')` : "");
 
-          const [totals, buckets, statsAgg, devices, reports24, paths] = await Promise.all([
-            db.prepare(`SELECT COUNT(*) n ${base} WHERE ${live}`).all(),
+          const [totals, buckets, statsAgg, devices, reports24, paths, deadAll] = await Promise.all([
+            db.prepare(`SELECT COUNT(*) n ${base} WHERE ${op ? liveOp : live}`).all(),
             db.prepare(`SELECT
                 COUNT(*) n,
                 SUM(CASE WHEN s.score > 0.15 THEN 1 ELSE 0 END) proven,
                 SUM(CASE WHEN s.score > 0.15 AND s.score >= 0.5 THEN 1 ELSE 0 END) healthy,
                 SUM(CASE WHEN s.score > 0.15 AND s.score < 0.5 THEN 1 ELSE 0 END) weak,
                 SUM(CASE WHEN s.config_hash IS NULL OR s.score <= 0.15 THEN 1 ELSE 0 END) untested
-              ${base} WHERE ${live}`).all(),
+              ${base} WHERE ${op ? liveOp : live}`).all(),
             db.prepare(`SELECT
                 ROUND(AVG(CASE WHEN s.score > 0.15 THEN s.score END), 3) avg_score,
                 ROUND(AVG(s.median_delay), 0) avg_median,
                 MAX(s.median_delay) worst_median
-              ${base} WHERE ${live} AND s.score > 0.15`).all(),
+              ${base} WHERE ${op ? liveOp : live} AND s.score > 0.15`).all(),
             db.prepare(`SELECT COUNT(DISTINCT device_id) n FROM reports WHERE created_at > ?${opFilter}`)
               .bind(dayAgo).all(),
             db.prepare(`SELECT
@@ -1035,15 +1206,16 @@ export default {
             db.prepare(`SELECT COALESCE(path_as_org, '') org, COUNT(*) n
               FROM reports WHERE created_at > ? AND COALESCE(path_as_org, '') <> ''${opFilter}
               GROUP BY org ORDER BY n DESC LIMIT 8`).bind(dayAgo).all(),
+            db.prepare(`SELECT h.operator o, COUNT(*) n FROM config_health h JOIN configs c ON c.hash = h.config_hash
+              WHERE h.verdict = 'dead' AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')}
+              GROUP BY h.operator`).all(),
           ]);
 
           const b = (buckets.results || [])[0] || {};
           const rep = (reports24.results || [])[0] || {};
           const dev = (devices.results || [])[0] || {};
           const st = (statsAgg.results || [])[0] || {};
-          const t = (totals.results || [])[0] || {};
-
-          // Per-operator rows (used by the dashboard table when no op filter).
+          const t = (totals.results || [])[0] || {};          // Per-operator rows (used by the dashboard table when no op filter).
           const byOp = [];
           for (const o of ops) {
             const r = (await db.prepare(`SELECT
@@ -1051,17 +1223,22 @@ export default {
                 SUM(CASE WHEN s.score > 0.15 THEN 1 ELSE 0 END) proven,
                 SUM(CASE WHEN s.score <= 0.15 OR s.score IS NULL THEN 1 ELSE 0 END) untested
               FROM configs c LEFT JOIN config_stats s ON s.config_hash = c.hash AND s.operator = ?
-              WHERE c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')}`)
-              .bind(o.id).all()).results || [];
+              LEFT JOIN config_health h ON h.config_hash = c.hash AND h.operator = ?
+              WHERE c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')} AND (h.verdict IS NULL OR h.verdict != 'dead')`)
+              .bind(o.id, o.id).all()).results || [];
             const row = r[0] || {};
             const d = (await db.prepare(`SELECT COUNT(DISTINCT device_id) n FROM reports WHERE operator = ? AND created_at > ?`)
               .bind(o.id, dayAgo).all()).results || [];
             byOp.push({
               id: o.id, name_fa: o.name_fa,
-              live: row.n || 0, proven: row.proven || 0, untested: row.untested || 0,
+              live: row.n || 0, proven: row.proven || 0, untested: row.untested || 0, dead: 0,
               devices_24h: (d[0] || {}).n || 0,
             });
           }
+          const deadByOp = {};
+          for (const r of (deadAll.results || [])) deadByOp[r.o] = r.n;
+          for (const o of byOp) o.dead = deadByOp[o.id] || 0;
+          const dead_for_op = op ? (deadByOp[op] || 0) : null;
 
           return json({
             operator: op || null,
@@ -1071,6 +1248,7 @@ export default {
             healthy: b.healthy || 0,
             weak: b.weak || 0,
             untested: b.untested || 0,
+            dead_for_op,
             avg_score: st.avg_score ?? null,
             avg_median_ms: st.avg_median ?? null,
             worst_median_ms: st.worst_median ?? null,
@@ -1104,12 +1282,16 @@ export default {
           // the JOIN (keeps placeholder counting exact); only free text and
           // the limit are ever bound.
           const opLit = op ? ` AND s.operator = '${op}'` : "";
-          if (op) w.push(`s.operator = '${op}'`);
-          if (filter === "proven") w.push(`s.score > 0.15`);
-          else if (filter === "untested") w.push(`(s.score IS NULL OR s.score <= 0.15)`);
-          else if (filter === "dead") w.push(`c.stale = 1`);
-          else if (filter === "all") { /* no extra */ }
-          else if (filter === "live") w.push(`c.stale = 0 AND c.archived = 0`);
+          const hLit = op ? ` AND h.operator = '${op}'` : "";
+          /* NOTE: no s.operator WHERE here — the JOIN scopes stats to this operator;
+             a WHERE would hide every config without a stats row for it (i.e.
+             all untested rows, and everything after a crowd reset). */
+          const notDeadW = op ? `(h.verdict IS NULL OR h.verdict != 'dead')` : null;
+          if (filter === "proven") w.push(`s.score > 0.15` + (notDeadW ? ` AND ${notDeadW}` : ""));
+          else if (filter === "untested") w.push(`(s.score IS NULL OR s.score <= 0.15)` + (notDeadW ? ` AND ${notDeadW}` : ""));
+          else if (filter === "dead") w.push(op ? `h.verdict = 'dead'` : `EXISTS (SELECT 1 FROM config_health hx WHERE hx.config_hash = c.hash AND hx.verdict = 'dead')`);
+          else if (filter === "all") { if (notDeadW) { /* all shows everything incl. per-op dead */ } }
+          else if (filter === "live") w.push(`c.stale = 0 AND c.archived = 0` + (notDeadW ? ` AND ${notDeadW}` : ""));
           if (q) { w.push(`c.uri LIKE ?`); binds.push(`%${q}%`); }
 
           const order = ({
@@ -1120,9 +1302,9 @@ export default {
           const rows = (await db.prepare(
             `SELECT c.hash, c.uri, c.source, c.protocol, c.enabled, c.stale, c.archived,
                     c.served_count, c.miss_count, c.last_seen,
-                    s.score, s.median_delay, s.success, s.fail, s.devices
+                    s.score, s.median_delay, s.success, s.fail, s.devices${op ? ", h.verdict AS health" : ""}
              FROM configs c
-             LEFT JOIN config_stats s ON s.config_hash = c.hash${opLit}
+             LEFT JOIN config_stats s ON s.config_hash = c.hash${opLit}${op ? " LEFT JOIN config_health h ON h.config_hash = c.hash" + hLit : ""}
              WHERE ${w.join(" AND ")}
              ORDER BY ${order} ${dir} NULLS LAST, c.last_seen DESC
              LIMIT ?`
@@ -1130,7 +1312,7 @@ export default {
 
           const cnt = (await db.prepare(
             `SELECT COUNT(*) n FROM configs c
-             LEFT JOIN config_stats s ON s.config_hash = c.hash${opLit}
+             LEFT JOIN config_stats s ON s.config_hash = c.hash${opLit}${op ? " LEFT JOIN config_health h ON h.config_hash = c.hash" + hLit : ""}
              WHERE ${w.join(" AND ")}`
           ).bind(...binds).first())?.n || 0;
 
@@ -1138,7 +1320,7 @@ export default {
             rows: rows.map((r) => ({
               hash: r.hash, uri: r.uri, source: r.source, protocol: r.protocol,
               stale: r.stale ? 1 : 0, archived: r.archived ? 1 : 0,
-              served_count: r.served_count, miss_count: r.miss_count,
+              served_count: r.served_count, miss_count: r.miss_count, health: r.health || null,
               last_seen: r.last_seen,
               score: r.score ?? null, median_ms: r.median_delay ?? null,
               ok: r.success ?? null, fail: r.fail ?? null, devices: r.devices ?? null,
@@ -1401,6 +1583,11 @@ export default {
     try { await ensureBlockedTable(db); } catch (_) { /* next run */ }
     try { await ensureSettingsTable(db); } catch (_) { /* next run */ }
     try { await ensureCrowdTables(db); } catch (_) { /* next run */ }
+    // Per-operator buckets live here too; the sweep below needs the table.
+    try { await ensureOperatorHealth(db); } catch (_) { /* next run */ }
+    // Global death only when every opinionated operator agrees (never on
+    // one operator's evidence).
+    try { await sweepGlobalDeath(db); } catch (_) { /* next run */ }
     // 3. purge reports older than 7 days (= proven window edge)
     await db.prepare(`DELETE FROM reports WHERE created_at<?`).bind(nowMs() - PROVEN_WINDOW_MS).run();
     // W2 TTL: 7d without success -> stale (excluded from serving until a
