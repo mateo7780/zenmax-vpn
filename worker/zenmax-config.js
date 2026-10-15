@@ -253,11 +253,12 @@ async function getCycleUsage(db, deviceId, q) {
   return { used, cycle_start: start, days_left: daysLeft };
 }
 
-// A config serves/displays only if its upstream source isn't disabled.
-// Manual configs and configs of deleted sources have no upstream row and
-// stay visible. `a` is the configs alias in the calling query.
-const visibleSrc = (a) => `NOT EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=0)`;
-const hiddenSrc = (a) => `EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=0)`;
+// A config serves/displays only if it is manual or its upstream source is
+// ENABLED. Disabled subs AND deleted subs (orphan rows) are hidden from every
+// query and counted only as the aggregate "غیرفعال". `a` is the configs alias
+// in the calling query.
+const visibleSrc = (a) => `('manual'=${a}.source OR EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=1))`;
+const hiddenSrc = (a) => `(${a}.source LIKE 'sub:%' AND NOT EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=1))`;
 
 // ── DB ops ─────────────────────────────────────────────────
 async function upsertConfig(db, uri, source) {
