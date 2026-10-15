@@ -209,13 +209,26 @@ object ConfigCloud {
     private fun normMnc(s: String): String = s.trim().trimStart('0').ifEmpty { "0" }
 
     /**
-     * MCC+MNC ("43211", "404010") -> operator id + RAW MNC, or null.
+     * MCC of Iran. Every operator in this app is Iranian, so an MCC that is
+     * not 404 means the digits describe something else entirely — a broken
+     * modem profile or an MVNO/IoT SIM provisioned outside the assigned
+     * range (observed on a real SamanTel SIM: sim=43201 net=43211).
+     * Trusting the MNC of a FOREIGN MCC is how 43211 became "همراه اول":
+     * MNC 11 inside another country's MCC is a coincidence, not Hamrah Aval.
+     */
+    private const val IR_MCC = "404"
+
+    /**
+     * MCC+MNC ("404011", "43211") -> operator id + RAW MNC, or null.
      * The RAW MNC (as the SIM reports it) is returned on purpose: it keys
      * per-net memory (`cell/<MNC>`) and must stay stable across releases.
-     * Comparison alone is normalized, so 3-digit MNCs now resolve.
+     * Comparison alone is normalized, so 3-digit MNCs (Samantel is 404/010)
+     * resolve, and a foreign MCC never resolves at all.
      */
     fun operatorForMccMnc(mccMnc: String): Pair<String, String>? {
         if (mccMnc.length < 5) return null
+        val mcc = mccMnc.substring(0, 3)
+        if (mcc != IR_MCC) return null
         val raw = mccMnc.substring(3)
         val n = normMnc(raw)
         return when (n) {
@@ -386,6 +399,17 @@ object ConfigCloud {
                 )
                 val simMapped = operatorForMccMnc(sim)
                 val netMapped = if (net != sim) operatorForMccMnc(net) else null
+                // A foreign MCC is not a dead end, it is a signal: the MNC
+                // digits below it belong to another numbering plan. Say so
+                // loudly instead of silently falling through to names.
+                for ((label, code) in listOf("sim" to sim, "net" to net)) {
+                    if (code.length >= 5 && code.substring(0, 3) != "404") {
+                        com.zenmax.vpn.log.LogCollector.w(
+                            "Operator",
+                            "foreign MCC: $label=$code (mcc=${code.substring(0, 3)} != 404) — MNC digits not ours, names decide"
+                        )
+                    }
+                }
 
                 if (transport != "cell") {
                     // Fixed line / Wi-Fi / VPN transport: the SIM (and the SIM
