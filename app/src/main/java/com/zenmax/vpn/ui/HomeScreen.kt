@@ -90,11 +90,12 @@ fun HomeScreen(
             when (e) {
                 is HomeEvent.Toast -> Toast.makeText(ctx, e.msg, Toast.LENGTH_LONG).show()
                 HomeEvent.GoProfiles -> onNavigateToProfiles()
-                // Phase 2: nothing fresh — run the F1 pipeline inline
-                // (same as the پیدا کردن button), never blind.
+                // Nothing fresh — run the REAL core probe (the ⚡ behavior), never the
+                // old cheap hunt and never a blind connect. It streams
+                // verdicts, so the list re-sorts within seconds, and the
+                // progress bar is visible + cancellable.
                 HomeEvent.OpenFind -> {
-                    serversVm.resetDisplayLatencies()
-                    serversVm.findHealthy(10)
+                    profilesVm.probeAllEnabledProfiles()
                 }
             }
         }
@@ -182,21 +183,23 @@ fun HomeScreen(
         serversVm.clearTapOutcome()
         connectTarget(o.server)
     }
-    // Phase-2 pipelines: F1 runs inline (no sheet); F0 Done chains an
-    // F1 auto-slice on new/changed rows. Failures toast honestly.
-    val findState by serversVm.findState.collectAsState()
-    LaunchedEffect(findState) {
-        val f = findState as? ServersViewModel.FindState.Failed ?: return@LaunchedEffect
-        serversVm.clearFind()
-        Toast.makeText(ctx, f.msg, Toast.LENGTH_LONG).show()
-    }
+    // The fetch button FETCHES — nothing more. The old F0→F1 auto-slice is
+    // gone on purpose: it silently started the cheap hunt after every sync
+    // (up to its own 3-min deadline) and told the user nothing about it.
+    // Testing is an explicit user action now: the ⚡ real-core probe.
     val fetchState by profilesVm.fetchState.collectAsState()
     LaunchedEffect(fetchState) {
         when (val f = fetchState) {
             is ProfilesViewModel.FetchState.Done -> {
                 profilesVm.clearFetch()
-                Toast.makeText(ctx, "همگام شد: ${f.done.kept} حفظ، ${f.done.added} جدید", Toast.LENGTH_SHORT).show()
-                if (f.done.sliceIds.isNotEmpty()) serversVm.findHealthy(target = 10, onlyIds = f.done.sliceIds)
+                val d = f.done
+                val fresh = d.added
+                Toast.makeText(
+                    ctx,
+                    if (fresh > 0) "همگام شد: $fresh کانفیگ جدید — برای تست ⚡ را بزن"
+                    else "همگام شد: ${d.kept} کانفیگ",
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
             is ProfilesViewModel.FetchState.Failed -> {
                 profilesVm.clearFetch()
