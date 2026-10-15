@@ -288,14 +288,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         val target = pickServer(servers) ?: run { routeNoServer(); return null }
-        // 1A: no interrogation dialog — inline single test on the hero
-        // server (spinner on its chip), toast explains; the next tap
-        // connects once proven, retests while still dark.
-        if ((target.latencyMs ?: 0) <= 0) {
-            viewModelScope.launch { _events.emit(HomeEvent.Toast("در حال تست سرور…")) }
-            serversVm.testSingleServer(target.id)
-            return null
-        }
+        // Hero connect just connects — no test, no gate. A dead pick fails
+        // fast at the engine with a visible error; rows test first (tapServer).
         return target
     }
 
