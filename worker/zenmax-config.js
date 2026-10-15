@@ -158,6 +158,16 @@ async function ensureCrowdTables(db) {
     try { await db.prepare(`ALTER TABLE configs ADD COLUMN ${col}`).run(); } catch (_) {}
   }
   try { await db.prepare(`ALTER TABLE operators ADD COLUMN mncs TEXT NOT NULL DEFAULT '[]'`).run(); } catch (_) {}
+  // Path attribution: the operator column is the SIM/network identity, these
+  // two are the REAL egress path seen at the edge. Recorded together so a
+  // later analysis can ask "how do config X configs perform on RighTel's
+  // path" without changing which operator a verdict was credited to.
+  for (const col of [
+    "path_as_org TEXT NOT NULL DEFAULT ''",
+    "path_asn INTEGER",
+  ]) {
+    try { await db.prepare(`ALTER TABLE reports ADD COLUMN ${col}`).run(); } catch (_) {}
+  }
   // W2: MNC-hint backfill for the known Iranian SIMs (admin can override;
   // only fills blanks so operator edits are never clobbered). Lives here —
   // not only in ensureOperators — so it applies without waiting for cron.
@@ -346,18 +356,40 @@ async function checkMassDeath(db, hash, operator) {
   return false;
 }
 
+/**
+ * The REAL egress path of the caller, as Cloudflare sees it at the edge.
+ * Recorded next to (never instead of) the operator: the operator is what the
+ * SIM/network identity says, this is where the bytes actually went. A
+ * Samantel SIM routinely egresses over another carrier's core (shared
+ * core/transit/CGNAT), which is invisible in the SIM but decisive for
+ * "which configs can reach me".
+ */
+function edgePath(req) {
+  const cf = (req && req.cf) || {};
+  if (!cf.asOrganization && !cf.asn) return null;
+  return { as_org: String(cf.asOrganization || ""), asn: cf.asn ?? null };
+}
+
 // W2: shared verdict ingest (single + batch): 5-min dupes collapse,
 // score recomputes, mass-death trips. Returns 'inserted' | 'duplicate'.
-async function ingestReport(db, hash, op, ok, delay, device) {
+// `path` = the REAL traffic path seen at the Cloudflare edge
+// ({as_org, asn}) or null. It is recorded ALONGSIDE the operator, never
+// instead of it: the operator is what the SIM/network says, the path is
+// where the bytes actually went (a Samantel SIM can egress over RighTel's
+// core — shared core/transit — and that is exactly the kind of question
+// per-path analysis needs answered later.
+async function ingestReport(db, hash, op, ok, delay, device, path) {
   const t = nowMs();
   const dup = await db.prepare(
     `SELECT 1 FROM reports WHERE device_id=? AND config_hash=? AND operator=? AND created_at>? LIMIT 1`
   ).bind(String(device), String(hash), op, t - 5 * 60 * 1000).first();
   if (dup) return "duplicate";
+  const pOrg = String((path && path.as_org) || "").slice(0, 96);
+  const pAsn = path && Number.isFinite(path.asn) ? Number(path.asn) : null;
   await db.prepare(
-    `INSERT INTO reports (config_hash, operator, success, delay_ms, device_id, app_version, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).bind(String(hash), op, ok, Math.max(0, delay | 0), String(device), "", t).run();
+    `INSERT INTO reports (config_hash, operator, success, delay_ms, device_id, app_version, created_at, path_as_org, path_asn)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(String(hash), op, ok, Math.max(0, delay | 0), String(device), "", t, pOrg, pAsn).run();
   await recomputeScore(db, String(hash), op);
   await checkMassDeath(db, String(hash), op);
   return "inserted";
@@ -522,7 +554,7 @@ async function handleReport(db, req) {
   if ((cnt?.c || 0) >= REPORT_LIMIT_PER_HOUR) return json({ error: "rate limited" }, 429);
   // ignore exact duplicates within 5 min (same device+config+operator);
   // scoring + mass-death share one ingest path with the batch endpoint.
-  const res = await ingestReport(db, String(config_hash), operator, ok, parseInt(delay_ms, 10) || 0, String(device_id));
+  const res = await ingestReport(db, String(config_hash), operator, ok, parseInt(delay_ms, 10) || 0, String(device_id), edgePath(req));
   if (res === "duplicate") return json({ ok: true, duplicate: true });
   try {
     await db.prepare(`ALTER TABLE devices ADD COLUMN phone_model TEXT NOT NULL DEFAULT ''`).run();
@@ -556,7 +588,7 @@ async function handleReports(db, req) {
     const h = String(r?.config_hash || "");
     const s = r?.success;
     if (!h || (s !== 0 && s !== 1 && s !== true && s !== false)) continue;
-    const res = await ingestReport(db, h, op, (s === 1 || s === true) ? 1 : 0, parseInt(r?.delay_ms, 10) || 0, dev);
+    const res = await ingestReport(db, h, op, (s === 1 || s === true) ? 1 : 0, parseInt(r?.delay_ms, 10) || 0, dev, edgePath(req));
     if (res === "inserted") accepted++; else duplicates++;
   }
   try {
@@ -728,15 +760,28 @@ async function handleMix(db, url, req) {
 
 // W2: operator hint by request IP (carrier AS name). General on anything
 // unknown — the app chain falls through to general anyway.
+//
+// ORDER + WORDING MATTER, proven against live AS org names (2026-10):
+//   "Mobile Communication Company of Iran PLC"     (AS 197207)  = MCI
+//   "Mobile Telecommunication Company of Iran PLC" (Irancell)  = MTN
+//   "Telecommunication Company of Iran"            (TCI)        = MCI's parent
+// One word separates MCI from Irancell, and the previous table mapped BOTH
+// to mci — the Communication one to nothing (general) and the
+// Telecommunication one to the wrong carrier.
 function hintFromAsOrg(asOrg) {
   const s = String(asOrg || "").toLowerCase();
   if (!s) return "general";
-  if (/mci|hamrah.?aval|mobile telecommunication company/.test(s)) return "mci";
+  // Irancell's brand, then MTN's legal entity (needs "mobile" + "tele").
   if (/irancell|\bmtn\b/.test(s)) return "mtn";
+  if (/mobile telecommunication/.test(s)) return "mtn";
+  // MCI: legal entity name (Communication, no "tele"), brand, abbreviations.
+  if (/mobile communication company|mcci|mci|hamrah/.test(s)) return "mci";
+  // TCI is MCI's parent company, not Mokhabarat Telecom.
+  if (/telecommunication company of iran|\btci\b/.test(s)) return "mci";
   if (/rightel/.test(s)) return "rightel";
   if (/shatel|\bsht\b/.test(s)) return "sht";
   if (/saman|samantel/.test(s)) return "sam";
-  if (/mokhaberat|telecommunication company of iran|\btci\b/.test(s)) return "mkh";
+  if (/mokhaberat/.test(s)) return "mkh";
   if (/mobinnet|mobin/.test(s)) return "mobinnet";
   if (/asiatech/.test(s)) return "asiatech";
   if (/hiweb|hi web/.test(s)) return "hiweb";

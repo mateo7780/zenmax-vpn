@@ -179,16 +179,27 @@ object ConfigCloud {
         val transport: String,
     )
 
-    /** Carrier-name signals (permission-free): used when the numeric
-     * MCC+MNC reads empty (common on dual-SIM/odd ROMs). Returns
-     * operator + MNC where the MNC is established (big four), else "".
-     * Matching is substring, lowercase, on the SIM name first. */
+    /**
+     * Carrier-name signals (permission-free): used when the numeric MCC+MNC
+     * reads empty or is foreign (common on dual-SIM/odd ROMs, and on SIMs
+     * provisioned outside Iran's MCC range). Substring, lowercase.
+     *
+     * WORDING MATTERS — proven against the real names Android hands out:
+     *   "Mobile Communication Company of Iran"     = MCI   (Hamrah Aval)
+     *   "Mobile Telecommunication Company of Iran"  = MTN   (Irancell)
+     *   "Telecommunication Company of Iran"         = TCI   = MCI's parent
+     * One word separates MCI from Irancell, so the multi-word forms are
+     * matched BEFORE the short brand forms or the two carriers get swapped.
+     */
     fun operatorForName(name: String): Pair<String, String>? {
         val s = name.trim().lowercase()
         if (s.isEmpty()) return null
         return when {
-            "mci" in s || "hamrah" in s || "همراه اول" in s -> "mci" to "11"
-            "irancell" in s || "mtn" in s || "ایرانسل" in s -> "mtn" to "35"
+            "irancell" in s || "موبایل" in s && "تیلکام" in s || "mtn" in s || "ایرانسل" in s -> "mtn" to "35"
+            "mobile telecommunication" in s -> "mtn" to "35"
+            "mobile communication company" in s || "mci" in s || "mcci" in s ||
+                "hamrah" in s || "همراه اول" in s -> "mci" to "11"
+            "telecommunication company of iran" in s || "tci" in s -> "mci" to "11"
             "rightel" in s || "righ" in s || "رایتل" in s -> "rightel" to ""
             "shatel" in s || "sht" in s || "شاتل" in s -> "sht" to "08"
             "saman" in s || "samantel" in s || "سامانتل" in s -> "sam" to "10"
