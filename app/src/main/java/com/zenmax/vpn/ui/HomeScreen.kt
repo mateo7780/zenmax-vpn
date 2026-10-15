@@ -90,11 +90,10 @@ fun HomeScreen(
             when (e) {
                 is HomeEvent.Toast -> Toast.makeText(ctx, e.msg, Toast.LENGTH_LONG).show()
                 HomeEvent.GoProfiles -> onNavigateToProfiles()
-                // Nothing fresh — run the REAL core probe (the ⚡ behavior), never the
-                // old cheap hunt and never a blind connect. It streams
-                // verdicts, so the list re-sorts within seconds, and the
-                // progress bar is visible + cancellable.
-                HomeEvent.OpenFind -> {
+                // Nothing fresh — run the REAL core probe (the ⚡ behavior), never a blind
+                // connect. It streams verdicts, so the list fills within
+                // seconds, and the progress bar is visible + cancellable.
+                HomeEvent.RunRealProbe -> {
                     profilesVm.probeAllEnabledProfiles()
                 }
             }
@@ -547,9 +546,8 @@ private fun ProbeBar(f: ProbeFilling, onCancel: () -> Unit) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 (when (f.kind) {
-                    ProbeKind.FIND -> "در حال جستجو… "
                     ProbeKind.FETCH -> "در حال دریافت… "
-                    ProbeKind.PROBE -> "تست دستی… "
+                    ProbeKind.PROBE -> "تست واقعی… "
                 }) + "${f.done}/${f.total}",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis

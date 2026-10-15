@@ -158,11 +158,6 @@ interface ServerDao {
     @Query("UPDATE servers SET latencyMs = NULL, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)
 
-    /** Phase-2 F1 entry: clear DISPLAY to NULL on every row — scores
-     * (runs/wins), selection and testing flags are untouched. */
-    @Query("UPDATE servers SET latencyMs = NULL, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0")
-    suspend fun resetLatenciesAll()
-
     /** Card-honesty touch: set display latency WITHOUT touching success-rate
      * counters (verify/proof already scored via recordOutcome — calling
      * updateProbeResult here would double-count). Manual single tests and

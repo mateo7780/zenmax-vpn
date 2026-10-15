@@ -276,58 +276,6 @@ class Repository(
         open to refused
     }
 
-    /**
-     * TCP ping sweep (F1/F0): raw socket connect timing per server, bounded
-     * concurrency, cancellable, with n/N progress. Returns one row per
-     * server: tcpMs = connect ms, null = refused/timeout/filtered.
-     * NEVER a verdict — TCP-open still needs the real handshake; it only
-     * ORDERS verification (tcping-fastest first).
-     */
-    data class TcpingResult(val serverId: Long, val tcpMs: Int?)
-
-    suspend fun tcping(
-        servers: List<Server>,
-        timeoutMs: Int = 3000,
-        concurrency: Int = 64,
-        onSwept: (suspend (done: Int, total: Int) -> Unit)? = null,
-    ): List<TcpingResult> = withContext(Dispatchers.IO) {
-        if (servers.isEmpty()) return@withContext emptyList()
-        val providers = dialProviders()
-        val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
-        val out = java.util.concurrent.ConcurrentHashMap<Long, Int?>()
-        val swept = java.util.concurrent.atomic.AtomicInteger(0)
-        val total = servers.size
-        supervisorScope {
-            servers.map { s ->
-                async {
-                    sem.withPermit {
-                        try {
-                            ensureActive()
-                            val dialHost = DnsBootstrap.resolveHost(s.host, providers)
-                            val start = System.nanoTime()
-                            try {
-                                java.net.Socket().use { sock ->
-                                    sock.connect(java.net.InetSocketAddress(dialHost, s.port), timeoutMs)
-                                }
-                                out[s.id] = ((System.nanoTime() - start) / 1_000_000).toInt().coerceAtLeast(1)
-                            } catch (_: Exception) {
-                                out[s.id] = null
-                            }
-                        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                            out[s.id] = null
-                        } finally {
-                            val d = swept.incrementAndGet()
-                            try { onSwept?.invoke(d, total) } catch (_: Exception) {}
-                        }
-                    }
-                }
-            }.forEach {
-                try { it.await() } catch (_: Exception) {}
-            }
-        }
-        servers.map { TcpingResult(it.id, out[it.id]) }
-    }
-
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
         timeoutMs: Long = 3_000,

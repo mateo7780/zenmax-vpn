@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
 /** Slim probe progress for the bar above the hero button. */
-enum class ProbeKind { FIND, FETCH, PROBE }
+enum class ProbeKind { FETCH, PROBE }
 data class ProbeFilling(val done: Int, val total: Int, val kind: ProbeKind)
 
 /**
@@ -86,8 +86,9 @@ data class HomeUiState(
 sealed interface HomeEvent {
     data class Toast(val msg: String) : HomeEvent
     data object GoProfiles : HomeEvent
-    /** F2: nothing fresh — open the explicit FIND sheet, never blind. */
-    data object OpenFind : HomeEvent
+    /** Nothing fresh to connect to — run the REAL core probe instead of a
+     * blind connect (it streams verdicts, so the list fills in seconds). */
+    data object RunRealProbe : HomeEvent
 }
 
 /** Raw engine errors -> friendly Persian. Raw text stays behind «جزئیات». */
@@ -185,7 +186,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 svm.servers, pwm.profiles, pwm.probingProfileIds,
                 pwm.isFilling, vvm.state, vvm.otherVpnActive,
                 BrainCache.flow, _manualConfirm, _operator,
-                svm.findState, pwm.fetchState,
+                pwm.fetchState,
             ) { flows ->
                 @Suppress("UNCHECKED_CAST")
                 val servers = flows[0] as List<Server>
@@ -196,9 +197,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val quota = flows[6] as BrainCache.Snapshot
                 val manualConfirm = flows[7] as Boolean
                 val op = flows[8] as ConfigCloud.OperatorDecision?
-                val find = flows[9] as ServersViewModel.FindState
-                val fetch = flows[10] as ProfilesViewModel.FetchState
-                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, manualConfirm, op, find, fetch)
+                val fetch = flows[9] as ProfilesViewModel.FetchState
+                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, manualConfirm, op, fetch)
             }
                 // Item 14: full-list scans (fastest/basket/switch-target) run
                 // on Default, not the UI thread, and identical states never
@@ -227,7 +227,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         quota: BrainCache.Snapshot,
         manualConfirm: Boolean,
         op: ConfigCloud.OperatorDecision?,
-        find: ServersViewModel.FindState,
         fetch: ProfilesViewModel.FetchState,
     ): HomeUiState {
         // Phase 2: always-manual single list. DB isTesting is the sole
@@ -235,11 +234,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val selected = servers.firstOrNull { it.isSelected }
         val server = selected ?: servers.firstOrNull()
         val live = tunnel is VpnViewModel.VpnState.Connected || tunnel is VpnViewModel.VpnState.Switching
-        // ONE progress slot: F1 find first, then F0 fetch, then a manual
-        // profile probe. The cancel button routes by the same order.
-        val findBar = (find as? ServersViewModel.FindState.Running)?.progress?.let {
-            ProbeFilling(done = it.done, total = it.total.coerceAtLeast(1), kind = ProbeKind.FIND)
-        }
+        // ONE progress slot: F0 fetch first, then the real-core probe.
+        // The cancel button routes by the same order.
         val fetchBar = (fetch as? ProfilesViewModel.FetchState.Running)?.let {
             ProbeFilling(done = 0, total = 1, kind = ProbeKind.FETCH)
         }
@@ -253,7 +249,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 kind = ProbeKind.PROBE,
             )
         } else null
-        val filling = findBar ?: fetchBar ?: manualBar
+        val filling = fetchBar ?: manualBar
         // Phase-2 fixed row sort (NOT score): proven ping-asc, blanks,
         // timeout, failed. Runs on Default (combine flowOn), never UI thread.
         val rows = servers.sortedForRows()
@@ -347,17 +343,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.i("Home", "connect: fresh ${fresh.name} — immediate")
             return fresh
         }
-        // F2: nothing fresh — open the explicit FIND sheet, never a blind
-        // connect and never an auto fill from the tap path.
+        // Nothing fresh — never a blind connect: ask for the real-core probe,
+        // which fills the list within seconds and stays cancellable.
         if (profilesVm.probingProfileIds.value.isNotEmpty()) {
             if (!profilesVm.isFilling.value) profilesVm.setFilling(true)
-            LogCollector.i("Home", "connect: fill already running — joining")
-            viewModelScope.launch { _events.emit(HomeEvent.Toast("در حال جستجو…")) }
+            LogCollector.i("Home", "connect: probe already running — joining")
+            viewModelScope.launch { _events.emit(HomeEvent.Toast("تست در حال اجراست…")) }
             return null
         }
         if (profilesVm.isFilling.value) return null
-        LogCollector.i("Home", "connect: nothing fresh — opening FIND")
-        viewModelScope.launch { _events.emit(HomeEvent.OpenFind) }
+        LogCollector.i("Home", "connect: nothing fresh — running the real probe")
+        viewModelScope.launch { _events.emit(HomeEvent.RunRealProbe) }
         return null
     }
 
@@ -509,10 +505,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         LogCollector.i("Home", "Connect cancelled by user")
     }
 
-    /** Cancel whatever the single progress slot shows (FIND > FETCH > manual). */
+    /** Cancel whatever the single progress slot shows (FETCH > probe). */
     fun cancelFill() {
-        when (val f = _uiState.value.filling?.kind) {
-            ProbeKind.FIND -> try { serversVm.cancelFind() } catch (_: Exception) {}
+        when (_uiState.value.filling?.kind) {
             ProbeKind.FETCH -> try { profilesVm.cancelFetch() } catch (_: Exception) {}
             else -> {
                 try { profilesVm.cancelProbe() } catch (_: Exception) {}
