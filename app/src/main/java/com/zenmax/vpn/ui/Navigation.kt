@@ -301,7 +301,7 @@ fun NavigationRoot(app: ZenMaxApplication) {
         snackbarHost = { SnackbarHost(snackState) }
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
-            AppNavHost(navController, vpnVm, serversVm, profilesVm)
+            AppNavHost(navController, vpnVm, serversVm, profilesVm, homeVm)
         }
     }
 }
@@ -322,6 +322,7 @@ fun AppNavHost(
     vpnVm: VpnViewModel,
     serversVm: ServersViewModel,
     profilesVm: ProfilesViewModel,
+    homeVm: HomeViewModel,
     startDestination: String = Screen.Home.route
 ) {
     NavHost(navController = navController, startDestination = startDestination) {
