@@ -129,38 +129,62 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val _operator = MutableStateFlow<ConfigCloud.OperatorDecision?>(null)
     val operator: StateFlow<ConfigCloud.OperatorDecision?> = _operator.asStateFlow()
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var opDebounceJob: Job? = null
     @Volatile private var lastOpDetectMs = 0L
 
+    /**
+     * Explicit refresh (attach, settings save, picker): runs NOW, cancelling
+     * any pending debounced run — the user asked, so there is nothing to wait
+     * for.
+     */
     fun refreshOperator() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        opDebounceJob?.cancel()
+        opDebounceJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try { runOperatorDetect() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Network-callback refresh: DEBOUNCED, never dropped. A wifi↔cell
+     * handoff fires onLost + onAvailable + onCapabilitiesChanged within
+     * milliseconds; the old 5s drop-guard ran the FIRST event (mid-handoff,
+     * stale transport) and discarded the rest, so the label froze until an
+     * app restart. Now the LAST event wins: detect runs [delayMs] after the
+     * burst settles, when activeNetwork already reflects the new transport.
+     */
+    private fun scheduleOperatorRefresh(delayMs: Long = 1_200L) {
+        opDebounceJob?.cancel()
+        opDebounceJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                // 5s flap guard — capabilities flap; the label moves on change only.
-                val now = System.currentTimeMillis()
-                if (now - lastOpDetectMs < 5_000) return@launch
-                lastOpDetectMs = now
-                // The worker hint reads the PUBLIC IP's AS — through our own
-                // tunnel that is the EXIT server's ISP, so the hint must be
-                // declared untrustworthy while the tunnel is up or switching.
-                val st = try { vpnVm.state.value } catch (_: Exception) { null }
-                val up = st is VpnViewModel.VpnState.Connected ||
-                    st is VpnViewModel.VpnState.Switching ||
-                    st is VpnViewModel.VpnState.Connecting
-                val d = ConfigCloud.detectOperator(ctx, up)
-                if (_operator.value != d) _operator.value = d
+                kotlinx.coroutines.delay(delayMs)
+                runOperatorDetect()
             } catch (_: Exception) {}
         }
+    }
+
+    private suspend fun runOperatorDetect() {
+        lastOpDetectMs = System.currentTimeMillis()
+        // The worker hint reads the PUBLIC IP's AS — through our own
+        // tunnel that is the EXIT server's ISP, so the hint must be
+        // declared untrustworthy while the tunnel is up or switching.
+        val st = try { vpnVm.state.value } catch (_: Exception) { null }
+        val up = st is VpnViewModel.VpnState.Connected ||
+            st is VpnViewModel.VpnState.Switching ||
+            st is VpnViewModel.VpnState.Connecting
+        val d = ConfigCloud.detectOperator(ctx, up)
+        if (_operator.value != d) _operator.value = d
     }
 
     private fun watchNetworkForOperator() {
         try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { refreshOperator() }
-                override fun onLost(network: android.net.Network) { refreshOperator() }
+                override fun onAvailable(network: android.net.Network) { scheduleOperatorRefresh() }
+                override fun onLost(network: android.net.Network) { scheduleOperatorRefresh() }
                 override fun onCapabilitiesChanged(
                     network: android.net.Network,
                     caps: android.net.NetworkCapabilities,
-                ) { refreshOperator() }
+                ) { scheduleOperatorRefresh() }
             }
             cm.registerNetworkCallback(
                 android.net.NetworkRequest.Builder()
@@ -210,6 +234,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        try { opDebounceJob?.cancel() } catch (_: Exception) {}
+        opDebounceJob = null
         try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             netCallback?.let { cm.unregisterNetworkCallback(it) }
