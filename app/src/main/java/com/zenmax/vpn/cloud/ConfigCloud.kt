@@ -220,26 +220,36 @@ object ConfigCloud {
     private fun normMnc(s: String): String = s.trim().trimStart('0').ifEmpty { "0" }
 
     /**
-     * MCC of Iran. Every operator in this app is Iranian, so an MCC that is
-     * not 404 means the digits describe something else entirely — a broken
-     * modem profile or an MVNO/IoT SIM provisioned outside the assigned
-     * range (observed on a real SamanTel SIM: sim=43201 net=43211).
-     * Trusting the MNC of a FOREIGN MCC is how 43211 became "همراه اول":
-     * MNC 11 inside another country's MCC is a coincidence, not Hamrah Aval.
+     * MCC of Iran, for REPORTING only. Some handsets report a permanently
+     * wrong country prefix while their MNC digits stay correct, so this is
+     * never used to reject a mapping - only to log that the modem profile
+     * is off, which is worth seeing in the logs.
      */
     private const val IR_MCC = "404"
 
     /**
-     * MCC+MNC ("404011", "43211") -> operator id + RAW MNC, or null.
+     * MCC+MNC -> operator id + RAW MNC, or null.
+     *
      * The RAW MNC (as the SIM reports it) is returned on purpose: it keys
      * per-net memory (`cell/<MNC>`) and must stay stable across releases.
-     * Comparison alone is normalized, so 3-digit MNCs (Samantel is 404/010)
-     * resolve, and a foreign MCC never resolves at all.
+     *
+     * NO MCC GATE — deliberately, from real devices. Some handsets report a
+     * permanently wrong country prefix while the MNC digits stay correct
+     * (observed: one device reports sim=net=43211 for every SIM, i.e. a MCI
+     * line behind a broken modem profile, and 43201 for a Samantel one).
+     * Rejecting a foreign MCC threw away the only CORRECT signal and left
+     * the stale operator NAME to decide. Comparison is normalized, so 3-digit
+     * MNCs (Samantel is 404/010) resolve; an unknown MNC still returns null,
+     * which is what keeps most roaming out of our buckets.
+     *
+     * KNOWN TRADE-OFF: a SIM whose foreign MNC collides with one of ours
+     * (O2 UK 234/10 vs Samantel 10) resolves to our operator. That only
+     * mislabels one roaming visitor's crowd verdicts, while the alternative
+     * - rejecting foreign MCCs - mislabels EVERY SIM on the handsets with a
+     * broken country prefix, which is the case actually observed here.
      */
     fun operatorForMccMnc(mccMnc: String): Pair<String, String>? {
         if (mccMnc.length < 5) return null
-        val mcc = mccMnc.substring(0, 3)
-        if (mcc != IR_MCC) return null
         val raw = mccMnc.substring(3)
         val n = normMnc(raw)
         return when (n) {
@@ -410,14 +420,13 @@ object ConfigCloud {
                 )
                 val simMapped = operatorForMccMnc(sim)
                 val netMapped = if (net != sim) operatorForMccMnc(net) else null
-                // A foreign MCC is not a dead end, it is a signal: the MNC
-                // digits below it belong to another numbering plan. Say so
-                // loudly instead of silently falling through to names.
+                // A wrong country prefix is a broken modem profile, not a
+                // different plan: say it out loud, but keep trusting the MNC.
                 for ((label, code) in listOf("sim" to sim, "net" to net)) {
-                    if (code.length >= 5 && code.substring(0, 3) != "404") {
+                    if (code.length >= 5 && code.substring(0, 3) != IR_MCC) {
                         com.zenmax.vpn.log.LogCollector.w(
                             "Operator",
-                            "foreign MCC: $label=$code (mcc=${code.substring(0, 3)} != 404) — MNC digits not ours, names decide"
+                            "foreign MCC: $label=$code (mcc=${code.substring(0, 3)} != $IR_MCC) — modem profile off, MNC digits still used"
                         )
                     }
                 }
@@ -434,25 +443,27 @@ object ConfigCloud {
                     return@withContext decide("general", "default", "")
                 }
 
-                if (simMapped != null && netMapped != null && simMapped.first != netMapped.first) {
-                    // Conflict: SIM and network disagree (dual carriers /
-                    // roaming) — general fallback with a WARN, never a guess.
-                    com.zenmax.vpn.log.LogCollector.w("Operator", "conflict sim=${simMapped.first} net=${netMapped.first} — general fallback")
-                    return@withContext decide("general", "conflict", "")
-                }
-                // Cellular: the serving network carries the bytes, so it
-                // outranks the SIM card's carrier.
-                if (netMapped != null) return@withContext decide(netMapped.first, "net", netMapped.second)
+                // Cellular: the SUBSCRIBER is the SIM card — that is who pays
+                // and whose config conditions matter, and it is the only
+                // stable identity (the owner switches SIMs; the serving
+                // network stays whatever core the line rides on).
                 if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
-                // Numeric reads empty (dual-SIM/odd ROMs) — fall back to the
-                // carrier NAME strings (still permission-free).
+                // Numeric silent (dual-SIM/odd ROMs): names next, SIM first.
                 val simNameMapped = operatorForName(simName)
-                val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
-                if (simNameMapped != null && netNameMapped != null && simNameMapped.first != netNameMapped.first) {
-                    com.zenmax.vpn.log.LogCollector.w("Operator", "conflict simName=${simNameMapped.first} netName=${netNameMapped.first} — general fallback")
-                    return@withContext decide("general", "conflict", "")
-                }
                 if (simNameMapped != null) return@withContext decide(simNameMapped.first, "sim_name", simNameMapped.second)
+                // Only now does the serving network speak. A SIM/network
+                // mismatch is NORMAL here (a Samantel SIM legitimately rides
+                // MCI's core), so it is a fallback - never a conflict→general.
+                if (netMapped != null) {
+                    if (simMapped != null) {
+                        com.zenmax.vpn.log.LogCollector.i(
+                            "Operator",
+                            "note: SIM=${simMapped.first} but serving network=${netMapped.first} — subscriber wins"
+                        )
+                    }
+                    return@withContext decide(netMapped.first, "net", netMapped.second)
+                }
+                val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
                 if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
