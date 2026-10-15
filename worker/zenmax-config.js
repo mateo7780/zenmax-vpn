@@ -253,6 +253,12 @@ async function getCycleUsage(db, deviceId, q) {
   return { used, cycle_start: start, days_left: daysLeft };
 }
 
+// A config serves/displays only if its upstream source isn't disabled.
+// Manual configs and configs of deleted sources have no upstream row and
+// stay visible. `a` is the configs alias in the calling query.
+const visibleSrc = (a) => `NOT EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=0)`;
+const hiddenSrc = (a) => `EXISTS (SELECT 1 FROM upstream_sources u WHERE ('sub:'||u.id)=${a}.source AND u.enabled=0)`;
+
 // ── DB ops ─────────────────────────────────────────────────
 async function upsertConfig(db, uri, source) {
   const ident = identityOf(uri);
@@ -415,10 +421,10 @@ async function handleLists(db) {
     const row = await db.prepare(
       `SELECT COUNT(*) c, MAX(s.updated_at) u FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0`
+       WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}`
     ).bind(op).first();
     const gen = op === "general" ? await db.prepare(
-      `SELECT COUNT(*) c FROM configs WHERE enabled=1 AND stale=0 AND archived=0`
+      `SELECT COUNT(*) c FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')}`
     ).first() : null;
     out[op] = {
       name_fa: o.name_fa,
@@ -458,14 +464,14 @@ async function handleConfigs(db, url) {
     rows = (await db.prepare(
       `SELECT c.uri, COALESCE(s.score, 0.5) score FROM configs c
        LEFT JOIN config_stats s ON s.config_hash=c.hash AND s.operator='general'
-       WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
+       WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
        ORDER BY score DESC, c.last_seen DESC LIMIT ?`
     ).bind(limit).all()).results || [];
   } else {
     rows = (await db.prepare(
       `SELECT c.uri, s.score FROM config_stats s
        JOIN configs c ON c.hash=s.config_hash
-       WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND s.score>0.15
+       WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND s.score>0.15 AND ${visibleSrc('c')}
        ORDER BY s.score DESC LIMIT ?`
     ).bind(op, limit).all()).results || [];
     // top-up: scored rows first, then freshest pool configs to fill the list.
@@ -473,7 +479,7 @@ async function handleConfigs(db, url) {
     if (rows.length < limit) {
       const have = new Set(rows.map((r) => r.uri));
       const extra = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit * 2).all()).results || [];
       for (const r of extra) {
         if (rows.length >= limit) break;
@@ -483,7 +489,7 @@ async function handleConfigs(db, url) {
     // absolute fallback (empty pool edge): whatever is enabled
     if (rows.length === 0) {
       rows = (await db.prepare(
-        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 ORDER BY last_seen DESC LIMIT ?`
+        `SELECT uri, 0.5 score FROM configs WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')} ORDER BY last_seen DESC LIMIT ?`
       ).bind(limit).all()).results || [];
     }
   }
@@ -617,7 +623,7 @@ async function handleMix(db, url, req) {
      FROM reports r
      JOIN configs c ON c.hash = r.config_hash
      LEFT JOIN config_stats s ON s.config_hash = c.hash AND s.operator = ?
-     WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0
+     WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')}
      GROUP BY c.hash
      HAVING COUNT(*) >= 3 AND COUNT(DISTINCT r.device_id) >= 2
      ORDER BY score DESC LIMIT 300`
@@ -639,13 +645,13 @@ async function handleMix(db, url, req) {
   // Untested pool: enabled, fresh, zero windowed reports anywhere.
   const untestedRows = (await db.prepare(
     `SELECT c.hash, c.uri, c.protocol, c.served_count FROM configs c
-     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
      AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)
      ORDER BY c.served_count ASC, c.last_seen DESC LIMIT ?`
   ).bind(since, K * 4 + 20).all()).results || [];
   const untestedAvail = (await db.prepare(
     `SELECT COUNT(*) c FROM configs c
-     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0
+     WHERE c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}
      AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.config_hash=c.hash AND r.created_at>?)`
   ).bind(since).first())?.c || 0;
   const exploreTarget = Math.min(K, untestedAvail);
@@ -670,7 +676,7 @@ async function handleMix(db, url, req) {
     // repeated fetches rotate instead of hammering the same newest rows.
     const cold = (await db.prepare(
       `SELECT hash, uri, protocol FROM configs
-       WHERE enabled=1 AND stale=0 AND archived=0
+       WHERE enabled=1 AND stale=0 AND archived=0 AND ${visibleSrc('configs')}
        ORDER BY served_count ASC, last_seen DESC LIMIT ?`
     ).bind(Math.max(limit - K, 0) + 20).all()).results || [];
     provenList = await takeCapped(cold.map((r) => ({ ...r, score: 0.5 })), Math.max(limit - K, 0));
@@ -863,7 +869,7 @@ export default {
             `SELECT c.hash, c.protocol, c.source, c.last_seen, s.success, s.fail, s.avg_delay, s.score,
               s.devices, s.median_delay
              FROM config_stats s JOIN configs c ON c.hash=s.config_hash
-             WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 ORDER BY s.score DESC LIMIT ?`
+             WHERE s.operator=? AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')} ORDER BY s.score DESC LIMIT ?`
           ).bind(op, limit).all()).results || [];
           return json({ operator: op, configs: rows });
         }
@@ -890,20 +896,23 @@ export default {
           return json({ ok: true, sources: res });
         }
         if (url.pathname === "/admin/stats" && req.method === "GET") {
-          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1 AND archived=0`).first();
+          const pool = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE enabled=1 AND archived=0 AND ${visibleSrc('configs')}`).first();
+          // Disabled-source configs: hidden everywhere — reported as one
+          // aggregate ("N غیرفعال") instead of per-list counts.
+          const dis = await db.prepare(`SELECT COUNT(*) c FROM configs WHERE ${hiddenSrc('configs')}`).first();
           const ops = await getOperators(db);
           const byOp = {};
           for (const o of ops) {
             const r = await db.prepare(
               `SELECT COUNT(*) c FROM config_stats s JOIN configs c ON c.hash=s.config_hash
-               WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0`
+               WHERE s.operator=? AND s.score>0.15 AND c.enabled=1 AND c.stale=0 AND c.archived=0 AND ${visibleSrc('c')}`
             ).bind(o.id).first();
             byOp[o.id] = r?.c || 0;
           }
           const dev = await db.prepare(`SELECT COUNT(*) c FROM devices`).first();
           let blocked = 0;
           try { blocked = (await db.prepare(`SELECT COUNT(*) c FROM blocked_devices`).first())?.c || 0; } catch {}
-          return json({ pool: pool?.c || 0, healthy_by_operator: byOp, devices: dev?.c || 0, blocked });
+          return json({ pool: pool?.c || 0, disabled_configs: dis?.c || 0, healthy_by_operator: byOp, devices: dev?.c || 0, blocked });
         }
         if (url.pathname === "/admin/configs/disable" && req.method === "POST") {
           let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
@@ -917,9 +926,6 @@ export default {
           return json({ ok: true, hash: b.hash, excluded: !still, pool_enabled: pool?.c || 0 });
         }
         if (url.pathname === "/admin/crowd/reset" && req.method === "POST") {
-          // W1: crowd RESET (per-op or global). Wipes reports + derived
-          // stats for the target — configs themselves stay. AUDITED: every
-          // reset writes an admin_audit row (reset==audited wipe).
           let b; try { b = await req.json(); } catch { return json({ error: "bad json" }, 400); }
           await ensureCrowdTables(db);
           const op = b?.operator ? String(b.operator).toLowerCase() : null;
