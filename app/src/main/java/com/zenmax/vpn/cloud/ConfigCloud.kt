@@ -259,6 +259,51 @@ object ConfigCloud {
 
     fun netKeyNow(): String? = netKeyFor(currentDecision)
 
+    /**
+     * One-shot operator diagnostics for the "copy log" button: every RAW
+     * signal, not just the verdict, so a wrong decision can be explained
+     * without guessing. Runs a FRESH detection (stale logs are worthless:
+     * they may describe a tunnel-up moment). Permission-free; nothing
+     * identifying leaves the device beyond the hint call the app already
+     * makes on every detection.
+     */
+    suspend fun operatorDiagnostics(ctx: Context, tunnelUp: Boolean): String = withContext(Dispatchers.IO) {
+        val tm = try { ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager } catch (_: Exception) { null }
+        fun t(v: () -> String) = runCatching(v).getOrElse { "ERR:${it.message}" }
+        val sim = t { tm?.simOperator ?: "" }
+        val net = t { tm?.networkOperator ?: "" }
+        val simName = t { tm?.simOperatorName ?: "" }
+        val netName = t { tm?.networkOperatorName ?: "" }
+        val phoneType = t { (tm?.phoneType ?: 0).toString() }
+        val dataState = t { (tm?.dataState ?: 0).toString() }
+        val netCountry = t { tm?.networkCountryIso ?: "" }
+        val simCountry = t { tm?.simCountryIso ?: "" }
+        val transport = activeTransport(ctx)
+        val hintRaw = try {
+            val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
+                .header("User-Agent", "ZenMax/2.0").get().build()
+            client.newCall(req).execute().use { resp -> "${resp.code} " + (resp.body?.string() ?: "") }
+        } catch (e: Exception) { "ERR:${e.message}" }
+        val decision = try { detectOperator(ctx, tunnelUp) } catch (_: Exception) { null }
+        buildString {
+            appendLine("=== ZenMax operator diagnostics ===")
+            appendLine("app=${appVersion(ctx)} base=${baseUrl(ctx)}")
+            appendLine("transport=$transport tunnelUp=$tunnelUp")
+            appendLine("sim=$sim net=$net")
+            appendLine("simName=$simName netName=$netName")
+            appendLine("simCountry=$simCountry networkCountry=$netCountry phoneType=$phoneType dataState=$dataState")
+            appendLine("mappedSim=${operatorForMccMnc(sim)?.first ?: "-"} mappedNet=${operatorForMccMnc(net)?.first ?: "-"}")
+            appendLine("hintRaw=$hintRaw")
+            appendLine("manual=${getManualOperator(ctx) ?: "-"} stored=${getOperator(ctx)}")
+            appendLine(
+                if (decision != null) {
+                    "DECISION operator=${decision.operator} src=${decision.src} mnc=${decision.mnc.ifEmpty { "-" }} name=${decision.faName}"
+                } else "DECISION failed"
+            )
+            appendLine("netKey=${netKeyFor(decision) ?: "-"}")
+        }
+    }
+
     /** Worker IP-based hint (W-track: /api/operator-hint). Null on any failure. */
     suspend fun fetchOperatorHint(ctx: Context): String? {
         return withContext(Dispatchers.IO) {

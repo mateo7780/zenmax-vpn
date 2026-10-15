@@ -346,7 +346,7 @@ fun AppNavHost(
         }
         composable(Screen.Profiles.route) { ProfilesScreen(profilesVm = profilesVm, serversVm = serversVm, vpnVm = vpnVm) }
         composable(Screen.Contribute.route) { ContributeScreen() }
-        composable(Screen.Logs.route) { LogsScreen() }
+        composable(Screen.Logs.route) { LogsScreen(vpnVm = vpnVm) }
         composable(Screen.Settings.route) { SettingsScreen(homeVm = homeVm) }
     }
 }

@@ -28,17 +28,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zenmax.vpn.BuildConfig
+import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.log.LogCollector
+import com.zenmax.vpn.viewmodel.VpnViewModel
+import kotlinx.coroutines.launch
 
 /**
  * In-app log viewer.
  * - Shows all collected logs with timestamps
  * - One-tap copy-all to clipboard
  * - Auto-scrolls to bottom
+ * - «کپی لاگ اپراتور»: runs a FRESH operator detection and copies every raw
+ *   telephony signal + the worker's raw hint answer to the clipboard. Stale
+ *   log lines cannot explain a wrong operator (they may describe a
+ *   tunnel-up moment), so this re-measures instead of replaying.
  */
 @Composable
-fun LogsScreen() {
+fun LogsScreen(vpnVm: VpnViewModel? = null) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var diagBusy by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
     val entries = remember(refreshTrigger) { LogCollector.getAll() }
     val listState = rememberLazyListState()
@@ -191,6 +200,42 @@ fun LogsScreen() {
                 }
             }
         }
+        // Operator diagnostics as its OWN full-width strip: the header row already
+        // carries five controls and must stay uncluttered on narrow screens.
+        TextButton(
+            enabled = !diagBusy,
+            onClick = {
+                if (diagBusy) return@TextButton
+                diagBusy = true
+                scope.launch {
+                    val st = try { vpnVm?.state?.value } catch (_: Exception) { null }
+                    val up = st is VpnViewModel.VpnState.Connected ||
+                        st is VpnViewModel.VpnState.Switching ||
+                        st is VpnViewModel.VpnState.Connecting
+                    val body = try {
+                        ConfigCloud.operatorDiagnostics(context, up)
+                    } catch (e: Exception) {
+                        "diagnostics failed: ${e.message}"
+                    }
+                    diagBusy = false
+                    try {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("ZenMax operator", body))
+                        Toast.makeText(context, "لاگ تشخیص اپراتور کپی شد", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "کپی نشد: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                    refreshTrigger++
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Text(
+                if (diagBusy) "در حال اندازه‌گیری…" else "کپی لاگ تشخیص اپراتور (همه سیگنال‌های خام)",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+
         // Snapshot notice as its own thin strip (kept OUT of the header so the
         // 5 action buttons always fit on narrow screens) — pure Persian, no
         // mid-sentence Latin (bidi scramble).

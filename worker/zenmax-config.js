@@ -747,7 +747,17 @@ function hintFromAsOrg(asOrg) {
 
 async function handleOperatorHint(db, req) {
   const cf = req.cf || {};
-  return json({ operator: hintFromAsOrg(cf.asOrganization), country: cf.country || null });
+  // as_org is echoed so the app can show WHY a detection resolved the way
+  // it did: an empty/foreign as_org means Cloudflare cannot name this line's
+  // ISP (typical for CGNAT/transit), which is a different failure from a
+  // naming table that lacks the carrier. Not sensitive: it describes the
+  // caller's own connection and is available from any IP-info site.
+  return json({
+    operator: hintFromAsOrg(cf.asOrganization),
+    country: cf.country || null,
+    as_org: cf.asOrganization || "",
+    asn: cf.asn ?? null,
+  });
 }
 
 async function handleUsage(db, req) {
