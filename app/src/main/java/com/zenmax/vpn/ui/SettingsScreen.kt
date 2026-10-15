@@ -121,7 +121,6 @@ fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
     var showOperator by remember { mutableStateOf(false) }
     var opOptions by remember { mutableStateOf(com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)) }
     var opPick by remember { mutableStateOf<String?>(null) }
-    val ctx = LocalContext.current
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
     var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
