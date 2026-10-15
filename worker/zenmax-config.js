@@ -700,9 +700,27 @@ async function handleMix(db, url, req) {
   // Shuffle in-band with the device salt (stable within the hour).
   const salt = `${devParam || "anon"}:${hour}`;
   const shape = (r) => ({ uri: r.uri, hash: r.hash, protocol: r.protocol, score: r.score ?? 0.5 });
+  const proven = saltedShuffle(provenList.map(shape), salt + ":p");
+  const explore = saltedShuffle(exploreList.map(shape), salt + ":e");
+  // format=text: same distribution (proven healthy + untested explore) as a
+  // plain subscription body, so the app's normal sync path consumes the mix
+  // contract instead of a second HTTP code path.
+  if ((url.searchParams.get("format") || "") === "text") {
+    const uris = [...proven, ...explore].map((c) => c.uri);
+    return new Response(b64encode(uris.join("\n")), {
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "x-config-count": String(uris.length),
+        "x-proven-count": String(proven.length),
+        "x-explore-count": String(explore.length),
+        "x-operator": op,
+        "x-policy-rev": String(POLICY_REV),
+      },
+    });
+  }
   return json({
-    configs: saltedShuffle(provenList.map(shape), salt + ":p"),
-    explore: saltedShuffle(exploreList.map(shape), salt + ":e"),
+    configs: proven,
+    explore,
     policy: { explore_K: K, fetch_default: MIX_FETCH_DEFAULT, policy_rev: POLICY_REV },
     pool: { proven: provenAvail, untested: untestedAvail },
   });
