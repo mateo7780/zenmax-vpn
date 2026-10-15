@@ -382,11 +382,11 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     } catch (_: Exception) { false }
 
     /**
-     * F0 `دریافت سرورها`: score-preserving sync of every enabled profile
-     * FIRST (scores/latency/selection survive; vanished rows die with
-     * their stats), merged into the SAME list (no sheet). The caller
-     * chains an F1 auto-slice on the returned new/changed ids. Offline →
-     * honest message. Never auto-connects, never publishes a target.
+     * F0 `دریافت سرورها`: score-preserving sync of every enabled profile,
+     * merged into the SAME list. Offline → honest message. Fetch ONLY
+     * downloads — it never searches, never judges health, never
+     * auto-connects, never publishes a target. Testing is the user's
+     * explicit next step (the ⚡ real-core probe).
      */
     fun fetchServers() {
         if (_fetchState.value is FetchState.Running) return
