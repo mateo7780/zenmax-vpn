@@ -308,8 +308,8 @@ object ConfigCloud {
             } catch (_: Exception) { return emptyList() }
             if (infos.isEmpty()) return emptyList()
             val dataSub = try {
-                if (android.os.Build.VERSION.SDK_INT >= 24) sm.defaultDataSubscriptionId
-                else android.telephony.SubscriptionManager.getDefaultDataSubId()
+                // Static, API 24+; minSdk is 26 so no version gate needed.
+                android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
             } catch (_: Exception) { -1 }
             val baseTm = ctx.getSystemService(Context.TELEPHONY_SERVICE)
                 as android.telephony.TelephonyManager
