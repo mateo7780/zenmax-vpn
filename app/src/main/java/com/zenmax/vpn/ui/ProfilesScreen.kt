@@ -45,8 +45,7 @@ import com.zenmax.vpn.viewmodel.VpnViewModel
 fun ProfilesScreen(
     profilesVm: ProfilesViewModel = viewModel(),
     serversVm: ServersViewModel = viewModel(),
-    vpnVm: VpnViewModel = viewModel(),
-    onNavigateToServers: () -> Unit = {}
+    vpnVm: VpnViewModel = viewModel()
 ) {
     val profiles by profilesVm.profiles.collectAsState()
     val servers by serversVm.servers.collectAsState()

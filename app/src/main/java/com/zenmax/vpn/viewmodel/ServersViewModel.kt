@@ -188,35 +188,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Single manual test (one button): result shows inline on the row
-     * (latency/failed via DB flow); the score feeds the success rate.
-     * No dialog, no deep run. A2: the DB isTesting flag is the SOLE
-     * spinning source — no in-memory mirror.
-     */
-    fun testSingleServer(serverId: Long) {
-        if (com.zenmax.vpn.viewmodel.ProbeScope.groupProbing) {
-            _switchMessage.value = "تست گروهی در حال اجراست — چند لحظه بعد تست تکی بگیر"
-            return
-        }
-        viewModelScope.launch {
-            val (ok, bytes) = runSingleVerify(serverId)
-            if (!ok) {
-                // Card tells dead from unknown: -1 = clean fail (dead),
-                // -2 = timeout (unknown), null = ambiguous.
-                // Only a clean fail is ever called "failed".
-                val card = try { servers.value.firstOrNull { it.id == serverId } } catch (_: Exception) { null }
-                _switchMessage.value = if (card != null && card.latencyMs == -1) {
-                    "سرور جواب نداد — failed"
-                } else {
-                    "timeout شد — معلوم نیست، دوباره تست بگیر"
-                }
-            } else if (bytes <= 0) {
-                _switchMessage.value = "وصل شد ولی ترافیک رد نشد"
-            }
-        }
-    }
-
     // ── 1A row taps (zero dialogs) ─────────────────────────────
 
     /**
@@ -373,11 +344,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     /** F1 progress: phase tcping|verify, done/total counters. */
     data class FindProgress(val phase: String, val done: Int, val total: Int)
 
-    /** F1 state: Idle → Running → Done(proven, ping-sorted) / Cancelled / Failed. */
+    /** F1 state: Idle → Running → Done(count) / Cancelled / Failed. The
+     * list itself re-sorts live from DB flows — no result list travels here. */
     sealed interface FindState {
         data object Idle : FindState
         data class Running(val progress: FindProgress) : FindState
-        data class Done(val proven: List<Server>) : FindState
+        data class Done(val proven: Int) : FindState
         data object Cancelled : FindState
         data class Failed(val msg: String) : FindState
     }
@@ -391,27 +363,38 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         findJob = null
     }
 
+    /** Phase-2 F1 entry: clear DISPLAY to NULL on every row — scores
+     * (runs/wins), selection and testing flags are untouched. */
+    fun resetDisplayLatencies() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { db.serverDao().resetLatenciesAll() } catch (_: Exception) {}
+        }
+    }
+
     /**
      * F1 `پیدا کردن سرور سالم`: dedupe by dedupeKey (log collapsed), then
      * verify warm (runs>0, score desc) then cold (tcping order, tcping ALL
      * with n/N progress first) on 4 parallel verify lanes, until [target]
      * proven OR [maxAttempts] OR 3 min. Proven = verify ok + proof bytes.
-     * Cancel keeps every score (honest blanks, never fake rows).
+     * [onlyIds] scopes the hunt (F0 auto-slice on new/changed rows).
+     * Results land in DB (the list re-sorts live); cancel keeps scores
+     * (honest blanks, never fake rows).
      */
-    fun findHealthy(target: Int = 10, maxAttempts: Int = 40) {
+    fun findHealthy(target: Int = 10, maxAttempts: Int = 40, onlyIds: Set<Long>? = null) {
         if (findJob?.isActive == true) return
         findJob = viewModelScope.launch(Dispatchers.IO) {
             _findState.value = FindState.Running(FindProgress("dedupe", 0, 0))
             val repo = Repository(db, ctx)
             try {
                 val all = servers.value.filter { !it.isFakeInfo() }
-                if (all.isEmpty()) {
-                    _findState.value = FindState.Failed("سروری نیست — اول اشتراک اضافه کن")
+                val scoped = if (onlyIds != null) all.filter { it.id in onlyIds } else all
+                if (scoped.isEmpty()) {
+                    _findState.value = FindState.Failed(if (onlyIds != null) "مورد جدیدی نیست" else "سروری نیست — اول اشتراک اضافه کن")
                     return@launch
                 }
                 // Dedupe first — same config twice is tested once.
                 val seen = LinkedHashSet<String>()
-                val cands = all.filter { seen.add(it.dedupeKey()) }
+                val cands = scoped.filter { seen.add(it.dedupeKey()) }
                 if (cands.size < all.size) {
                     LogCollector.i("ServersViewModel", "find: dedupe collapsed ${all.size}→${cands.size}")
                 }
@@ -472,12 +455,12 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 try { com.zenmax.vpn.cloud.ReportSync.flushLive(app) } catch (_: Exception) {}
-                val sorted = proven.sortedBy { it.latencyMs ?: Int.MAX_VALUE }
+                val n = proven.size
                 LogCollector.i(
                     "ServersViewModel",
-                    "find done: ${sorted.size}/$target proven (${attempts.get()} attempts)"
+                    "find done: $n/$target proven (${attempts.get()} attempts)"
                 )
-                _findState.value = FindState.Done(sorted)
+                _findState.value = FindState.Done(n)
             } catch (e: CancellationException) {
                 try { com.zenmax.vpn.cloud.ReportSync.flushLive(ctx) } catch (_: Exception) {}
                 LogCollector.i("ServersViewModel", "find cancelled — scores kept, blanks honest")

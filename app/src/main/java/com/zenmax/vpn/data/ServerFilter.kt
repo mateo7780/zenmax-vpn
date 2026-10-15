@@ -40,14 +40,8 @@ fun Server.isAliveFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long
 }
 
 /** Ping legend owns ONE place (latencyLabel): alive "Nms", timeout "timeout",
- * untested "—", dead "failed". List ORDER owns [sortedForDisplay] below. */
+ * untested blank, dead "failed". List ORDER owns [sortedForRows] below. */
 
-/**
- * Phase-A unified ranking (A1/A2/A4): score desc, then fresh latencyMs,
- * then id. ONE owner for every "best server" decision — winner lanes,
- * fastest picks, pool order and list sort all derive from this.
- * rateOf is [Repository.successRate] (0.45 neutral for untested).
- */
 /** Latency rank for sorts: alive ms first, dead/timeout next, NULL last. */
 fun latencyRank(s: Server): Int {
     val l = s.latencyMs
@@ -57,6 +51,25 @@ fun latencyRank(s: Server): Int {
         else -> l
     }
 }
+
+/**
+ * Phase-2 row sort (fixed, no toggle): proven ping-asc, then blanks
+ * (NULL), then timeout (-2), then failed (-1) last. Tie-break id.
+ */
+fun List<Server>.sortedForRows(): List<Server> =
+    sortedWith(
+        compareBy<Server> {
+            val l = it.latencyMs
+            when {
+                l != null && l > 0 -> 0 // proven — ping-asc below
+                l == null -> 1 // blanks
+                l == -2 -> 2 // timeout
+                else -> 3 // failed
+            }
+        }
+            .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+            .thenBy { it.id }
+    )
 
 /**
  * Stable dedupe identity (F1/F0): rawUri when present, else
@@ -73,33 +86,6 @@ fun Server.dedupeKey(): String {
 fun List<Server>.sortedByScore(rateOf: (Server) -> Double): List<Server> =
     sortedWith(
         compareByDescending<Server> { rateOf(it) }
-            .thenBy { latencyRank(it) }
-            .thenBy { it.id }
-    )
-
-/**
- * ONE fastest replacement (A2): selected-alive-fresh ?: topScore
- * (alive-fresh, score order) ?: firstNonFake ?: first. Null only on
- * empty input. Used by Home/Servers/Profiles.
- */
-fun List<Server>.pickByScore(rateOf: (Server) -> Double, nowMs: Long = System.currentTimeMillis()): Server? {
-    if (isEmpty()) return null
-    val aliveFresh = { s: Server -> !s.isFakeInfo() && s.isAliveFresh(nowMs) }
-    return firstOrNull { it.isSelected && aliveFresh(it) }
-        ?: sortedByScore(rateOf).firstOrNull { aliveFresh(it) }
-        ?: firstOrNull { !it.isFakeInfo() }
-        ?: firstOrNull()
-}
-
-/**
- * ONE list sort rule (A4): alive-fresh first by score, then everything
- * else (untested/dead/timeout) by score. Distinct timeout/failed/untested
- * labels come from latencyLabel (ping semantics untouched).
- */
-fun List<Server>.sortedForDisplay(rateOf: (Server) -> Double, nowMs: Long = System.currentTimeMillis()): List<Server> =
-    sortedWith(
-        compareBy<Server> { if (!it.isFakeInfo() && it.isAliveFresh(nowMs)) 0 else 1 }
-            .thenByDescending { rateOf(it) }
             .thenBy { latencyRank(it) }
             .thenBy { it.id }
     )

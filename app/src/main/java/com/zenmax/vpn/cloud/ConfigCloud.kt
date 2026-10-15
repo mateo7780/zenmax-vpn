@@ -134,12 +134,34 @@ object ConfigCloud {
     data class OperatorDecision(
         val operator: String,
         val faName: String,
-        val src: String, // sim | net | multi | hint | default
+        val src: String, // sim | net | sim_name | net_name | conflict | hint | default
         val mnc: String,
         val transport: String,
     )
 
-    /** MCC+MNC ("43211") -> operator id, or null when unmapped. */
+    /** Carrier-name signals (permission-free): used when the numeric
+     * MCC+MNC reads empty (common on dual-SIM/odd ROMs). Returns
+     * operator + MNC where the MNC is established (big four), else "".
+     * Matching is substring, lowercase, on the SIM name first. */
+    fun operatorForName(name: String): Pair<String, String>? {
+        val s = name.trim().lowercase()
+        if (s.isEmpty()) return null
+        return when {
+            "mci" in s || "hamrah" in s || "همراه اول" in s -> "mci" to "11"
+            "irancell" in s || "mtn" in s || "ایرانسل" in s -> "mtn" to "35"
+            "rightel" in s || "righ" in s || "رایتل" in s -> "rightel" to ""
+            "shatel" in s || "sht" in s || "شاتل" in s -> "sht" to "08"
+            "saman" in s || "samantel" in s || "سامانتل" in s -> "sam" to "10"
+            "mokhaberat" in s || "mkh" in s || "مخابرات" in s -> "mkh" to ""
+            "mobinnet" in s || "mobin" in s || "مبین" in s -> "mobinnet" to ""
+            "asiatech" in s || "آسیاتک" in s -> "asiatech" to ""
+            "hiweb" in s || "hi web" in s || "های‌وب" in s -> "hiweb" to ""
+            "parsonline" in s || "pars online" in s || "پارس" in s -> "parsonline" to ""
+            "pishgaman" in s || "پیشگامان" in s -> "pishgaman" to ""
+            else -> null
+        }
+    }
+    /** MCC+MNC ("43211") -> operator id + raw MNC, or null when unmapped. */
     fun operatorForMccMnc(mccMnc: String): Pair<String, String>? {
         if (mccMnc.length < 5) return null
         return when (mccMnc.substring(3)) {
@@ -239,6 +261,16 @@ object ConfigCloud {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
                 val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
+                val simName = try { tm.simOperatorName ?: "" } catch (_: Exception) { "" }
+                val netName = try { tm.networkOperatorName ?: "" } catch (_: Exception) { "" }
+                // Diagnostics (all permission-free, non-identifying): paste
+                // these log lines when detection looks wrong.
+                com.zenmax.vpn.log.LogCollector.i(
+                    "Operator",
+                    "telephony sim=${sim.ifEmpty { "-" }} net=${net.ifEmpty { "-" }} " +
+                    "simName=${simName.ifEmpty { "-" }} netName=${netName.ifEmpty { "-" }} " +
+                    "transport=$transport"
+                )
                 val simMapped = operatorForMccMnc(sim)
                 val netMapped = if (net != sim) operatorForMccMnc(net) else null
                 if (simMapped != null && netMapped != null && simMapped.first != netMapped.first) {
@@ -249,6 +281,16 @@ object ConfigCloud {
                 }
                 if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
                 if (netMapped != null) return@withContext decide(netMapped.first, "net", netMapped.second)
+                // Numeric reads empty (dual-SIM/odd ROMs) — fall back to the
+                // carrier NAME strings (still permission-free).
+                val simNameMapped = operatorForName(simName)
+                val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
+                if (simNameMapped != null && netNameMapped != null && simNameMapped.first != netNameMapped.first) {
+                    com.zenmax.vpn.log.LogCollector.w("Operator", "conflict simName=${simNameMapped.first} netName=${netNameMapped.first} — general fallback")
+                    return@withContext decide("general", "conflict", "")
+                }
+                if (simNameMapped != null) return@withContext decide(simNameMapped.first, "sim_name", simNameMapped.second)
+                if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
             }

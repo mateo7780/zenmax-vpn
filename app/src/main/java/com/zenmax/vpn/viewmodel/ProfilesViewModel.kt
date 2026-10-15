@@ -294,28 +294,32 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     // machines — the explicit sheets (F1/F0) and manager rows verify
     // on demand instead.
 
-    // ── F0 FETCH (explicit cloud refresh + pick sheet) ──────────
+    // ── F0 FETCH (explicit refresh, merged inline to the SAME list) ──
 
-    /** F0 sheet: proven section + K=3 explore section. */
-    data class FetchSheet(
-        val proven: List<com.zenmax.vpn.data.Server>,
-        val explore: List<com.zenmax.vpn.data.Server>,
+    /** F0 completion: sync counts + the ids to auto-slice with F1. */
+    data class FetchDone(
         val kept: Int,
         val added: Int,
         val removed: Int,
+        val sliceIds: Set<Long>,
     )
 
-    /** F0 state: Idle → Running → Done(sheet) / Failed(honest message). */
+    /** F0 state: Idle → Running → Done(counts+slice) / Failed(honest message). */
     sealed interface FetchState {
         data object Idle : FetchState
         data class Running(val label: String) : FetchState
-        data class Done(val sheet: FetchSheet) : FetchState
+        data class Done(val done: FetchDone) : FetchState
         data class Failed(val msg: String) : FetchState
     }
 
     private val _fetchState = MutableStateFlow<FetchState>(FetchState.Idle)
     val fetchState: StateFlow<FetchState> = _fetchState
     fun clearFetch() { _fetchState.value = FetchState.Idle }
+    private var fetchJob: Job? = null
+    fun cancelFetch() {
+        fetchJob?.cancel()
+        fetchJob = null
+    }
 
     private fun isOfflineNow(): Boolean = try {
         val cm = getApplication<Application>()
@@ -326,13 +330,13 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * F0 `دریافت سرورها`: score-preserving sync of every enabled profile
      * FIRST (scores/latency/selection survive; vanished rows die with
-     * their stats), then the pick sheet — proven by score + K=3 explore
-     * (`تازه‌ها`, tcping-fastest unknowns, never random). Offline →
+     * their stats), merged into the SAME list (no sheet). The caller
+     * chains an F1 auto-slice on the returned new/changed ids. Offline →
      * honest message. Never auto-connects, never publishes a target.
      */
     fun fetchServers() {
         if (_fetchState.value is FetchState.Running) return
-        viewModelScope.launch(Dispatchers.IO) {
+        fetchJob = viewModelScope.launch(Dispatchers.IO) {
             _fetchState.value = FetchState.Running("sync")
             val repo = Repository(db, getApplication())
             try {
@@ -349,6 +353,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 var kept = 0; var added = 0; var removed = 0
                 var synced = 0; var failed = 0
+                val sliceIds = LinkedHashSet<Long>()
                 for (p in enabled) {
                     try {
                         ensureActive()
@@ -362,8 +367,10 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                             val after = repo.getServersByProfile(p.id)
                             val afterKeys = after.map { it.dedupeKey() }.toSet()
                             kept += after.count { it.dedupeKey() in before }
+                            val fresh = after.filter { it.dedupeKey() !in before || it.latencyMs == null }
                             added += after.count { it.dedupeKey() !in before }
                             removed += before.count { it !in afterKeys }
+                            fresh.forEach { sliceIds.add(it.id) }
                         }
                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
                         failed++
@@ -374,46 +381,18 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     _fetchState.value = FetchState.Failed("دریافت ناموفق بود — اشتراک‌ها را بررسی کن")
                     return@launch
                 }
-                _fetchState.value = FetchState.Running("explore")
-                val all = repo.getAllServers().filter { s ->
-                    !s.isFakeInfo() && try { profiles.value.any { it.id == s.profileId && it.isEnabled } }
-                    catch (_: Exception) { true }
-                }
-                val proven = all.filter { it.probeRuns > 0 }
-                    .associateWith { repo.rateFor(it) }
-                    .let { rates ->
-                        rates.keys.sortedWith(
-                            compareByDescending<com.zenmax.vpn.data.Server> { rates[it] ?: 0.0 }
-                                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
-                        )
-                    }
-                    .take(30)
-                val unknowns = all.filter { it.probeRuns <= 0 && it.latencyMs == null }
-                val explore = if (unknowns.isEmpty()) {
-                    emptyList()
-                } else {
-                    try {
-                        val tcp = repo.tcping(unknowns)
-                        val msById = tcp.associate { it.serverId to it.tcpMs }
-                        unknowns.sortedWith(
-                            compareBy<com.zenmax.vpn.data.Server> { if (msById[it.id] == null) 1 else 0 }
-                                .thenBy { msById[it.id] ?: Int.MAX_VALUE }
-                                .thenBy { it.id }
-                        ).take(3)
-                    } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                        unknowns.sortedBy { it.id }.take(3)
-                    }
-                }
                 com.zenmax.vpn.log.LogCollector.i(
                     "ProfilesViewModel",
-                    "fetch done: synced=$synced failed=$failed kept=$kept added=$added removed=$removed proven=${proven.size} explore=${explore.size}"
+                    "fetch done: synced=$synced failed=$failed kept=$kept added=$added removed=$removed slice=${sliceIds.size}"
                 )
-                _fetchState.value = FetchState.Done(FetchSheet(proven, explore, kept, added, removed))
+                _fetchState.value = FetchState.Done(FetchDone(kept, added, removed, sliceIds))
             } catch (e: CancellationException) {
                 _fetchState.value = FetchState.Idle
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.e("ProfilesViewModel", "fetch failed: ${e.message}")
                 _fetchState.value = FetchState.Failed("دریافت ناموفق بود — دوباره تلاش کن")
+            } finally {
+                fetchJob = null
             }
         }
     }

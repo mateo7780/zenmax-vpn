@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.data.cleanServerName
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.viewmodel.HomeEvent
 import com.zenmax.vpn.viewmodel.HomeUiState
@@ -55,6 +54,7 @@ import com.zenmax.vpn.viewmodel.ProbeFilling
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
+import java.net.URLDecoder
 
 // Fixed slots — every block keeps its height in every state so nothing jumps.
 private val STATUS_H = 32.dp
@@ -62,13 +62,9 @@ private val HERO_H = 208.dp
 private val HERO_BTN = 160.dp
 private val INFO_H = 24.dp
 private val PROBE_H = 48.dp
-private val SWITCH_H = 48.dp
-private val AUTO_H = 56.dp
-private val CARD_MIN_H = 76.dp
 
 @Composable
 fun HomeScreen(
-    onNavigateToServers: () -> Unit = {},
     onNavigateToProfiles: () -> Unit = {},
     serversVm: ServersViewModel = viewModel(),
     vpnVm: VpnViewModel = viewModel(),
@@ -79,13 +75,7 @@ fun HomeScreen(
     val haptics = LocalHapticFeedback.current
     val st by homeVm.uiState.collectAsState()
     var showDetails by remember { mutableStateOf(false) }
-    // F1/F0 sheets + explicit FIND entry (declared before the event
-    // collector — OpenFind assigns them).
-    val findState by serversVm.findState.collectAsState()
-    val fetchState by profilesVm.fetchState.collectAsState()
-    var showFind by remember { mutableStateOf(false) }
-    var showFetch by remember { mutableStateOf(false) }
-    var findTarget by remember { mutableStateOf(10) }
+    // (F1/F0 pipeline states are collected once, next to their effects below.)
 
     LaunchedEffect(serversVm, profilesVm, vpnVm) {
         serversVm.attachVpnViewModel(vpnVm)
@@ -95,10 +85,13 @@ fun HomeScreen(
         homeVm.events.collect { e ->
             when (e) {
                 is HomeEvent.Toast -> Toast.makeText(ctx, e.msg, Toast.LENGTH_LONG).show()
-                HomeEvent.GoServers -> onNavigateToServers()
                 HomeEvent.GoProfiles -> onNavigateToProfiles()
-                // F2: nothing fresh — open the explicit FIND sheet, never blind.
-                HomeEvent.OpenFind -> { findTarget = 10; serversVm.clearFind(); showFind = true }
+                // Phase 2: nothing fresh — run the F1 pipeline inline
+                // (same as the پیدا کردن button), never blind.
+                HomeEvent.OpenFind -> {
+                    serversVm.resetDisplayLatencies()
+                    serversVm.findHealthy(10)
+                }
             }
         }
     }
@@ -172,9 +165,9 @@ fun HomeScreen(
         }
     }
 
-    // 1A Connect outcomes for THIS screen's rows (sheets): dismiss +
-    // connect + clear. SuggestNext is owned by Navigation's snackbar;
-    // staleness guard drops taps older than 10s (e.g. tab switched away).
+    // 1A Connect outcomes for THIS screen's rows: connect + clear.
+    // SuggestNext is owned by Navigation's snackbar; staleness guard
+    // drops taps older than 10s (e.g. tab switched away).
     val tapOutcome by serversVm.tapOutcome.collectAsState()
     LaunchedEffect(tapOutcome) {
         val o = tapOutcome as? ServersViewModel.TapOutcome.Connect ?: return@LaunchedEffect
@@ -182,57 +175,48 @@ fun HomeScreen(
             serversVm.clearTapOutcome()
             return@LaunchedEffect
         }
-        showFind = false
-        showFetch = false
-        serversVm.clearFind()
         serversVm.clearTapOutcome()
         connectTarget(o.server)
+    }
+    // Phase-2 pipelines: F1 runs inline (no sheet); F0 Done chains an
+    // F1 auto-slice on new/changed rows. Failures toast honestly.
+    val findState by serversVm.findState.collectAsState()
+    LaunchedEffect(findState) {
+        val f = findState as? ServersViewModel.FindState.Failed ?: return@LaunchedEffect
+        serversVm.clearFind()
+        Toast.makeText(ctx, f.msg, Toast.LENGTH_LONG).show()
+    }
+    val fetchState by profilesVm.fetchState.collectAsState()
+    LaunchedEffect(fetchState) {
+        when (val f = fetchState) {
+            is ProfilesViewModel.FetchState.Done -> {
+                profilesVm.clearFetch()
+                Toast.makeText(ctx, "همگام شد: ${f.done.kept} حفظ، ${f.done.added} جدید", Toast.LENGTH_SHORT).show()
+                if (f.done.sliceIds.isNotEmpty()) serversVm.findHealthy(target = 10, onlyIds = f.done.sliceIds)
+            }
+            is ProfilesViewModel.FetchState.Failed -> {
+                profilesVm.clearFetch()
+                Toast.makeText(ctx, f.msg, Toast.LENGTH_LONG).show()
+            }
+            else -> {}
+        }
     }
 
     HomeContent(
         st = st,
         onPrimaryTap = ::onPrimaryTap,
         onCancelFill = { homeVm.cancelFill() },
-        onSwitch = { homeVm.switchServer() },
-        onTestPing = { homeVm.testPing() },
-        onServerTap = { if (st.hasServers) onNavigateToServers() else onNavigateToProfiles() },
-        onManageTap = onNavigateToProfiles,
         onConfirmManual = { homeVm.confirmManualConnect()?.let { connectTarget(it) } },
         onDismissManual = { homeVm.dismissManualConfirm() },
-        onFind = { findTarget = 10; serversVm.clearFind(); showFind = true },
-        onFetch = { showFetch = true; profilesVm.fetchServers() },
+        // Phase 2: the two pipeline buttons. F1 clears display NULL
+        // (scores kept) then hunts inline; F0 syncs then auto-slices.
+        onFind = { serversVm.resetDisplayLatencies(); serversVm.findHealthy(10) },
+        onFetch = { profilesVm.fetchServers() },
+        onRowTap = { s -> serversVm.tapServer(s) },
         showDetails = showDetails,
         onToggleDetails = { showDetails = !showDetails },
         onDismissDetails = { showDetails = false },
     )
-    // F1 sheet (explicit healthy hunt).
-    if (showFind) {
-        FindSheet(
-            state = findState,
-            target = findTarget,
-            onTargetChange = { findTarget = it },
-            onStart = { serversVm.findHealthy(findTarget) },
-            onCancel = { serversVm.cancelFind() },
-            // 1A: every row tap (card + Use) runs the unified tap owner —
-            // test-first, auto-connect on pass. Outcomes land in Navigation.
-            onTap = { s -> serversVm.tapServer(s) },
-            onTest = { id -> serversVm.testSingleServer(id) },
-            onDismiss = {
-                if (findState is ServersViewModel.FindState.Running) serversVm.cancelFind()
-                showFind = false
-            },
-        )
-    }
-    // F0 sheet (explicit cloud refresh + pick).
-    if (showFetch) {
-        FetchSheet(
-            state = fetchState,
-            onRetry = { profilesVm.fetchServers() },
-            onTap = { s -> serversVm.tapServer(s) },
-            onTest = { id -> serversVm.testSingleServer(id) },
-            onDismiss = { showFetch = false },
-        )
-    }
 }
 
 /** Pure renderer: everything comes from [HomeUiState], no ViewModel reads. */
@@ -241,14 +225,11 @@ fun HomeContent(
     st: HomeUiState,
     onPrimaryTap: () -> Unit = {},
     onCancelFill: () -> Unit = {},
-    onSwitch: () -> Unit = {},
-    onTestPing: () -> Unit = {},
-    onServerTap: () -> Unit = {},
-    onManageTap: () -> Unit = {},
     onConfirmManual: () -> Unit = {},
     onDismissManual: () -> Unit = {},
     onFind: () -> Unit = {},
     onFetch: () -> Unit = {},
+    onRowTap: (Server) -> Unit = {},
     showDetails: Boolean = false,
     onToggleDetails: () -> Unit = {},
     onDismissDetails: () -> Unit = {},
@@ -324,37 +305,65 @@ fun HomeContent(
         Box(modifier = Modifier.fillMaxWidth().height(PROBE_H), contentAlignment = Alignment.Center) {
             st.filling?.let { f -> ProbeBar(f = f, onCancel = onCancelFill) }
         }
-        ServerHeroCard(server = st.server, hasServers = st.hasServers, onTap = onServerTap, onTestPing = onTestPing)
-        Spacer(Modifier.height(8.dp))
-        // F1/F0 explicit flows (Sec B): find healthy / fetch servers.
+        // Phase-2 TWO buttons ONLY (دریافت سرورها | پیدا کردن/تست).
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onFind, modifier = Modifier.weight(1f)) {
-                Text("پیدا کردن سرور سالم", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
             OutlinedButton(onClick = onFetch, modifier = Modifier.weight(1f)) {
                 Text("دریافت سرورها", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        }
-        // Secondary switch row, live-tunnel only; spacer keeps height.
-        Box(modifier = Modifier.fillMaxWidth().height(SWITCH_H), contentAlignment = Alignment.Center) {
-            if (live && st.switchTargetName != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onSwitch,
-                        modifier = Modifier.weight(1f).height(SWITCH_H)
-                    ) { Text("تعویض سرور: ${st.switchTargetName}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    OutlinedButton(onClick = onTestPing, modifier = Modifier.height(SWITCH_H)) { Text("تست سریع") }
-                }
+            OutlinedButton(onClick = onFind, modifier = Modifier.weight(1f)) {
+                Text("پیدا کردن/تست", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.height(8.dp))
-        AutoRow(readyCount = st.readyCount)
-        Spacer(Modifier.weight(1f))
-        TextButton(onClick = onManageTap) { Text("مدیریت پروفایل‌ها و سرورها") }
+        // Phase-2 single list: fixed row sort, keys=server.id. Taps run the
+        // unified tap owner (test-connect / suggest / in-place switch).
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(st.rows, key = { it.id }, contentType = { "row" }) { s ->
+                ServerRowMinimal(s = s, onTap = { onRowTap(s) })
+            }
+        }
         Text(
             "Build ${com.zenmax.vpn.BuildConfig.VERSION_NAME} (${com.zenmax.vpn.BuildConfig.VERSION_CODE}) • MTU ${AppSettings.getMtu(ctx)}",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+/**
+ * Phase-2 minimal row: name / host:port•proto / ping badge
+ * (blank/failed/timeout/ms) / selected highlight. NO numbers, win%,
+ * SNI or per-row buttons. Tap = Phase-1 semantics via [onTap].
+ */
+@Composable
+private fun ServerRowMinimal(s: Server, onTap: () -> Unit) {
+    val id = s.id; val nm = s.name; val uri = s.rawUri
+    val name = remember(id, nm, uri) { displayName(s) }
+    val spinning = s.isTesting
+    val label = if (spinning) "…" else latencyLabel(s)
+    ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (s.isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        modifier = Modifier.fillMaxWidth()
+            .then(if (s.isSelected) Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(12.dp)) else Modifier)
+            .clickable { onTap() }
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (s.isSelected) Badge { Text("فعال") }
+                    if (spinning) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+                Text(s.address + "  " + s.protocol.uppercase(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(10.dp))
+            Badge(containerColor = latencyColor(s)) { Text(label, color = MaterialTheme.colorScheme.onPrimary) }
+        }
     }
 }
 
@@ -506,7 +515,11 @@ private fun ProbeBar(f: ProbeFilling, onCancel: () -> Unit) {
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
-                (if (f.manual) "تست دستی… " else "در حال جستجو… ") + "${f.done}/${f.total}",
+                (when (f.kind) {
+                    ProbeKind.FIND -> "در حال جستجو… "
+                    ProbeKind.FETCH -> "در حال دریافت… "
+                    ProbeKind.PROBE -> "تست دستی… "
+                }) + "${f.done}/${f.total}",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
@@ -517,296 +530,71 @@ private fun ProbeBar(f: ProbeFilling, onCancel: () -> Unit) {
     }
 }
 
-@Composable
-private fun ServerHeroCard(server: Server?, hasServers: Boolean, onTap: () -> Unit, onTestPing: () -> Unit) {
-    val name = remember(server?.id, server?.name, server?.rawUri) {
-        server?.let { cleanServerName(it.name, it.rawUri, it.host) }
+
+/** Shared garbled-name repair for the server row. */
+fun displayName(s: Server): String {
+    val n = s.name.trim()
+    if (n.isEmpty()) return s.address
+    val looksGarbled = n.contains("&") || n.contains("{") || n.contains("}") || n.contains("�") || n.contains("⬧") ||
+        n.any { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' } ||
+        n.any { it.code in 0x7F..0x9F } || (n.length > 16 && !n.contains(" ") && n.matches(Regex("^[A-Za-z0-9+/_\\-]{10,}$")))
+    if (n.contains("ð") || n.contains("Ã") || n.contains("Â")) {
+        try {
+            val repaired = String(n.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧") && repaired.all { it.code >= 0x20 && it.code !in 0x7F..0x9F }) return repaired
+        } catch (_: Exception) {}
+        val stripped = n.replace("ð", "").replace("Ã", "").replace("Â", "").trim()
+        val cleanedStripped = stripped.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+        if (cleanedStripped.length >= 2) return cleanedStripped
+        if (stripped.length >= 2 && !stripped.contains("�") && !stripped.contains("⬧")) return stripped
     }
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = CARD_MIN_H),
-        shape = RoundedCornerShape(28.dp),
-        onClick = onTap
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).defaultMinSize(minHeight = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Text(
-                    name ?: "سروری نیست",
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    server?.let { it.address + " • " + it.protocol.uppercase() } ?: "اشتراک اضافه کن",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (server != null && hasServers) {
-                val spinning = server.isTesting
-                AssistChip(
-                    onClick = onTestPing,
-                    enabled = !spinning,
-                    label = { Text(if (spinning) "…" else latencyLabel(server), maxLines = 1) },
-                    leadingIcon = {
-                        if (spinning) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            PingBars(latencyMs = server.latencyMs)
-                        }
+    if (!looksGarbled) return n
+    val raw = s.rawUri
+    if (raw.contains("#")) {
+        val rawTag = raw.substringAfter("#")
+        if (rawTag.isNotEmpty()) {
+            try {
+                val escaped = rawTag.replace("+", "%2B")
+                val decoded = URLDecoder.decode(escaped, "UTF-8").trim()
+                if (decoded.isNotEmpty() && !decoded.contains("�") && !decoded.contains("⬧")) {
+                    if (decoded.length in 4..64 && decoded.matches(Regex("^[A-Za-z0-9+/_-]+=*$"))) {
+                        try {
+                            val b = android.util.Base64.decode(decoded, android.util.Base64.DEFAULT)
+                            val asStr = String(b, Charsets.UTF_8).trim()
+                            if (asStr.isNotEmpty() && !asStr.contains("�") && !asStr.contains("⬧")) return asStr
+                        } catch (_: Exception) {}
                     }
-                )
-            }
-            ChevronStart()
+                    if (decoded.contains("Ã") || decoded.contains("Â")) {
+                        try {
+                            val repaired = String(decoded.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
+                            if (repaired.isNotEmpty() && !repaired.contains("�") && !repaired.contains("⬧")) return repaired
+                        } catch (_: Exception) {}
+                    }
+                    return decoded
+                }
+            } catch (_: Exception) {}
         }
     }
-}
-
-/** Hand-drawn chevron (no icon deps): points to the row target. */
-@Composable
-private fun ChevronStart() {
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(24.dp)) {
-        val s = size
-        drawLine(tint, Offset(s.width * 0.65f, s.height * 0.28f), Offset(s.width * 0.35f, s.height * 0.5f), strokeWidth = 5f)
-        drawLine(tint, Offset(s.width * 0.35f, s.height * 0.5f), Offset(s.width * 0.65f, s.height * 0.72f), strokeWidth = 5f)
-    }
-}
-
-/** Hand-drawn ping bars: 4 ascending bars colored by latency (blank when untested). */
-@Composable
-private fun PingBars(latencyMs: Int?) {
-    val c = latencyColor(latencyMs)
-    val dim = MaterialTheme.colorScheme.outline
-    val lit = when {
-        latencyMs == null || latencyMs <= 0 -> 0
-        latencyMs < 150 -> 4
-        latencyMs < 300 -> 3
-        else -> 2
-    }
-    Canvas(Modifier.size(16.dp)) {
-        val n = 4
-        val bw = size.width / (n * 2 - 1)
-        for (i in 0 until n) {
-            val h = size.height * (i + 1) / n
-            drawRect(
-                color = if (i < lit) c else dim.copy(alpha = 0.35f),
-                topLeft = Offset(i * 2 * bw, size.height - h),
-                size = androidx.compose.ui.geometry.Size(bw, h)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AutoRow(readyCount: Int) {
-    // H: no fastest banners, no counters-as-jargon (`X سرور آماده` max).
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(AUTO_H).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Text("وضعیت سرورها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(
-                    if (readyCount > 0) "$readyCount سرور آماده" else "سرور سالمی نیست",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    val cleaned = n.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F && it != '\uFFFD' && it != '\u25A7' }.replace("�", "").replace("⬧", "").trim()
+    if (cleaned.length >= 2) return cleaned
+    return s.address
 }
 
 // ── Preview gallery (no @Preview: ui-tooling-preview is intentionally NOT a
 // dependency — release size budget. Every state below is a plain HomeUiState,
 // so adding @Preview annotations later is one line per state.) ─────────────
 
-private fun fakeServer(ping: Int?, testing: Boolean = false) = Server(
-    id = 7, profileId = 1, protocol = "vless", name = "سرور نمونه آلمان",
+private fun fakeServer(ping: Int?, testing: Boolean = false, id: Long = 7) = Server(
+    id = id, profileId = 1, protocol = "vless", name = "سرور نمونه آلمان",
     host = "de1.example.com", port = 443, latencyMs = ping,
     latencyTestedAt = System.currentTimeMillis(), isSelected = true, isTesting = testing
 )
 
 private fun galleryBase(tunnel: VpnViewModel.VpnState) = HomeUiState(
     tunnel = tunnel, server = fakeServer(96),
-    readyCount = 12,
-    switchTargetName = "سرور نمونه فنلاند", hasServers = true,
+    rows = listOf(fakeServer(96, id = 7), fakeServer(null, id = 8), fakeServer(-2, id = 9), fakeServer(-1, id = 10)),
     quotaMax = 100L * 1073741824, quotaRemain = 62L * 1073741824, quotaDays = 18
 )
-
-// ── F1/F0 sheets (Sec B explicit flows) ─────────────────────────
-
-/** F1 sheet: count selector + progress + proven list (#1 `پیشنهاد`), tap connects. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FindSheet(
-    state: ServersViewModel.FindState,
-    target: Int,
-    onTargetChange: (Int) -> Unit,
-    onStart: () -> Unit,
-    onCancel: () -> Unit,
-    onTap: (Server) -> Unit,
-    onTest: (Long) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("پیدا کردن سرور سالم", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            // Count selector (default 10).
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(5, 10, 15, 20, 30, 50).forEach { n ->
-                    FilterChip(
-                        selected = target == n,
-                        onClick = { onTargetChange(n) },
-                        label = { Text("$n") },
-                        enabled = state is ServersViewModel.FindState.Idle ||
-                            state is ServersViewModel.FindState.Done ||
-                            state is ServersViewModel.FindState.Cancelled ||
-                            state is ServersViewModel.FindState.Failed
-                    )
-                }
-            }
-            when (state) {
-                is ServersViewModel.FindState.Idle -> {
-                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("شروع جستجو") }
-                }
-                is ServersViewModel.FindState.Running -> {
-                    val p = state.progress
-                    Text(
-                        if (p.phase == "tcp") "تست TCP ‏${p.done}/${p.total}…"
-                        else "تأیید ${p.done}/${p.total}…",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("لغو") }
-                }
-                is ServersViewModel.FindState.Done -> {
-                    Text(
-                        if (state.proven.isEmpty()) "سرور سالمی پیدا نشد"
-                        else "${state.proven.size} سرور سالم پیدا شد",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        itemsIndexed(state.proven) { idx, s ->
-                            Column {
-                                if (idx == 0) {
-                                    Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("پیشنهاد") }
-                                    Spacer(Modifier.height(4.dp))
-                                }
-                                ServerRow(
-                                    s = s, stableNumber = idx + 1, isSpinning = s.isTesting,
-                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
-                                )
-                            }
-                        }
-                    }
-                    OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("جستجوی دوباره") }
-                }
-                is ServersViewModel.FindState.Cancelled -> {
-                    Text("لغو شد — امتیازها حفظ شد", style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("جستجوی دوباره") }
-                }
-                is ServersViewModel.FindState.Failed -> {
-                    Text(state.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("تلاش دوباره") }
-                }
-            }
-        }
-    }
-}
-
-/** F0 sheet: proven section + K=3 explore section, tap connects. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FetchSheet(
-    state: ProfilesViewModel.FetchState,
-    onRetry: () -> Unit,
-    onTap: (Server) -> Unit,
-    onTest: (Long) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("دریافت سرورها", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            when (state) {
-                is ProfilesViewModel.FetchState.Idle,
-                is ProfilesViewModel.FetchState.Running -> {
-                    val label = if (state is ProfilesViewModel.FetchState.Running) state.label else "sync"
-                    Text(if (label == "explore") "آماده‌سازی تازه‌ها…" else "همگام‌سازی اشتراک‌ها…", style = MaterialTheme.typography.bodyMedium)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                is ProfilesViewModel.FetchState.Failed -> {
-                    Text(state.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("تلاش دوباره") }
-                }
-                is ProfilesViewModel.FetchState.Done -> {
-                    val sheet = state.sheet
-                    Text(
-                        "همگام شد: ${sheet.kept} حفظ، ${sheet.added} جدید، ${sheet.removed} حذف",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 480.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item(key = "proven-h") {
-                            Text("سالم‌ها (${sheet.proven.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        }
-                        if (sheet.proven.isEmpty()) {
-                            item(key = "proven-empty") {
-                                Text("سرور اثبات‌شده‌ای نیست — «پیدا کردن سرور سالم» را بزن", style = MaterialTheme.typography.bodySmall)
-                            }
-                        } else {
-                            items(sheet.proven, key = { "p-${it.id}" }) { s ->
-                                ServerRow(
-                                    s = s, stableNumber = 0, isSpinning = s.isTesting,
-                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
-                                )
-                            }
-                        }
-                        item(key = "explore-h") {
-                            Text(
-                                "تازه‌ها — با تست تو امتیاز می‌گیرند",
-                                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (sheet.explore.isEmpty()) {
-                            item(key = "explore-empty") {
-                                Text("تازه‌ای نیست", style = MaterialTheme.typography.bodySmall)
-                            }
-                        } else {
-                            items(sheet.explore, key = { "e-${it.id}" }) { s ->
-                                ServerRow(
-                                    s = s, stableNumber = 0, isSpinning = s.isTesting,
-                                    onSelect = { onTap(s) }, onTest = { onTest(s.id) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun HomePreviewGallery() {

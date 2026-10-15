@@ -13,8 +13,8 @@ import kotlinx.coroutines.flow.Flow
 interface ServerDao {
 
     // ── Observe (Flow) ──────────────────────────────────────────
-    // UI owns ALL server sorting (shared sortedForDisplay) — DAO emits stable
-    // id order only, so bulk writes don't reshuffle the list mid-probe.
+    // UI owns ALL server sorting (shared helpers in ServerFilter) — DAO
+    // emits stable id order only, so bulk writes don't reshuffle mid-probe.
 
     @Query("SELECT * FROM servers ORDER BY id ASC")
     fun observeAll(): Flow<List<Server>>
@@ -82,8 +82,8 @@ interface ServerDao {
     @Query("UPDATE servers SET isSelected = CASE WHEN id = :id THEN 1 ELSE 0 END")
     suspend fun selectById(id: Long)
 
-    // A6: fastest-query family deleted (zero callers) — the ONE pick is
-    // pickByScore in ServerFilter. DAO emits id order; UI sorts.
+    // A6: fastest-query family deleted (zero callers). DAO emits id order;
+    // UI sorts via the ServerFilter helpers.
 
     // ── Live probe state ────────────────────────────────────────────
 
@@ -157,6 +157,11 @@ interface ServerDao {
 
     @Query("UPDATE servers SET latencyMs = NULL, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0 WHERE profileId = :profileId")
     suspend fun resetLatenciesForProfile(profileId: Long)
+
+    /** Phase-2 F1 entry: clear DISPLAY to NULL on every row — scores
+     * (runs/wins), selection and testing flags are untouched. */
+    @Query("UPDATE servers SET latencyMs = NULL, latencyTestedAt = 0, lastProbeSource = '', latencyDirty = 1, isTesting = 0")
+    suspend fun resetLatenciesAll()
 
     /** Card-honesty touch: set display latency WITHOUT touching success-rate
      * counters (verify/proof already scored via recordOutcome — calling

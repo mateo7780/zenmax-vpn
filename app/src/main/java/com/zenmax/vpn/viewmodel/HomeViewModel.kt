@@ -9,10 +9,10 @@ import androidx.lifecycle.viewModelScope
 import com.zenmax.vpn.cloud.BrainCache
 import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.data.cleanServerName
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
 import com.zenmax.vpn.data.sortedByScore
+import com.zenmax.vpn.data.sortedForRows
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.ZenVpnService
 import kotlinx.coroutines.Job
@@ -27,7 +27,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
 /** Slim probe progress for the bar above the hero button. */
-data class ProbeFilling(val done: Int, val total: Int, val manual: Boolean)
+enum class ProbeKind { FIND, FETCH, PROBE }
+data class ProbeFilling(val done: Int, val total: Int, val kind: ProbeKind)
 
 /**
  * Single render model for Home. The composable only renders this — all
@@ -58,14 +59,12 @@ data class ProbeFilling(val done: Int, val total: Int, val manual: Boolean)
 data class HomeUiState(
     val tunnel: VpnViewModel.VpnState = VpnViewModel.VpnState.Disconnected,
     val server: Server? = null,
-    val readyCount: Int = 0,
+    val rows: List<Server> = emptyList(),
     val filling: ProbeFilling? = null,
     val fillingJoin: Boolean = false,
-    val switchTargetName: String? = null,
     val failedRaw: String? = null,
     val failedFa: String? = null,
     val otherVpn: Boolean = false,
-    val hasServers: Boolean = false,
     val quotaMax: Long = 0,
     val quotaRemain: Long = 0,
     val quotaDays: Int = 0,
@@ -86,7 +85,6 @@ data class HomeUiState(
  * composable (ActivityResult launchers can't live in a ViewModel). */
 sealed interface HomeEvent {
     data class Toast(val msg: String) : HomeEvent
-    data object GoServers : HomeEvent
     data object GoProfiles : HomeEvent
     /** F2: nothing fresh — open the explicit FIND sheet, never blind. */
     data object OpenFind : HomeEvent
@@ -180,6 +178,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 svm.servers, pwm.profiles, pwm.probingProfileIds,
                 pwm.isFilling, vvm.state, vvm.otherVpnActive,
                 BrainCache.flow, _manualConfirm, _operator,
+                svm.findState, pwm.fetchState,
             ) { flows ->
                 @Suppress("UNCHECKED_CAST")
                 val servers = flows[0] as List<Server>
@@ -190,7 +189,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val quota = flows[6] as BrainCache.Snapshot
                 val manualConfirm = flows[7] as Boolean
                 val op = flows[8] as ConfigCloud.OperatorDecision?
-                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, manualConfirm, op)
+                val find = flows[9] as ServersViewModel.FindState
+                val fetch = flows[10] as ProfilesViewModel.FetchState
+                buildState(servers, probingIds, fillingJoin, tunnel, otherVpn, quota, manualConfirm, op, find, fetch)
             }
                 // Item 14: full-list scans (fastest/basket/switch-target) run
                 // on Default, not the UI thread, and identical states never
@@ -219,43 +220,46 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         quota: BrainCache.Snapshot,
         manualConfirm: Boolean,
         op: ConfigCloud.OperatorDecision?,
+        find: ServersViewModel.FindState,
+        fetch: ProfilesViewModel.FetchState,
     ): HomeUiState {
-        // C: always-manual — the hero shows the DB selection (or the first
-        // row); explicit taps (sheets, rows, F3) move it. DB isTesting is
-        // the sole spinner bit — no in-memory mirror is OR-ed in.
-        // H: no fastest banners — at most the ready-count line below.
+        // Phase 2: always-manual single list. DB isTesting is the sole
+        // spinner bit — no in-memory mirror is OR-ed in.
         val selected = servers.firstOrNull { it.isSelected }
         val server = selected ?: servers.firstOrNull()
         val live = tunnel is VpnViewModel.VpnState.Connected || tunnel is VpnViewModel.VpnState.Switching
-        val filling = if (!live && probingIds.isNotEmpty()) {
+        // ONE progress slot: F1 find first, then F0 fetch, then a manual
+        // profile probe. The cancel button routes by the same order.
+        val findBar = (find as? ServersViewModel.FindState.Running)?.progress?.let {
+            ProbeFilling(done = it.done, total = it.total.coerceAtLeast(1), kind = ProbeKind.FIND)
+        }
+        val fetchBar = (fetch as? ProfilesViewModel.FetchState.Running)?.let {
+            ProbeFilling(done = 0, total = 1, kind = ProbeKind.FETCH)
+        }
+        val manualBar = if (!live && probingIds.isNotEmpty()) {
             val pid = probingIds.firstOrNull()
             val inProfile = if (pid != null) servers.filter { it.profileId == pid } else servers
             if (inProfile.isEmpty()) null
             else ProbeFilling(
                 done = inProfile.count { it.latencyMs != null },
                 total = inProfile.size,
-                manual = true,
+                kind = ProbeKind.PROBE,
             )
         } else null
-        // Switch hint: top-score excluding current (no standby — deleted in C).
-        val switchTargetName = if (live && server != null) {
-            servers.filter { it.id != server.id && !it.isFakeInfo() && it.isAliveFresh() }
-                .sortedByScore { serversVm.successRate(it) }
-                .firstOrNull()
-                ?.let { cleanServerName(it.name, it.rawUri, it.host) }
-        } else null
+        val filling = findBar ?: fetchBar ?: manualBar
+        // Phase-2 fixed row sort (NOT score): proven ping-asc, blanks,
+        // timeout, failed. Runs on Default (combine flowOn), never UI thread.
+        val rows = servers.sortedForRows()
         val failedRaw = (tunnel as? VpnViewModel.VpnState.Failed)?.msg
         return HomeUiState(
             tunnel = tunnel,
             server = server,
-            readyCount = servers.count { !it.isFakeInfo() && it.isAliveFresh() },
+            rows = rows,
             filling = filling,
             fillingJoin = fillingJoin,
-            switchTargetName = switchTargetName,
             failedRaw = failedRaw,
             failedFa = failedRaw?.let { faTunnelError(it) },
             otherVpn = otherVpn && !live,
-            hasServers = servers.isNotEmpty(),
             quotaMax = quota.max,
             quotaRemain = (quota.max - quota.used).coerceAtLeast(0),
             quotaDays = quota.daysLeft,
@@ -364,7 +368,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 else -> {
                     _events.emit(HomeEvent.Toast("سرور انتخاب کنید"))
-                    _events.emit(HomeEvent.GoServers)
+                    _events.emit(HomeEvent.GoProfiles)
                 }
             }
         }
@@ -498,33 +502,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         LogCollector.i("Home", "Connect cancelled by user")
     }
 
+    /** Cancel whatever the single progress slot shows (FIND > FETCH > manual). */
     fun cancelFill() {
-        try { profilesVm.cancelProbe() } catch (_: Exception) {}
-        profilesVm.setFilling(false)
-    }
-
-    /** Secondary switch tap: net-aware top excluding current, reload in place. */
-    fun switchServer() {
-        val cur = _uiState.value.server ?: return
-        viewModelScope.launch {
-            val pool = serversVm.servers.value
-                .filter { it.id != cur.id && !it.isFakeInfo() && it.isAliveFresh() }
-            val rates = pool.associateWith { serversVm.netRate(it) }
-            val target = pool.sortedWith(
-                compareByDescending<Server> { rates[it] ?: 0.0 }
-                    .thenBy { it.latencyMs ?: Int.MAX_VALUE }
-            ).firstOrNull()
-            if (target == null) {
-                _events.emit(HomeEvent.Toast("سرور جایگزینی نیست"))
-                return@launch
+        when (val f = _uiState.value.filling?.kind) {
+            ProbeKind.FIND -> try { serversVm.cancelFind() } catch (_: Exception) {}
+            ProbeKind.FETCH -> try { profilesVm.cancelFetch() } catch (_: Exception) {}
+            else -> {
+                try { profilesVm.cancelProbe() } catch (_: Exception) {}
+                profilesVm.setFilling(false)
             }
-            LogCollector.i("Home", "switch tap -> ${target.name} (reload in place)")
-            serversVm.selectServer(target)
         }
-    }
-
-    fun testPing() {
-        _uiState.value.server?.let { serversVm.testSingleServer(it.id) }
     }
 
     /** Tunnel landed: release any connect-pending fill join. */
