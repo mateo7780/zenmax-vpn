@@ -11,4 +11,6 @@ binding = "DB"
 database_id = "5dbc1d51-5079-42cf-9339-83d1feac9402"
 
 [triggers]
-crons = ["0 3 * * *"]
+# Hourly auto-refresh of every ENABLED subscription (one 400-link slice
+  # per source per run, rotating offset). Disabled sources are never pulled.
+  crons = ["0 * * * *"]
