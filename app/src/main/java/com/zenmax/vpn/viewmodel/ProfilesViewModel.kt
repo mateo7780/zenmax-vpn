@@ -189,6 +189,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         profileId: Long,
         timeoutMs: Long = 3_000,
     ) {
+        // Offline first: same rule as the batch — a route-less probe only
+        // paints rows red and lies about the servers. Checked OUTSIDE the
+        // guard so a refused tap never occupies the single-test slot.
+        if (isOfflineNow()) {
+            _probeError.value = "آفلاین هستی — اینترنت را وصل کن بعد ⚡ را بزن"
+            com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "single-test: offline — honest stop")
+            return
+        }
         // Single-test globally: a second tap while one runs is refused
         // with an honest message — never queued, never merged.
         ProbeScope.scope.launch {
@@ -314,6 +322,14 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     fun probeAllEnabledProfiles(timeoutMs: Long = 3_000) {
         if (_probingProfileIds.value.isNotEmpty()) {
             _probeError.value = "تستی در حال اجراست — اول تست قبلی را لغو کنید"
+            return
+        }
+        // Same honesty as the fetch button: testing with no route only
+        // paints every row red, which looks like "all servers are dead"
+        // when the truth is "there is no internet". Stop before starting.
+        if (isOfflineNow()) {
+            _probeError.value = "آفلاین هستی — اینترنت را وصل کن بعد ⚡ را بزن"
+            com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "batch probe: offline — honest stop")
             return
         }
         val ids = try {
