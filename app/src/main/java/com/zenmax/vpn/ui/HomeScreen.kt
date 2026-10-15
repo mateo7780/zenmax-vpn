@@ -108,14 +108,26 @@ fun HomeScreen(
     }
     // Tunnel landed: release any connect-pending fill join.
     LaunchedEffect(st.liveTunnel) { if (st.liveTunnel) homeVm.onTunnelLive() }
-    // Fill settled while still down (not connecting): report once.
+    // A health verdict ("no healthy server") belongs to a TEST, never to a
+    // FETCH: a fetch only downloads configs, so nothing is stale yet and
+    // claiming "not found" right after a sync is a lie (it fired after
+    // every download once the silent auto-hunt was removed). Remember which
+    // kind of fill settled and report only for the real probe.
     var wasFilling by remember { mutableStateOf(false) }
+    var fillKind by remember { mutableStateOf<ProbeKind?>(null) }
     LaunchedEffect(st.filling, st.fillingJoin, st.tunnel) {
         val active = st.filling != null || st.fillingJoin
-        if (wasFilling && !active &&
-            (st.tunnel is VpnViewModel.VpnState.Disconnected || st.tunnel is VpnViewModel.VpnState.Failed)
-        ) {
-            homeVm.onFillSettled()
+        if (active) st.filling?.let { fillKind = it.kind }
+        val settled = wasFilling && !active
+        if (settled) {
+            if (fillKind == ProbeKind.PROBE) {
+                homeVm.onProbeSettled()
+            } else {
+                // A FETCH settling only ends a join flag — it is not a verdict.
+                try { profilesVm.setFilling(false) } catch (_: Exception) {}
+                LogCollector.i("Home", "fetch settled — no health verdict (untested by design)")
+            }
+            fillKind = null
         }
         wasFilling = active
     }

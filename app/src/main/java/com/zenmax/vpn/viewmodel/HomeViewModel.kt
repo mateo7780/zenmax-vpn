@@ -521,15 +521,20 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (profilesVm.isFilling.value) profilesVm.setFilling(false)
     }
 
-    /** Fill settled with zero fresh and no tunnel: tell the user once. */
-    fun onFillSettled() {
+    /**
+     * A REAL test finished. Only now is "nothing healthy" a fact: a fetch
+     * that downloaded configs has tested nothing, so it must never produce
+     * this verdict (it did, once per download, before the fill kinds were
+     * separated).
+     */
+    fun onProbeSettled() {
         profilesVm.setFilling(false)
         val servers = serversVm.servers.value
         if (servers.isNotEmpty() &&
             servers.none { !it.isFakeInfo() && it.isAliveFresh() }
         ) {
             viewModelScope.launch {
-                _events.emit(HomeEvent.Toast("سرور سالمی پیدا نشد — دوباره تلاش کن یا اشتراک را بررسی کن"))
+                _events.emit(HomeEvent.Toast("هیچ سرور سالمی تست نشد — ⚡ را بزن یا «دریافت سرورها» را"))
             }
         }
     }
