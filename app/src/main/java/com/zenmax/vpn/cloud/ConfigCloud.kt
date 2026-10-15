@@ -111,6 +111,22 @@ object ConfigCloud {
     }
 
     private const val KEY_OP_MANUAL = "cloud_operator_manual"
+    private const val KEY_OP_CHOSEN = "cloud_operator_chosen"
+
+    /**
+     * First-run gate: false until the user has answered the operator
+     * question once. Nothing else in the app may set it — the picker is the
+     * single writer, so "answered" can never be faked by a failed detection.
+     */
+    fun isOperatorChosen(ctx: Context): Boolean = try {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OP_CHOSEN, false)
+    } catch (_: Exception) { false }
+
+    fun markOperatorChosen(ctx: Context) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OP_CHOSEN, true).apply()
+        } catch (_: Exception) {}
+    }
 
     /** Manual override (user pick, Settings): blank/null = auto-detect. */
     fun getManualOperator(ctx: Context): String? = try {
@@ -335,6 +351,26 @@ object ConfigCloud {
     fun profileNameFor(op: Operator): String = "☁ ${op.nameFa}"
     fun profileUrlFor(base: String, opId: String, deviceId: String? = null, appVersion: String? = null): String {
         val u = "$base/api/configs?op=$opId&limit=300"
+        val d = if (!deviceId.isNullOrEmpty()) "&device=$deviceId" else ""
+        val v = if (!appVersion.isNullOrEmpty()) "&appv=$appVersion" else ""
+        return "$u$d$v"
+    }
+
+    /**
+     * The URL the cloud profile must carry: the worker's MIX contract —
+     * proven-healthy configs for THIS operator + a few untested ones, capped
+     * per device/hour. `format=text` serves the same set as a plain base64
+     * subscription body, so the app's normal sync path consumes it (no second
+     * HTTP code path). limit = proven + explore(K); the worker clamps it.
+     */
+    fun mixUrlFor(
+        base: String,
+        opId: String,
+        deviceId: String? = null,
+        appVersion: String? = null,
+        limit: Int = 20,
+    ): String {
+        val u = "$base/api/mix?op=$opId&limit=$limit&format=text"
         val d = if (!deviceId.isNullOrEmpty()) "&device=$deviceId" else ""
         val v = if (!appVersion.isNullOrEmpty()) "&appv=$appVersion" else ""
         return "$u$d$v"

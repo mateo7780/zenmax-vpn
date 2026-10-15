@@ -39,6 +39,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.zenmax.vpn.ZenMaxApplication
+import com.zenmax.vpn.cloud.ConfigCloud
 
 sealed class Screen(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Outlined.Home, Icons.Filled.Home)
@@ -293,6 +294,15 @@ fun NavigationRoot(app: ZenMaxApplication) {
             if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) break
             confirmCurrentAndChain("periodic")
         }
+    }
+
+    // First run: the operator question is a hard gate. Until it is answered
+    // there is no Scaffold at all — the picker owns the screen, so Home (and
+    // therefore the first /api/mix) can never run against a wrong operator.
+    var opChosen by remember { mutableStateOf(ConfigCloud.isOperatorChosen(ctx)) }
+    if (!opChosen) {
+        OperatorPickScreen(onDone = { opChosen = true })
+        return
     }
 
     Scaffold(

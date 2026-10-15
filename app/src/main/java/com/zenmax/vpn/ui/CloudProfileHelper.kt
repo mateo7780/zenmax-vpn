@@ -4,18 +4,65 @@ import android.content.Context
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.data.Repository
+import com.zenmax.vpn.log.LogCollector
 
 /**
- * CloudProfileHelper — ensures one Room Profile per operator (☁ name, worker URL).
+ * CloudProfileHelper — keeps ONE Room Profile row pointing at the worker's
+ * mix URL for the CURRENT operator (☁ name).
  *
  * No schema change: a cloud list is just a Profile row whose url points at
- * /api/configs?op=... Sync reuses Repository.syncSubscription (same code path
- * as normal subs, so parsing/filtering behave identically).
+ * /api/mix?op=...&format=text. Sync reuses Repository.syncSubscription (same
+ * code path as normal subs, so parsing/filtering behave identically), which is
+ * why the mix distribution (proven healthy for the operator + a few untested)
+ * reaches the app through one ordinary "دریافت سرورها" press.
  *
- * Switching operator = enable picked profile, disable other cloud profiles.
- * User's own profiles are never touched.
+ * Switching operator = re-point that one row. The user's own profiles are
+ * never touched.
  */
 object CloudProfileHelper {
+
+    /** The ONE cloud profile URL for the CURRENT operator (mix contract). */
+    fun currentUrl(ctx: Context): String {
+        val base = ConfigCloud.baseUrl(ctx)
+        return ConfigCloud.mixUrlFor(
+            base,
+            ConfigCloud.getOperator(ctx),
+            ConfigCloud.deviceIdOrNull(ctx),
+            ConfigCloud.appVersion(ctx),
+        )
+    }
+
+    /** Name for a profile row carrying the current operator's URL. */
+    fun currentName(ctx: Context): String {
+        val op = ConfigCloud.getOperator(ctx)
+        val hit = ConfigCloud.cachedOperators(ctx).firstOrNull { it.id == op }
+        return ConfigCloud.profileNameFor(hit ?: ConfigCloud.Operator(op, ConfigCloud.faNameFor(op), true, 99))
+    }
+
+    /** Any cloud profile row, whatever operator it currently points at. */
+    private fun isCloudUrl(url: String): Boolean =
+        url.contains("/api/configs?op=") || url.contains("/api/mix?op=")
+
+    /**
+     * Create/update the cloud profile so its URL matches the CURRENT
+     * operator. NO network call — the caller decides when to sync (F0 syncs
+     * right after; first-run syncs explicitly). Returns the profile id.
+     */
+    suspend fun repoint(ctx: Context): Long {
+        val app = ctx.applicationContext as ZenMaxApplication
+        val repo = Repository(app.database, ctx.applicationContext)
+        val url = currentUrl(ctx)
+        val existing = repo.getAllProfiles().firstOrNull { isCloudUrl(it.url) }
+        return if (existing != null) {
+            repo.updateProfile(existing.copy(name = currentName(ctx), url = url, isEnabled = true))
+            existing.id
+        } else {
+            repo.addProfile(currentName(ctx), url)
+        }.also {
+            try { setActiveCloudProfile(ctx, it) } catch (_: Exception) {}
+            LogCollector.i("CloudProfile", "repoint -> ${ConfigCloud.getOperator(ctx)} (mix)")
+        }
+    }
 
     suspend fun ensureCloudProfile(ctx: Context, op: ConfigCloud.Operator, url: String): Long {
         val app = ctx.applicationContext as ZenMaxApplication
@@ -55,9 +102,8 @@ object CloudProfileHelper {
         try {
             val app = ctx.applicationContext as ZenMaxApplication
             val repo = Repository(app.database, ctx.applicationContext)
-            val base = ConfigCloud.baseUrl(ctx)
             for (p in repo.getAllProfiles()) {
-                if (p.url.startsWith(base) && p.url.contains("/api/configs?op=") && p.id != activeId && p.isEnabled) {
+                if (isCloudUrl(p.url) && p.id != activeId && p.isEnabled) {
                     repo.updateProfile(p.copy(isEnabled = false))
                 }
             }
@@ -72,11 +118,35 @@ object CloudProfileHelper {
         return try {
             val app = ctx.applicationContext as ZenMaxApplication
             val repo = Repository(app.database, ctx.applicationContext)
-            // Prefix match: stored URLs carry &device=...&appv=... suffixes;
-            // exact also matches legacy pre-device rows, &op=... never collides
-            // because op is always the first query param (?op= comes first).
-            val prefix = "${ConfigCloud.baseUrl(ctx)}/api/configs?op=${ConfigCloud.getOperator(ctx)}"
+            val prefix = currentUrl(ctx).substringBefore("&device=")
             repo.getAllProfiles().firstOrNull { it.url == prefix || it.url.startsWith("$prefix&") }?.id
         } catch (_: Exception) { null }
+    }
+
+    /**
+     * First-run path: repoint to the chosen operator and pull its first mix
+     * batch (proven healthy + untested). Failure is REPORTED, never fatal —
+     * the user must still be able to reach Home and retry with دریافت سرورها.
+     */
+    suspend fun syncCurrent(ctx: Context): Result<Int> {
+        return try {
+            val pid = repoint(ctx)
+            val app = ctx.applicationContext as ZenMaxApplication
+            val repo = Repository(app.database, ctx.applicationContext)
+            val r = repo.syncSubscription(currentUrl(ctx), profileId = pid)
+            r.fold(
+                onSuccess = { list ->
+                    LogCollector.i("CloudProfile", "first mix sync: ${ConfigCloud.getOperator(ctx)} ok=${list.size}")
+                    Result.success(list.size)
+                },
+                onFailure = { e ->
+                    LogCollector.w("CloudProfile", "first mix sync failed: ${e.message}")
+                    Result.failure(e)
+                },
+            )
+        } catch (e: Exception) {
+            LogCollector.w("CloudProfile", "syncCurrent threw: ${e.message}")
+            Result.failure(e)
+        }
     }
 }

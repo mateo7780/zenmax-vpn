@@ -121,6 +121,7 @@ fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
     var showOperator by remember { mutableStateOf(false) }
     var opOptions by remember { mutableStateOf(com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)) }
     var opPick by remember { mutableStateOf<String?>(null) }
+    var opMsg by remember { mutableStateOf<String?>(null) }
     var aggressive by remember { mutableStateOf(AppSettings.isAggressiveFragmentEnabled(ctx)) }
     var dpiBypass by remember { mutableStateOf(AppSettings.isDpiBypassEnabled(ctx)) }
     var cleanHandshake by remember { mutableStateOf(AppSettings.isCleanHandshakeEnabled(ctx)) }
@@ -233,6 +234,13 @@ fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (opMsg != null) {
+                            Text(
+                                opMsg!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                     Button(onClick = {
                         opOptions = com.zenmax.vpn.cloud.ConfigCloud.cachedOperators(ctx)
@@ -275,6 +283,17 @@ fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
                             com.zenmax.vpn.cloud.ConfigCloud.setManualOperator(ctx, opPick)
                             showOperator = false
                             homeVm.refreshOperator()
+                            // Re-point the cloud profile at the new operator
+                            // (URL only — no silent sync). The list itself
+                            // changes on the next «دریافت سرورها».
+                            dnsScope.launch {
+                                try {
+                                    val pid = CloudProfileHelper.repoint(ctx)
+                                    opMsg = "ذخیره شد — «دریافت سرورها» را بزن (پروفایل $pid)"
+                                } catch (_: Exception) {
+                                    opMsg = "ذخیره شد — «دریافت سرورها» را بزن"
+                                }
+                            }
                         }) { Text("ذخیره") }
                     },
                     dismissButton = { TextButton(onClick = { showOperator = false }) { Text("انصراف") } }

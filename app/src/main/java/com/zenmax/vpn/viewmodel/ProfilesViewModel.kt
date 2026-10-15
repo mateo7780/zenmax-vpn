@@ -345,6 +345,22 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
                     com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "fetch: offline — honest stop")
                     return@launch
                 }
+                // The cloud profile must carry THIS operator's mix URL before
+                // any sync runs: proven-healthy configs for the operator plus
+                // a few untested ones. Best-effort — a failure here must not
+                // block the user's own subscriptions.
+                try {
+                    val pid = com.zenmax.vpn.ui.CloudProfileHelper.repoint(getApplication())
+                    com.zenmax.vpn.log.LogCollector.i(
+                        "ProfilesViewModel",
+                        "cloud repoint: op=${com.zenmax.vpn.cloud.ConfigCloud.getOperator(getApplication())} pid=$pid"
+                    )
+                } catch (e: Exception) {
+                    com.zenmax.vpn.log.LogCollector.w(
+                        "ProfilesViewModel",
+                        "cloud repoint failed (${e.message}) — own subs still fetched"
+                    )
+                }
                 val enabled = try { profiles.value.filter { it.isEnabled && it.url.isNotBlank() } }
                 catch (_: Exception) { emptyList() }
                 if (enabled.isEmpty()) {
