@@ -212,10 +212,12 @@ fun HomeScreen(
         onCancelFill = { homeVm.cancelFill() },
         onConfirmManual = { homeVm.confirmManualConnect()?.let { connectTarget(it) } },
         onDismissManual = { homeVm.dismissManualConfirm() },
-        // Phase 2: the two pipeline buttons. F1 clears display NULL
-        // (scores kept) then hunts inline; F0 syncs then auto-slices.
-        onFind = { serversVm.resetDisplayLatencies(); serversVm.findHealthy(10) },
+        // The second pipeline button runs the SAME real-core probe as the
+        // per-profile ⚡ (Home has no profile context, so it chains over the
+        // enabled ones). No display reset: the probe writes every verdict.
+        onFind = { profilesVm.probeAllEnabledProfiles() },
         onFetch = { profilesVm.fetchServers() },
+        finding = profilesVm.probingProfileIds.collectAsState().value.isNotEmpty(),
         onRowTap = { s -> serversVm.tapServer(s) },
         showDetails = showDetails,
         onToggleDetails = { showDetails = !showDetails },
@@ -233,6 +235,8 @@ fun HomeContent(
     onDismissManual: () -> Unit = {},
     onFind: () -> Unit = {},
     onFetch: () -> Unit = {},
+    /** True while any profile probe runs — the ⚡ swaps to its spinner. */
+    finding: Boolean = false,
     onRowTap: (Server) -> Unit = {},
     showDetails: Boolean = false,
     onToggleDetails: () -> Unit = {},
@@ -309,13 +313,33 @@ fun HomeContent(
         Box(modifier = Modifier.fillMaxWidth().height(PROBE_H), contentAlignment = Alignment.Center) {
             st.filling?.let { f -> ProbeBar(f = f, onCancel = onCancelFill) }
         }
-        // Phase-2 TWO buttons ONLY (دریافت سرورها | پیدا کردن/تست).
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // دریافت سرورها | the per-profile ⚡ brought to Home (same real-core
+        // probe, chained over the enabled profiles since Home has no
+        // profile context).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             OutlinedButton(onClick = onFetch, modifier = Modifier.weight(1f)) {
                 Text("دریافت سرورها", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            OutlinedButton(onClick = onFind, modifier = Modifier.weight(1f)) {
-                Text("پیدا کردن/تست", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            OutlinedButton(
+                onClick = onFind,
+                enabled = !finding,
+                modifier = Modifier
+                    .widthIn(min = 64.dp)
+                    .semantics { contentDescription = "تست واقعی" },
+            ) {
+                if (finding) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Text("⚡", style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))

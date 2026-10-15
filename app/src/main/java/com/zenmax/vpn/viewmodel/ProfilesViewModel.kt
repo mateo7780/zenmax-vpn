@@ -174,6 +174,12 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val probeGuardMutex = Mutex()
 
+    /** Batch chain (Home «تست واقعی») state: which profiles are still to run
+     * + the cancel latch the two cancel paths set. */
+    @Volatile private var batchProbeCancelled = false
+    private val _batchProbeIds = MutableStateFlow<List<Long>>(emptyList())
+    val batchProbeIds: StateFlow<List<Long>> = _batchProbeIds
+
     /**
      * Manual probe of one profile (explicit ⚡ tap or F1/F0 engine).
      * Single-test globally: a second tap while one runs is refused with
@@ -293,6 +299,54 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
     // C: unified-winner machinery deleted with the auto publish
     // machines — the explicit sheets (F1/F0) and manager rows verify
     // on demand instead.
+
+    /**
+     * Home's «تست واقعی» — the SAME engine the per-profile ⚡ uses (real
+     * sing-box core handshakes), applied to every ENABLED profile, one after
+     * another. Sequential by design: probe cores are a ≤2-core budget and
+     * [probeProfileServers] already enforces one run at a time, so chaining
+     * (never parallel) is the only safe way to cover the whole list.
+     *
+     * Home has no per-profile context, so "test everything" is the honest
+     * translation of the ⚡ tap. A running test refuses the batch with a
+     * message instead of queueing; cancel (Home's bar) stops the chain.
+     */
+    fun probeAllEnabledProfiles(timeoutMs: Long = 3_000) {
+        if (_probingProfileIds.value.isNotEmpty()) {
+            _probeError.value = "تستی در حال اجراست — اول تست قبلی را لغو کنید"
+            return
+        }
+        val ids = try {
+            profiles.value.filter { it.isEnabled && it.url.isNotBlank() }.map { it.id }
+        } catch (_: Exception) { emptyList() }
+        if (ids.isEmpty()) {
+            _probeError.value = "پروفایل فعالی نیست — اول «دریافت سرورها» را بزن"
+            return
+        }
+        batchProbeCancelled = false
+        _batchProbeIds.value = ids
+        com.zenmax.vpn.log.LogCollector.i("ProfilesViewModel", "batch probe: ${ids.size} enabled profile(s)")
+        ProbeScope.scope.launch {
+            try {
+                for (id in ids) {
+                    if (batchProbeCancelled) break
+                    // Nothing may have started in between (another tab, an
+                    // engine start): then stop rather than fight the guard.
+                    if (_probingProfileIds.value.isNotEmpty()) break
+                    probeProfileServers(id, timeoutMs)
+                    // Fire-and-forget inside: wait for THIS profile to leave
+                    // the probing set before starting the next one.
+                    probingProfileIds.first { set -> !set.contains(id) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.zenmax.vpn.log.LogCollector.w("ProfilesViewModel", "batch probe stopped: ${e.message}")
+            } finally {
+                _batchProbeIds.value = emptyList()
+            }
+        }
+    }
 
     // ── F0 FETCH (explicit refresh, merged inline to the SAME list) ──
 
@@ -418,6 +472,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun cancelProbe() {
         try { com.zenmax.vpn.cloud.ReportSync.cancelLive() } catch (_: Exception) {}
+        batchProbeCancelled = true
+        _batchProbeIds.value = emptyList()
         activeProbeJob?.cancel()
         activeProbeJob = null
         for ((_, j) in activeJobs) j.cancel()
@@ -450,6 +506,8 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun cancelProbeAndJoin() {
         try { com.zenmax.vpn.cloud.ReportSync.cancelLive() } catch (_: Exception) {}
+        batchProbeCancelled = true
+        _batchProbeIds.value = emptyList()
         val jobs = probeGuardMutex.withLock {
             val js = activeJobs.values.toList() + listOfNotNull(activeProbeJob)
             activeJobs.clear()
