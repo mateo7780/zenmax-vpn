@@ -15,7 +15,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -51,6 +54,7 @@ import com.zenmax.vpn.viewmodel.HomeEvent
 import com.zenmax.vpn.viewmodel.HomeUiState
 import com.zenmax.vpn.viewmodel.HomeViewModel
 import com.zenmax.vpn.viewmodel.ProbeFilling
+import com.zenmax.vpn.viewmodel.ProbeKind
 import com.zenmax.vpn.viewmodel.ProfilesViewModel
 import com.zenmax.vpn.viewmodel.ServersViewModel
 import com.zenmax.vpn.viewmodel.VpnViewModel
@@ -610,7 +614,7 @@ fun HomePreviewGallery() {
         )
         HomeContent(
             st = galleryBase(VpnViewModel.VpnState.Disconnected)
-                .copy(filling = ProbeFilling(done = 17, total = 50, manual = false))
+                .copy(filling = ProbeFilling(done = 17, total = 50, kind = com.zenmax.vpn.viewmodel.ProbeKind.PROBE))
         )
         HomeContent(st = HomeUiState())
     }
