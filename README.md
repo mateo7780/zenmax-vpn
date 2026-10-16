@@ -6,6 +6,11 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-blue.svg)](https://kotlinlang.org)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)](https://developer.android.com)
 
+## مستندات پروژه (فارسی)
+
+مرجع کامل و همیشه‌به‌روز در پوشهٔ [`docs/`](docs/README-FA.md):
+معماری اپ و ورکر · سیاست‌های کلادفلیر (قواعد سخت ضد بن) · عملیات/انتشار/دیپلوی/دیباگ · تاریخچهٔ فازها و درس‌ها.
+
 ## Features (MVP 0.1.0)
 
 - **System VPN** via `VpnService` + TUN — full-tunnel, foreground service, survives permission revoke.
