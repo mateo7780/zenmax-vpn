@@ -67,6 +67,15 @@ object ConfigCloud {
     private const val KEY_EGRESS_OP = "cloud_egress_op"
     private const val KEY_EGRESS_ASN = "cloud_egress_asn"
     private const val KEY_EGRESS_ORG = "cloud_egress_org"
+    private const val KEY_EGRESS_KEY = "cloud_egress_key"
+    private const val KEY_EGRESS_TRY = "cloud_egress_try"
+    private const val KEY_EGRESS_OK = "cloud_egress_ok"
+
+    /** A good egress measurement is trusted this long before re-measuring. */
+    private const val HINT_OK_TTL_MS = 10 * 60 * 1000L
+
+    /** After a failed/unnamed attempt come back this soon (a new network is immediate). */
+    private const val HINT_RETRY_MS = 90 * 1000L
 
     const val CACHE_TTL_MS = 24 * 3600 * 1000L
     const val REPORT_LIMIT_PER_SYNC = 50
@@ -105,9 +114,16 @@ object ConfigCloud {
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
                     if (hostname.endsWith(WORKER_HOST_SUFFIX)) {
-                        return PINNED_EDGE_IPS.mapNotNull {
+                        val pins = PINNED_EDGE_IPS.mapNotNull {
                             try { InetAddress.getByName(it) } catch (_: Exception) { null }
                         }
+                        // Last resort BEHIND the pins: whatever the system
+                        // resolver says. On a poisoned network that is
+                        // NXDOMAIN (nothing to append) or a blackhole address
+                        // whose TLS check fails; on a network that merely
+                        // blocks the edge ranges it is the one way left.
+                        val sys = try { Dns.SYSTEM.lookup(hostname) } catch (_: Exception) { emptyList() }
+                        return (pins + sys).distinct()
                     }
                     val sys = try { Dns.SYSTEM.lookup(hostname) } catch (_: Exception) { emptyList() }
                     if (sys.isNotEmpty()) return sys
@@ -129,6 +145,27 @@ object ConfigCloud {
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
+
+    /**
+     * Client for the operator hint ONLY: same pins, same TLS rules, but a
+     * HARD per-call budget. A blackholed edge IP must cost a few seconds, not
+     * the whole detection — 4 pins × 3s connect, capped at 13s per call. The
+     * ordinary client keeps its generous timeouts for config sync.
+     */
+    private val hintClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(13, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // Hint bookkeeping for the CURRENT process (the persisted EgressInfo
+    // covers restarts): when we last asked, on which network, and whether it
+    // named a carrier. Gates the TTL/backoff so a capabilities burst cannot
+    // become a request storm.
+    @Volatile private var lastHintTryAt = 0L
+    @Volatile private var lastHintNet = ""
+    @Volatile private var lastHintOk = false
 
     // ── prefs ──────────────────────────────────────────────
     fun baseUrl(ctx: Context): String =
@@ -208,46 +245,64 @@ object ConfigCloud {
     }
 
     /**
-     * Last egress operator measured by the IP→ASN hint while OUR tunnel was
-     * down (Wi-Fi / hotspot / SIM-backed router). While the tunnel is up the
-     * hint can only see the EXIT server's ISP, so the last untunnelled read
-     * stands in — the phone's underlying network has not changed. Refreshed
-     * (or cleared) on every untunnelled non-cellular detection.
+     * Last egress measurement (IP→ASN hint) of a Wi-Fi / hotspot /
+     * SIM-backed-router line, kept as a RECORD: operator, carrier evidence,
+     * the network it was measured on, when, and whether it named a carrier.
+     *
+     * Why a record and not one operator string: the old code wrote a single
+     * value and CLEARED it whenever a hint came back unanswered — live-
+     * observed as 7 consecutive failures on a hotspot, each one collapsing
+     * the label to عمومی even though the carrier behind it had not changed.
+     * Now a failed request changes nothing, a fresh answer replaces the
+     * record, and a fresh "general" can only clear it when it was measured
+     * on that same network (a genuinely different line keeps its own truth).
      */
-    fun getEgressOperator(ctx: Context): String? = try {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_EGRESS_OP, null)?.takeIf { it.isNotBlank() && it != "general" }
+    private data class EgressInfo(
+        val op: String,
+        val asn: Int?,
+        val asOrg: String,
+        val netKey: String,
+        val triedAt: Long,
+        val ok: Boolean,
+    )
+
+    private fun getEgressInfo(ctx: Context): EgressInfo? = try {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val tried = p.getLong(KEY_EGRESS_TRY, 0L)
+        if (tried <= 0L) null
+        else EgressInfo(
+            op = p.getString(KEY_EGRESS_OP, "") ?: "",
+            asn = p.getInt(KEY_EGRESS_ASN, -1).takeIf { it > 0 },
+            asOrg = p.getString(KEY_EGRESS_ORG, "") ?: "",
+            netKey = p.getString(KEY_EGRESS_KEY, "") ?: "",
+            triedAt = tried,
+            ok = p.getBoolean(KEY_EGRESS_OK, false),
+        )
     } catch (_: Exception) { null }
 
-    fun setEgressOperator(ctx: Context, op: String?) {
+    /** Writes the record; triedAt is always "now" (this attempt). */
+    private fun putEgressInfo(ctx: Context, op: String, asn: Int?, asOrg: String, netKey: String, ok: Boolean) {
         try {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_EGRESS_OP, op ?: "").apply()
-        } catch (_: Exception) {}
-    }
-
-    /**
-     * Carrier EVIDENCE behind the operator cached above: the ASN the worker
-     * matched this line to and its raw AS org. Written in the same step, so
-     * the UI can never pair an operator with a different network's ASN.
-     * Display/diagnostics only — the detection decision never reads it.
-     */
-    fun setEgressEvidence(ctx: Context, asn: Int?, asOrg: String) {
-        try {
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_EGRESS_OP, op)
                 .putInt(KEY_EGRESS_ASN, asn ?: -1)
                 .putString(KEY_EGRESS_ORG, asOrg)
+                .putString(KEY_EGRESS_KEY, netKey)
+                .putLong(KEY_EGRESS_TRY, System.currentTimeMillis())
+                .putBoolean(KEY_EGRESS_OK, ok)
                 .apply()
         } catch (_: Exception) {}
     }
 
-    fun getEgressEvidence(ctx: Context): OperatorHint? = try {
-        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val asn = p.getInt(KEY_EGRESS_ASN, -1).takeIf { it > 0 }
-        val org = p.getString(KEY_EGRESS_ORG, "") ?: ""
-        if (asn == null && org.isEmpty()) null
-        else OperatorHint(p.getString(KEY_EGRESS_OP, "") ?: "", asn, org)
-    } catch (_: Exception) { null }
+    /** Operator of the last measured egress (non-general) — used by the decision. */
+    fun getEgressOperator(ctx: Context): String? =
+        getEgressInfo(ctx)?.op?.takeIf { it.isNotBlank() && it != "general" }
+
+    /** Carrier ASN / AS org of the last measured egress — display/diagnostics. */
+    fun getEgressEvidence(ctx: Context): OperatorHint? = getEgressInfo(ctx)?.let { e ->
+        if (e.asn == null && e.asOrg.isEmpty()) null
+        else OperatorHint(e.op.ifBlank { "general" }, e.asn, e.asOrg)
+    }
 
     /** Established SIM MNCs for the big four (same map as operatorForMccMnc). */
     fun mncForManual(op: String): String = when (op) {
@@ -559,7 +614,15 @@ object ConfigCloud {
             appendLine(slotsLine)
             appendLine(dataSimLine)
             appendLine("hintRaw=$hintRaw")
-            appendLine("egressCached=${getEgressOperator(ctx) ?: "-"} egressAsn=${getEgressEvidence(ctx)?.asn?.let { "AS$it" } ?: "-"}")
+            val eg = getEgressInfo(ctx)
+            val egAge = eg?.let { (System.currentTimeMillis() - it.triedAt) / 1000 }
+            val lastTryAge = if (lastHintTryAt > 0) (System.currentTimeMillis() - lastHintTryAt) / 1000 else null
+            appendLine(
+                "egressCached=${getEgressOperator(ctx) ?: "-"} egressAsn=${getEgressEvidence(ctx)?.asn?.let { "AS$it" } ?: "-"} " +
+                    "egressNet=${eg?.netKey?.ifBlank { "-" } ?: "-"} egressAgeS=${egAge ?: "-"} " +
+                    "egressOk=${eg?.ok ?: "-"} thisNet=${netIdentity(ctx)} " +
+                    "lastTryS=${lastTryAge ?: "-"} lastTryOk=${if (lastHintTryAt > 0) lastHintOk else "-"}"
+            )
             appendLine("manual=${getManualOperator(ctx) ?: "-"} stored=${getOperator(ctx)}")
             appendLine(
                 if (decision != null) {
@@ -575,24 +638,36 @@ object ConfigCloud {
      * Worker IP-based hint (W-track: /api/operator-hint). Null on any
      * failure — callers keep their previous signal. The ASN/AS org come
      * along so the UI can show WHICH network this line really belongs to.
+     * Runs on [hintClient], so a blackholed edge IP costs seconds, not the
+     * detection. Every failure is logged once: the earlier silence made a
+     * "why is it عمومی?" report impossible to answer from a log.
      */
     suspend fun fetchOperatorHint(ctx: Context): OperatorHint? {
         return withContext(Dispatchers.IO) {
             try {
                 val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
                     .header("User-Agent", "ZenMax/2.0").get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
+                hintClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        com.zenmax.vpn.log.LogCollector.w("Operator", "hint http ${resp.code}")
+                        return@withContext null
+                    }
                     val o = JSONObject(resp.body?.string() ?: "")
                     val op = o.optString("operator", "")
-                    if (!op.matches(Regex("[a-z0-9]{2,12}"))) null
-                    else OperatorHint(
+                    if (!op.matches(Regex("[a-z0-9]{2,12}"))) {
+                        com.zenmax.vpn.log.LogCollector.w("Operator", "hint bad operator id '$op'")
+                        null
+                    } else OperatorHint(
                         operator = op,
                         asn = o.optInt("asn", -1).takeIf { it > 0 },
                         asOrg = o.optString("as_org", ""),
                     )
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                com.zenmax.vpn.log.LogCollector.w(
+                    "Operator",
+                    "hint fetch failed: ${e.javaClass.simpleName}: ${e.message?.take(80)}",
+                )
                 null
             }
         }
@@ -611,6 +686,27 @@ object ConfigCloud {
             "none"
         }
     }
+
+    /**
+     * Identity of the network the traffic leaves through, used to validate
+     * the egress record: transport + the OS network handle. It changes when
+     * the user really moves to another Wi-Fi/hotspot, so a value measured on
+     * one line can never be mistaken for another line's answer — and a
+     * network change re-measures immediately instead of waiting for the TTL.
+     */
+    private fun netIdentity(ctx: Context): String = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val n = cm.activeNetwork
+        val caps = n?.let { cm.getNetworkCapabilities(it) }
+        val t = when {
+            caps == null -> "none"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+        "$t:${n?.networkHandle ?: 0L}"
+    } catch (_: Exception) { "none:0" }
 
     /**
      * Full-auto detect chain (permission-free — no READ_PHONE_STATE, no
@@ -671,21 +767,61 @@ object ConfigCloud {
                     return@withContext decide(manual, "manual", mncForManual(manual))
                 }
             } catch (_: Exception) {}
-            // The hint is only worth asking for when it describes the user's
-            // own connection.
-            val hintObj: OperatorHint? = if (tunnelUp) null else try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
-            val hint = hintObj?.operator
-            // Remember the Wi-Fi/hotspot egress — operator AND its ASN — so
-            // it survives while OUR tunnel is up (the hint would then report
-            // the exit server) and the UI can still show the carrier number.
-            if (!tunnelUp && transport != "cell") {
-                setEgressOperator(ctx, hint?.takeIf { it != "general" })
-                setEgressEvidence(ctx, hintObj?.asn, hintObj?.asOrg ?: "")
+            // ── Egress measurement (IP→ASN hint) ──────────────────────────
+            // The hint is the only signal that can name the carrier behind a
+            // Wi-Fi/hotspot line, and it is a network call — so it is asked
+            // for ONLY when it can change the answer: no tunnel (otherwise it
+            // reports the exit server), and either this is a network we have
+            // not measured yet or the value has gone old. A capabilities
+            // burst every 3s must not turn into a request every 3s: that
+            // alone made detection feel slow.
+            val netId = netIdentity(ctx)
+            val cached = try { getEgressInfo(ctx) } catch (_: Exception) { null }
+            val sinceTryMs = System.currentTimeMillis() - maxOf(lastHintTryAt, cached?.triedAt ?: 0L)
+            // Whoever measured LAST decides the window: a good measurement is
+            // trusted for HINT_OK_TTL_MS, a failure or an unnamed answer is
+            // retried after HINT_RETRY_MS.
+            val okLast = if (lastHintTryAt >= (cached?.triedAt ?: 0L)) lastHintOk else cached?.ok == true
+            val wantHint = !tunnelUp &&
+                (netId != lastHintNet || sinceTryMs > (if (okLast) HINT_OK_TTL_MS else HINT_RETRY_MS))
+            val hintObj: OperatorHint? =
+                if (wantHint) try { fetchOperatorHint(ctx) } catch (_: Exception) { null } else null
+            if (wantHint) {
+                lastHintTryAt = System.currentTimeMillis()
+                lastHintNet = netId
+                lastHintOk = hintObj?.operator?.let { it != "general" } == true
             }
-            // Evidence shown with the decision: the fresh hint, or — only
-            // while tunnelled on a non-cellular line — the last measured
-            // egress (the phone's underlying network has not changed).
-            evidence = hintObj ?: if (tunnelUp && transport != "cell") getEgressEvidence(ctx) else null
+            val measured = hintObj?.operator?.takeIf { it != "general" }
+            // Remember the Wi-Fi/hotspot egress. NEVER on a failure — that was
+            // the bug: one unanswered request wiped the memory of a carrier
+            // that had not changed, and the label collapsed to عمومی in front
+            // of the user. A fresh answer replaces the record; a fresh
+            // "general" keeps the previous operator only when it was measured
+            // on THIS network (same line, momentarily unnameable); on a
+            // different network the record is honestly left empty.
+            if (!tunnelUp && transport != "cell") {
+                val keptOp = cached?.op?.takeIf { it.isNotBlank() && cached.netKey == netId }
+                putEgressInfo(
+                    ctx,
+                    op = measured ?: (if (hintObj != null) keptOp.orEmpty() else cached?.op.orEmpty()),
+                    asn = hintObj?.asn ?: cached?.asn,
+                    asOrg = hintObj?.asOrg ?: cached?.asOrg.orEmpty(),
+                    netKey = if (hintObj != null) netId else cached?.netKey ?: netId,
+                    ok = measured != null,
+                )
+            }
+            // What a decision may use for a NON-cellular line: the fresh
+            // measurement, else the last honest answer — it survives failed
+            // fetches and our own tunnel (the phone's line has not changed).
+            // On cellular the SIM chain decides, so the Wi-Fi egress is never
+            // allowed to leak in (it stays available as the very last resort
+            // only when it was measured just now).
+            val hint: String? =
+                measured ?: if (transport != "cell") cached?.op?.takeIf { it.isNotBlank() && it != "general" } else null
+            evidence = hintObj
+                ?: if (transport != "cell") {
+                    cached?.let { OperatorHint(it.op.ifBlank { "general" }, it.asn, it.asOrg) }
+                } else null
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
@@ -712,7 +848,9 @@ object ConfigCloud {
                     "telephony sim=${sim.ifEmpty { "-" }} net=${net.ifEmpty { "-" }} " +
                     "simName=${simName.ifEmpty { "-" }} netName=${netName.ifEmpty { "-" }} " +
                     "dataSim=${dataSim?.let { "${it.mccMnc.ifEmpty { "-" }}/${it.simName.ifEmpty { "-" }}" } ?: "-"} " +
-                    "transport=$transport tunnel=$tunnelUp hint=${hint ?: "-"}"
+                    "transport=$transport tunnel=$tunnelUp hint=${hint ?: "-"} " +
+                    "hintTry=${if (wantHint) (if (hintObj != null) "ok" else "fail") else "skip"} net=$netId " +
+                    "egress=${cached?.op?.ifBlank { "-" } ?: "-"}/${cached?.netKey?.ifBlank { "-" } ?: "-"}"
                 )
                 if (sims.isNotEmpty()) {
                     com.zenmax.vpn.log.LogCollector.i(
@@ -740,10 +878,12 @@ object ConfigCloud {
                 //    when nothing is tunnelled) names the carrier behind a
                 //    mobile hotspot or a cellular Wi-Fi router.
                 if (transport != "cell") {
-                    // Measured egress this run, or — only when the tunnel is
-                    // up and we CANNOT measure — the last Wi-Fi/hotspot egress.
-                    val egress = hint ?: if (tunnelUp) getEgressOperator(ctx) else null
-                    if (egress != null) return@withContext decide(egress, if (hint != null) "hint" else "hint_cache", "")
+                    // A fresh measurement, else the last honest answer for
+                    // this line (see the egress block above): never عمومی
+                    // merely because one request went unanswered.
+                    if (hint != null) {
+                        return@withContext decide(hint, if (measured != null) "hint" else "hint_cache", "")
+                    }
                     com.zenmax.vpn.log.LogCollector.w(
                         "Operator",
                         "transport=$transport not cellular — SIM=${sim.ifEmpty { "-" }} carries no traffic here; no IP hint"
@@ -796,7 +936,7 @@ object ConfigCloud {
             // 5) Names and numbers both failed — the IP→ASN hint is the last
             //    honest signal (fetched once at the top, only when no tunnel
             //    is up so it describes the user's own line).
-            if (hint != null) return@withContext decide(hint, "hint", "")
+            if (hint != null) return@withContext decide(hint, if (measured != null) "hint" else "hint_cache", "")
             return@withContext decide("general", "default", "")
         }
     }
