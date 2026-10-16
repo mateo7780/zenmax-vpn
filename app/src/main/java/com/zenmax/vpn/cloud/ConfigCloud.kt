@@ -2,14 +2,18 @@ package com.zenmax.vpn.cloud
 
 import android.content.Context
 import android.util.Log
+import com.zenmax.vpn.data.DnsBootstrap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -58,8 +62,35 @@ object ConfigCloud {
         Operator("pishgaman", "پیشگامان", true, 11),
     )
 
+    /**
+     * Cloud client for the worker. The worker host (*.workers.dev) is
+     * DNS-filtered on many Iranian networks — observed live as NXDOMAIN on a
+     * mobile hotspot, which killed BOTH config sync and the egress-based
+     * operator detection (so a hotspot resolved to "general"). Normal
+     * resolution stays on the system resolver (fast, no change); when it
+     * FAILS, retry through the same pinned-IP DoH bootstrap the cores use
+     * (this client only ever talks to the worker).
+     */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val sys = try { Dns.SYSTEM.lookup(hostname) } catch (_: Exception) { emptyList() }
+                    if (sys.isNotEmpty()) return sys
+                    val ip = try {
+                        runBlocking {
+                            DnsBootstrap.resolveHost(
+                                hostname,
+                                listOf(DnsBootstrap.CLOUDFLARE, DnsBootstrap.GOOGLE),
+                            )
+                        }
+                    } catch (_: Exception) { null }
+                    if (ip != null && ip != hostname && DnsBootstrap.isIpLiteral(ip)) {
+                        try { return listOf(InetAddress.getByName(ip)) } catch (_: Exception) {}
+                    }
+                    return sys
+                }
+            })
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
