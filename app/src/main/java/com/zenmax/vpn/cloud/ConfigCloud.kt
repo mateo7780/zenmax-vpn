@@ -195,18 +195,20 @@ object ConfigCloud {
         val s = name.trim().lowercase()
         if (s.isEmpty()) return null
         return when {
-            "irancell" in s || "موبایل" in s && "تیلکام" in s || "mtn" in s || "ایرانسل" in s -> "mtn" to "35"
+            "irancell" in s || "ایرانسل" in s || "mtn" in s ||
+                ("موبایل" in s && "تیلکام" in s) -> "mtn" to "35"
             "mobile telecommunication" in s -> "mtn" to "35"
             "mobile communication company" in s || "mci" in s || "mcci" in s ||
-                "hamrah" in s || "همراه اول" in s -> "mci" to "11"
+                "hamrah" in s || "همراه" in s -> "mci" to "11"
             "telecommunication company of iran" in s || "tci" in s -> "mci" to "11"
-            "rightel" in s || "righ" in s || "رایتل" in s -> "rightel" to ""
+            "rightel" in s || "righ" in s || "rightell" in s || "رایتل" in s -> "rightel" to ""
             "shatel" in s || "sht" in s || "شاتل" in s -> "sht" to "08"
             "saman" in s || "samantel" in s || "سامانتل" in s -> "sam" to "10"
-            "mokhaberat" in s || "mkh" in s || "مخابرات" in s -> "mkh" to ""
+            "mokhaberat" in s || "mkh" in s || "مخابرات" in s ||
+                "taliya" in s || "تالیا" in s -> "mkh" to ""
             "mobinnet" in s || "mobin" in s || "مبین" in s -> "mobinnet" to ""
             "asiatech" in s || "آسیاتک" in s -> "asiatech" to ""
-            "hiweb" in s || "hi web" in s || "های‌وب" in s -> "hiweb" to ""
+            "hiweb" in s || "hi web" in s || "های‌وب" in s || "های وب" in s -> "hiweb" to ""
             "parsonline" in s || "pars online" in s || "پارس" in s -> "parsonline" to ""
             "pishgaman" in s || "پیشگامان" in s -> "pishgaman" to ""
             else -> null
@@ -230,14 +232,14 @@ object ConfigCloud {
     /**
      * MCC+MNC -> operator id + RAW MNC, or null.
      *
-     * Source: ITU E.212 / national registry (verified 2026-10 against
-     * Wikipedia's 4xx table):
-     *   432/11 MCI · 432/35 Irancell · 432/08+432/50 Shatel ·
-     *   432/10 Samantel · 432/20 RighTel · 432/44 Mobinnet ·
-     *   432/09+432/12+432/13+432/46 HiWEB · 432/51 Pishgaman ·
-     *   432/52 Asiatech.
-     * MVNO ranges without their own brand bucket (01 Kish Cell, 02 ApTel,
-     * 32 Taliya, …) intentionally return null: an unknown MNC must fall
+     * Source: ITU E.212 / national registry (MCC 432 = Iran). The full
+     * national allocation is covered so NO Iranian SIM falls through by
+     * accident (verified against the 4xx table, 2026-10):
+     *   11 MCI · 35 Irancell · 08+50 Shatel · 10 Samantel ·
+     *   20+21 RighTel · 40+44 Mobinnet · 09+12+13+46 HiWEB ·
+     *   51 Pishgaman · 52 Asiatech · 32+70+71+99 TCI (مخابرات) family.
+     * Only brand-less MVNO codes with no bucket of their own (01,02,03,…
+     * Taliya rides 32) return null on purpose: an unknown MNC must fall
      * through to names/general, never be forced into a wrong bucket.
      *
      * The RAW MNC (as the SIM reports it) is returned on purpose: it keys
@@ -253,11 +255,14 @@ object ConfigCloud {
             normMnc("35") -> "mtn" to raw
             normMnc("08"), normMnc("50") -> "sht" to raw
             normMnc("10") -> "sam" to raw
-            normMnc("20") -> "rightel" to raw
-            normMnc("44") -> "mobinnet" to raw
+            normMnc("20"), normMnc("21") -> "rightel" to raw
+            normMnc("40"), normMnc("44") -> "mobinnet" to raw
             normMnc("09"), normMnc("12"), normMnc("13"), normMnc("46") -> "hiweb" to raw
             normMnc("51") -> "pishgaman" to raw
             normMnc("52") -> "asiatech" to raw
+            // TCI / مخابرات: the incumbent's own codes (Taliya 32, MTCE 70,
+            // Kooh-e Noor 71, TCI GSM-WLL 99) all ride the same core.
+            normMnc("32"), normMnc("70"), normMnc("71"), normMnc("99") -> "mkh" to raw
             // TODO(server mncs): /api/operators `mncs[]` replaces this map.
             else -> null
         }
@@ -335,6 +340,30 @@ object ConfigCloud {
         } catch (_: Exception) { emptyList() }
     }
 
+    /**
+     * The DATA line's SIM, read WITHOUT the subscription list — the call
+     * that throws SecurityException on Android 10+ without READ_PHONE_STATE
+     * (which this app never requests). getDefaultDataSubscriptionId is a
+     * static, permission-free call, and createForSubscriptionId scopes every
+     * TelephonyManager getter to that SIM. This is the real dual-SIM fix:
+     * the internet line — not the device default / slot-0 SIM that plain
+     * tm.simOperator can only ever see — is whose configs matter. Null when
+     * there is no data subscription or the OS returns nothing for it.
+     */
+    fun readDataSim(ctx: Context): SimSlot? {
+        return try {
+            val subId = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+            if (subId < 0) return null
+            val baseTm = ctx.getSystemService(Context.TELEPHONY_SERVICE)
+                as android.telephony.TelephonyManager
+            val tm = baseTm.createForSubscriptionId(subId)
+            val code = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
+            val name = try { tm.simOperatorName ?: "" } catch (_: Exception) { "" }
+            if (code.isEmpty() && name.isEmpty()) return null
+            SimSlot(subId = subId, slotIndex = -1, isData = true, mccMnc = code, simName = name)
+        } catch (_: Exception) { null }
+    }
+
     // ── F: per-net memory hooks (no SSID read, no location) ──
 
     /**
@@ -387,6 +416,11 @@ object ConfigCloud {
                 "slot${it.slotIndex}${if (it.isData) "*" else ""}:${it.mccMnc.ifEmpty { "-" }}/${it.simName.ifEmpty { "-" }}=>${operatorForMccMnc(it.mccMnc)?.first ?: operatorForName(it.simName)?.first ?: "-"}"
             }
         } catch (_: Exception) { "slots=ERR" }
+        val dataSimLine = try {
+            val d = readDataSim(ctx)
+            if (d == null) "dataSim=-"
+            else "dataSim=${d.mccMnc.ifEmpty { "-" }}/${d.simName.ifEmpty { "-" }}=>${operatorForMccMnc(d.mccMnc)?.first ?: operatorForName(d.simName)?.first ?: "-"}"
+        } catch (_: Exception) { "dataSim=ERR" }
         val hintRaw = try {
             val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
                 .header("User-Agent", "ZenMax/2.0").get().build()
@@ -402,6 +436,7 @@ object ConfigCloud {
             appendLine("simCountry=$simCountry networkCountry=$netCountry phoneType=$phoneType dataState=$dataState")
             appendLine("mappedSim=${operatorForMccMnc(sim)?.first ?: "-"} mappedNet=${operatorForMccMnc(net)?.first ?: "-"}")
             appendLine(slotsLine)
+            appendLine(dataSimLine)
             appendLine("hintRaw=$hintRaw")
             appendLine("manual=${getManualOperator(ctx) ?: "-"} stored=${getOperator(ctx)}")
             appendLine(
@@ -452,21 +487,23 @@ object ConfigCloud {
      *
      * HOW APPS ARE SUPPOSED TO READ THE SIM (and what we do):
      * plain TelephonyManager.simOperator only sees the DEFAULT subscription —
-     * on a dual-SIM phone the second SIM is invisible to it. The standard
-     * recipe is SubscriptionManager.activeSubscriptionInfoList (one entry
-     * per INSERTED sim) + TelephonyManager.createForSubscriptionId(id) to
-     * scope every getter to that SIM. The DATA subscription decides, because
-     * the internet line — not slot 0 — is whose configs matter.
-     * The list call may throw SecurityException without READ_PHONE_STATE
-     * (which this app never requests); then we degrade to the legacy
-     * single-SIM read instead of asking for anything.
+     * on a dual-SIM phone that is usually the wrong SIM, and the internet
+     * line is invisible to it. The standard recipe is
+     * SubscriptionManager.activeSubscriptionInfoList (one entry per INSERTED
+     * sim) + createForSubscriptionId(id) to scope every getter to that SIM.
+     * That list call throws SecurityException without READ_PHONE_STATE on
+     * Android 10+ (which this app never requests), so we ALSO read the DATA
+     * subscription directly via getDefaultDataSubscriptionId() (static,
+     * permission-free) + createForSubscriptionId(dataSub). The internet
+     * line — not slot 0 — is whose configs matter, on every Android version.
      *
-     * Chain on cellular: data-SIM MCC/MNC -> any-SIM MCC/MNC (data first) ->
-     * data-SIM name -> any-SIM name -> serving network -> network name ->
-     * IP hint -> general. A SIM/network mismatch is NORMAL (an MVNO SIM
-     * legitimately rides its host's core), so it is a fallback with a note,
-     * never a conflict→general. On non-cellular transports the SIM only
-     * names the card issuer, so the IP hint decides and the SIM is ignored.
+     * Chain: data-SIM MCC/MNC -> other-SIM MCC/MNC -> data-SIM name ->
+     * other-SIM name -> (cellular only) serving network -> network name ->
+     * IP hint -> general. The SUBSCRIBER (SIM card) is the only stable
+     * identity and decides on Wi-Fi too (the tunnel's real egress ISP is
+     * recorded separately by the worker). A SIM/network mismatch is NORMAL
+     * (an MVNO SIM legitimately rides its host's core), so it is a fallback
+     * with a note, never a conflict→general.
      */
     suspend fun detectOperator(ctx: Context, tunnelUp: Boolean = false): OperatorDecision {
         return withContext(Dispatchers.IO) {
@@ -495,28 +532,36 @@ object ConfigCloud {
                 val net = try { tm.networkOperator ?: "" } catch (_: Exception) { "" }
                 val simName = try { tm.simOperatorName ?: "" } catch (_: Exception) { "" }
                 val netName = try { tm.networkOperatorName ?: "" } catch (_: Exception) { "" }
-                // Per-SIM enumeration (the dual-SIM fix): one entry per
-                // INSERTED sim, data line first. Empty when the OS will not
-                // list subscriptions without READ_PHONE_STATE.
+                // Per-SIM enumeration (best effort): one entry per INSERTED
+                // sim, data line first. Empty when the OS will not list
+                // subscriptions without READ_PHONE_STATE (Android 10+).
                 val slots = try { readSimSlots(ctx) } catch (_: Exception) { emptyList() }
                 val ordered = slots.sortedWith(compareBy({ !it.isData }, { it.slotIndex }))
+                // The real dual-SIM fix, and the reason the enumerated list
+                // being empty no longer matters: read the DATA subscription
+                // directly (static + permission-free), so the internet line
+                // decides even when the OS hides the subscription list.
+                val dataSim = try { readDataSim(ctx) } catch (_: Exception) { null }
+                val sims: MutableList<SimSlot> = mutableListOf()
+                dataSim?.let { sims.add(it) }
+                for (s in ordered) if (sims.none { it.subId == s.subId }) sims.add(s)
                 // Diagnostics (all permission-free, non-identifying): paste
                 // these log lines when detection looks wrong.
                 com.zenmax.vpn.log.LogCollector.i(
                     "Operator",
                     "telephony sim=${sim.ifEmpty { "-" }} net=${net.ifEmpty { "-" }} " +
                     "simName=${simName.ifEmpty { "-" }} netName=${netName.ifEmpty { "-" }} " +
+                    "dataSim=${dataSim?.let { "${it.mccMnc.ifEmpty { "-" }}/${it.simName.ifEmpty { "-" }}" } ?: "-"} " +
                     "transport=$transport tunnel=$tunnelUp hint=${hint ?: "-"}"
                 )
-                if (ordered.isNotEmpty()) {
+                if (sims.isNotEmpty()) {
                     com.zenmax.vpn.log.LogCollector.i(
                         "Operator",
-                        "slots " + ordered.joinToString(" ") {
-                            "slot${it.slotIndex}${if (it.isData) "*" else ""}=${it.mccMnc.ifEmpty { "-" }}/${it.simName.ifEmpty { "-" }}"
+                        "sims " + sims.joinToString(" ") {
+                            "sub${it.subId}${if (it.isData) "*" else ""}=${it.mccMnc.ifEmpty { "-" }}/${it.simName.ifEmpty { "-" }}"
                         }
                     )
                 }
-                val simMapped = operatorForMccMnc(sim)
                 val netMapped = if (net != sim) operatorForMccMnc(net) else null
                 // A wrong country prefix is a broken modem profile, not a
                 // different plan: say it out loud, but keep trusting the MNC.
@@ -529,64 +574,54 @@ object ConfigCloud {
                     }
                 }
 
-                if (transport != "cell") {
-                    // Fixed line / Wi-Fi / VPN transport: the SIM (and the SIM
-                    // NAME) describe the SIM issuer, never the ISP carrying
-                    // this traffic. Never let them decide here.
-                    if (hint != null) return@withContext decide(hint, "hint", "")
-                    com.zenmax.vpn.log.LogCollector.w(
-                        "Operator",
-                        "transport=$transport not cellular — SIM=$sim (${simName.ifEmpty { "-" }}) ignored as non-evidence, no IP hint"
-                    )
-                    return@withContext decide("general", "default", "")
-                }
-
-                // Cellular: the SUBSCRIBER is the SIM card — that is who pays
-                // and whose config conditions matter, and it is the only
-                // stable identity (the owner switches SIMs; the serving
-                // network stays whatever core the line rides on).
-                // Data line first: on dual-SIM the internet SIM wins over
-                // slot 0, which plain TelephonyManager cannot even see.
-                for (slot in ordered) {
-                    val m = operatorForMccMnc(slot.mccMnc)
+                // 1) SUBSCRIBER first, on EVERY transport. The SIM card is the
+                //    only stable identity (it is who the user is); the network
+                //    it happens to ride changes. Data line wins on dual-SIM.
+                for (s in sims) {
+                    val m = operatorForMccMnc(s.mccMnc)
                     if (m != null) {
-                        if (!slot.isData) {
+                        if (!s.isData) {
                             com.zenmax.vpn.log.LogCollector.i(
                                 "Operator",
-                                "slot${slot.slotIndex} decides (${m.first}) — data-flagged slot had no mapping"
+                                "sub${s.subId} decides (${m.first}) — data line had no mapping"
                             )
                         }
                         return@withContext decide(m.first, "sim", m.second)
                     }
                 }
-                if (simMapped != null && ordered.isEmpty()) return@withContext decide(simMapped.first, "sim", simMapped.second)
-                // Numeric silent (dual-SIM/odd ROMs): names next, data first.
-                for (slot in ordered) {
-                    val m = operatorForName(slot.simName)
+                if (sims.isEmpty()) {
+                    val simMapped = operatorForMccMnc(sim)
+                    if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
+                }
+                // 2) Numeric silent (odd ROMs / MVNO): the SIM NAME next.
+                for (s in sims) {
+                    val m = operatorForName(s.simName)
                     if (m != null) return@withContext decide(m.first, "sim_name", m.second)
                 }
-                val simNameMapped = if (ordered.isEmpty()) operatorForName(simName) else null
-                if (simNameMapped != null) return@withContext decide(simNameMapped.first, "sim_name", simNameMapped.second)
-                // Only now does the serving network speak. A SIM/network
-                // mismatch is NORMAL here (a Samantel SIM legitimately rides
-                // MCI's core), so it is a fallback - never a conflict→general.
-                if (netMapped != null) {
-                    if (simMapped != null) {
+                if (sims.isEmpty()) {
+                    val simNameMapped = operatorForName(simName)
+                    if (simNameMapped != null) return@withContext decide(simNameMapped.first, "sim_name", simNameMapped.second)
+                }
+                // 3) Serving network — direct evidence, but only when a cell
+                //    network actually exists. A SIM/network mismatch is NORMAL
+                //    (an MVNO SIM rides its host's core), never a conflict.
+                if (transport == "cell") {
+                    if (netMapped != null) {
                         com.zenmax.vpn.log.LogCollector.i(
                             "Operator",
-                            "note: SIM=${simMapped.first} but serving network=${netMapped.first} — subscriber wins"
+                            "no SIM mapping — serving network=${netMapped.first} decides"
                         )
+                        return@withContext decide(netMapped.first, "net", netMapped.second)
                     }
-                    return@withContext decide(netMapped.first, "net", netMapped.second)
+                    val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
+                    if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
                 }
-                val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
-                if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
             }
-            // Names and numbers both failed — the IP→ASN hint is the last
-            // honest signal (it was fetched once at the top, only when no
-            // tunnel is up).
+            // 4) Names and numbers both failed — the IP→ASN hint is the last
+            //    honest signal (fetched once at the top, only when no tunnel
+            //    is up so it describes the user's own line).
             if (hint != null) return@withContext decide(hint, "hint", "")
             return@withContext decide("general", "default", "")
         }
