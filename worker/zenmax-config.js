@@ -867,6 +867,21 @@ async function handleMix(db, url, req) {
   const hourAgo = t - 3600 * 1000;
   const hour = Math.floor(t / 3600000);
 
+  // PROVEN ELIGIBILITY (live bug: fetch served nothing). The old rule demanded
+  // >=3 windowed runs from >=2 distinct DEVICES per config. A carrier whose
+  // crowd is effectively one tester can never satisfy it — its configs have one
+  // run on one device each — so nothing was ever proven, the operator could
+  // only drain its untested pool, and once that emptied every fetch returned
+  // empty while its own scores said dozens of configs worked. Proven now keys
+  // off the PER-OPERATOR windowed score (score > 0.15), exactly the number the
+  // admin panel shows: that score already carries the 20% per-device weight cap
+  // and recordHealth excludes anything dead for this operator. The fresh-wave
+  // guard stays, but only where a real crowd exists to be gamed.
+  const crowdDevs = (await db.prepare(
+    `SELECT COUNT(DISTINCT device_id) c FROM reports WHERE operator=? AND created_at>?`
+  ).bind(op, since).first())?.c || 0;
+  const hasCrowd = crowdDevs >= 3;
+
   // Proven candidates: windowed aggregates, score-ordered window.
   const cands = (await db.prepare(
     `SELECT c.hash, c.uri, c.protocol, c.served_count, COUNT(*) n, COUNT(DISTINCT r.device_id) d,
@@ -876,15 +891,14 @@ async function handleMix(db, url, req) {
      LEFT JOIN config_stats s ON s.config_hash = c.hash AND s.operator = ?
      WHERE r.operator = ? AND r.created_at > ? AND c.enabled = 1 AND c.stale = 0 AND c.archived = 0 AND ${visibleSrc('c')} AND ${notDeadFor(op, 'c')}
      GROUP BY c.hash
-     HAVING COUNT(*) >= 3 AND COUNT(DISTINCT r.device_id) >= 2
+     HAVING MAX(s.score) > 0.15
      ORDER BY score DESC LIMIT 300`
   ).bind(op, op, since).all()).results || [];
-  // Eligibility: windowed runs>=3 from >=2 devices (HAVING above);
-  // unknown mass-success waves (all reports <1h old) need >=3-device
-  // corroboration. The 20% per-device cap lives in the SCORE
-  // (recomputeScore), not here — so runs>=3 keeps biting.
+  // A fresh single-device success burst is only suspect where there IS a crowd
+  // (>=3 devices): then it must be corroborated before it is trusted. With no
+  // crowd to corroborate against, the score stands on its own.
   const qualified = cands.filter((c) => {
-    if (c.first_seen >= hourAgo && c.d < 3) return false; // unknown wave: needs 3-device corroboration
+    if (hasCrowd && c.first_seen >= hourAgo && c.d < 3) return false;
     return true;
   });
   qualified.sort((a, b) => ((b.score || 0.5) - (a.score || 0.5)) || ((a.med || 0) - (b.med || 0)) ||
@@ -953,6 +967,14 @@ async function handleMix(db, url, req) {
   } else {
     provenList = await takeCapped(qualified, provenTarget);
     exploreList = await takeCapped(untestedRows, exploreTarget);
+  }
+  // Never hand back an EMPTY fetch while the pool still has something
+  // servable: the hourly per-config cap is a spread hint, not a wall. The
+  // old code could return zero configs the moment the proven set was empty
+  // and explore had been capped out — the app then reported "no servers".
+  if (provenList.length === 0 && exploreList.length === 0) {
+    if (qualified.length > 0) provenList = qualified.slice(0, limit);
+    else if (untestedRows.length > 0) exploreList = untestedRows.slice(0, limit);
   }
 
   // Served accounting (one batch): assignments + served_count bumps.
