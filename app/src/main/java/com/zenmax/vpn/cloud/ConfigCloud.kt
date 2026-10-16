@@ -65,6 +65,8 @@ object ConfigCloud {
     private const val KEY_OPS_CACHE = "cloud_ops_cache"
     private const val KEY_OPS_CACHE_AT = "cloud_ops_cache_at"
     private const val KEY_EGRESS_OP = "cloud_egress_op"
+    private const val KEY_EGRESS_ASN = "cloud_egress_asn"
+    private const val KEY_EGRESS_ORG = "cloud_egress_org"
 
     const val CACHE_TTL_MS = 24 * 3600 * 1000L
     const val REPORT_LIMIT_PER_SYNC = 50
@@ -224,6 +226,29 @@ object ConfigCloud {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Carrier EVIDENCE behind the operator cached above: the ASN the worker
+     * matched this line to and its raw AS org. Written in the same step, so
+     * the UI can never pair an operator with a different network's ASN.
+     * Display/diagnostics only — the detection decision never reads it.
+     */
+    fun setEgressEvidence(ctx: Context, asn: Int?, asOrg: String) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_EGRESS_ASN, asn ?: -1)
+                .putString(KEY_EGRESS_ORG, asOrg)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun getEgressEvidence(ctx: Context): OperatorHint? = try {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val asn = p.getInt(KEY_EGRESS_ASN, -1).takeIf { it > 0 }
+        val org = p.getString(KEY_EGRESS_ORG, "") ?: ""
+        if (asn == null && org.isEmpty()) null
+        else OperatorHint(p.getString(KEY_EGRESS_OP, "") ?: "", asn, org)
+    } catch (_: Exception) { null }
+
     /** Established SIM MNCs for the big four (same map as operatorForMccMnc). */
     fun mncForManual(op: String): String = when (op) {
         "mci" -> "11"
@@ -249,10 +274,21 @@ object ConfigCloud {
     // ── E: full-auto operator detect (no picker, no override UI) ──
 
     /**
+     * /api/operator-hint answer: the operator the worker resolved from the
+     * caller's IP, plus the evidence it used. The ASN is the RENAME-PROOF
+     * identity of the network — carriers re-brand their AS org strings
+     * (Irancell's AS 44244 now announces as "Iran Cell Service and
+     * Communication Company"), so the UI shows the number, not the name.
+     */
+    data class OperatorHint(val operator: String, val asn: Int?, val asOrg: String)
+
+    /**
      * Detect decision: operator id + Persian name + source + raw MNC.
      * transport is wifi|cell|none (active network, no SSID read — location
      * permission is never requested). mnc is the raw SIM MNC digits
      * ("11"), "multi", or "" when unknown — F maps it to a netKey.
+     * asn/asOrg are the line's carrier evidence when the hint was asked
+     * (empty on a purely SIM/number-based decision, e.g. while tunnelled).
      */
     data class OperatorDecision(
         val operator: String,
@@ -260,6 +296,8 @@ object ConfigCloud {
         val src: String, // manual | sim | net | sim_name | net_name | hint | hint_cache | default
         val mnc: String,
         val transport: String,
+        val asn: Int? = null,
+        val asOrg: String = "",
     )
 
     /**
@@ -521,27 +559,38 @@ object ConfigCloud {
             appendLine(slotsLine)
             appendLine(dataSimLine)
             appendLine("hintRaw=$hintRaw")
-            appendLine("egressCached=${getEgressOperator(ctx) ?: "-"}")
+            appendLine("egressCached=${getEgressOperator(ctx) ?: "-"} egressAsn=${getEgressEvidence(ctx)?.asn?.let { "AS$it" } ?: "-"}")
             appendLine("manual=${getManualOperator(ctx) ?: "-"} stored=${getOperator(ctx)}")
             appendLine(
                 if (decision != null) {
-                    "DECISION operator=${decision.operator} src=${decision.src} mnc=${decision.mnc.ifEmpty { "-" }} name=${decision.faName}"
+                    "DECISION operator=${decision.operator} src=${decision.src} mnc=${decision.mnc.ifEmpty { "-" }} name=${decision.faName} " +
+                        "asn=${decision.asn?.let { "AS$it" } ?: "-"} org=${decision.asOrg.ifEmpty { "-" }}"
                 } else "DECISION failed"
             )
             appendLine("netKey=${netKeyFor(decision) ?: "-"}")
         }
     }
 
-    /** Worker IP-based hint (W-track: /api/operator-hint). Null on any failure. */
-    suspend fun fetchOperatorHint(ctx: Context): String? {
+    /**
+     * Worker IP-based hint (W-track: /api/operator-hint). Null on any
+     * failure — callers keep their previous signal. The ASN/AS org come
+     * along so the UI can show WHICH network this line really belongs to.
+     */
+    suspend fun fetchOperatorHint(ctx: Context): OperatorHint? {
         return withContext(Dispatchers.IO) {
             try {
                 val req = Request.Builder().url("${baseUrl(ctx)}/api/operator-hint")
                     .header("User-Agent", "ZenMax/2.0").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
-                    val op = JSONObject(resp.body?.string() ?: "").optString("operator", "")
-                    if (!op.matches(Regex("[a-z0-9]{2,12}"))) null else op
+                    val o = JSONObject(resp.body?.string() ?: "")
+                    val op = o.optString("operator", "")
+                    if (!op.matches(Regex("[a-z0-9]{2,12}"))) null
+                    else OperatorHint(
+                        operator = op,
+                        asn = o.optInt("asn", -1).takeIf { it > 0 },
+                        asOrg = o.optString("as_org", ""),
+                    )
                 }
             } catch (_: Exception) {
                 null
@@ -598,11 +647,20 @@ object ConfigCloud {
     suspend fun detectOperator(ctx: Context, tunnelUp: Boolean = false): OperatorDecision {
         return withContext(Dispatchers.IO) {
             val transport = activeTransport(ctx)
+            // Carrier evidence for this decision (ASN + AS org from the hint
+            // below). Declared before decide() because the closure uses it.
+            var evidence: OperatorHint? = null
             fun decide(op: String, src: String, mnc: String): OperatorDecision {
-                val d = OperatorDecision(op, faNameFor(op), src, mnc, transport)
+                val d = OperatorDecision(
+                    op, faNameFor(op), src, mnc, transport, evidence?.asn, evidence?.asOrg ?: "",
+                )
                 try { setOperator(ctx, op) } catch (_: Exception) {}
                 currentDecision = d
-                com.zenmax.vpn.log.LogCollector.i("Operator", "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} transport=${d.transport} tunnel=$tunnelUp")
+                com.zenmax.vpn.log.LogCollector.i(
+                    "Operator",
+                    "operator=${d.operator} src=${d.src} mnc=${d.mnc.ifEmpty { "-" }} " +
+                    "asn=${d.asn?.let { "AS$it" } ?: "-"} transport=${d.transport} tunnel=$tunnelUp",
+                )
                 return d
             }
             // Manual override wins over everything (user pick, Settings).
@@ -615,10 +673,19 @@ object ConfigCloud {
             } catch (_: Exception) {}
             // The hint is only worth asking for when it describes the user's
             // own connection.
-            val hint: String? = if (tunnelUp) null else try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
-            // Remember the Wi-Fi/hotspot egress so it survives while OUR
-            // tunnel is up (the hint would then report the exit server).
-            if (!tunnelUp && transport != "cell") setEgressOperator(ctx, hint?.takeIf { it != "general" })
+            val hintObj: OperatorHint? = if (tunnelUp) null else try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
+            val hint = hintObj?.operator
+            // Remember the Wi-Fi/hotspot egress — operator AND its ASN — so
+            // it survives while OUR tunnel is up (the hint would then report
+            // the exit server) and the UI can still show the carrier number.
+            if (!tunnelUp && transport != "cell") {
+                setEgressOperator(ctx, hint?.takeIf { it != "general" })
+                setEgressEvidence(ctx, hintObj?.asn, hintObj?.asOrg ?: "")
+            }
+            // Evidence shown with the decision: the fresh hint, or — only
+            // while tunnelled on a non-cellular line — the last measured
+            // egress (the phone's underlying network has not changed).
+            evidence = hintObj ?: if (tunnelUp && transport != "cell") getEgressEvidence(ctx) else null
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }

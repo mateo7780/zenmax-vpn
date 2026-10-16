@@ -234,6 +234,20 @@ fun SettingsScreen(homeVm: HomeViewModel = viewModel()) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        // Carrier number behind the detected line (from the
+                        // IP hint). Rename-proof: the AS org string can be
+                        // re-branded overnight, the number cannot — so this
+                        // is what to quote when a detection looks wrong.
+                        val lineAsn = opDecision?.asn
+                        val lineOrg = opDecision?.asOrg ?: ""
+                        if (lineAsn != null || lineOrg.isNotEmpty()) {
+                            Text(
+                                "ASN خط: " + (lineAsn?.let { "AS$it" } ?: "-") +
+                                    if (lineOrg.isNotEmpty()) " — $lineOrg" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (opMsg != null) {
                             Text(
                                 opMsg!!,

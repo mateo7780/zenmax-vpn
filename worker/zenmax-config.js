@@ -1104,11 +1104,45 @@ async function handleMix(db, url, req) {
 // One word separates MCI from Irancell, and the previous table mapped BOTH
 // to mci — the Communication one to nothing (general) and the
 // Telecommunication one to the wrong carrier.
-function hintFromAsOrg(asOrg) {
+//
+// ASN FIRST, because carriers RENAME their org strings and the tables then
+// silently rot: Irancell's own AS 44244 now announces as "Iran Cell Service
+// and Communication Company" (no "Mobile Telecommunication…", no "irancell"
+// without a space) — live-observed as a hotspot that resolved to "general".
+// AS numbers are stable, so the numeric identity decides whenever we know
+// it, and the name table is the fallback for everything else.
+// Every entry verified against the RIR registry (RIPE Stat as-overview,
+// 2026-10) so the numeric identity cannot drift:
+//   44244  IranCell-AS "Iran Cell Service and Communication Company"
+//   197207 "MCCI-AS Mobile Communication Company of Iran PLC"
+//   57218  RighTel "Rightel Communication Service Company PJS"
+//   31549  "RASANA Aria Shatel PJSC"              (Shatel / Shatel Mobile)
+//   43754  "ASIATECH Asiatech Data Transmission company"
+//   16322  "PARSONLINE Parsan Lin Co. PJS"
+//   60976  "POL Parsan Lin Co. PJS"               (same company, 2nd AS)
+//   50810  "Mobinnet-AS Mobin Net Communication Company (PJS)"
+// Unconfirmed carriers are deliberately absent (HiWEB, Pishgaman, مخابرات):
+// a wrong number mislabels an entire network, so the name table below stays
+// their authority until the real ASN shows up in a live hint.
+const ASN_OPERATOR = {
+  44244: "mtn",
+  197207: "mci",
+  57218: "rightel",
+  31549: "sht",
+  43754: "asiatech",
+  16322: "parsonline",
+  60976: "parsonline",
+  50810: "mobinnet",
+};
+
+function hintFromAsOrg(asOrg, asn) {
+  const a = parseInt(asn, 10);
+  if (Number.isFinite(a) && ASN_OPERATOR[a]) return ASN_OPERATOR[a];
   const s = String(asOrg || "").toLowerCase();
   if (!s) return "general";
-  // Irancell's brand, then MTN's legal entity (needs "mobile" + "tele").
-  if (/irancell|\bmtn\b/.test(s)) return "mtn";
+  // Irancell's brand — "irancell", and the spaced "Iran Cell" its legal
+  // entity now uses — then MTN's legal entity (needs "mobile" + "tele").
+  if (/irancell|iran ?cell|\bmtn\b/.test(s)) return "mtn";
   if (/mobile telecommunication/.test(s)) return "mtn";
   // MCI: legal entity name (Communication, no "tele"), brand, abbreviations.
   if (/mobile communication company|mcci|mci|hamrah/.test(s)) return "mci";
@@ -1134,7 +1168,7 @@ async function handleOperatorHint(db, req) {
   // naming table that lacks the carrier. Not sensitive: it describes the
   // caller's own connection and is available from any IP-info site.
   return json({
-    operator: hintFromAsOrg(cf.asOrganization),
+    operator: hintFromAsOrg(cf.asOrganization, cf.asn),
     country: cf.country || null,
     as_org: cf.asOrganization || "",
     asn: cf.asn ?? null,
