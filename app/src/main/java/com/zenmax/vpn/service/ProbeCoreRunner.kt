@@ -45,8 +45,8 @@ class ProbeCoreRunner(private val context: Context) {
 
     companion object {
         private const val TAG = "ProbeCoreRunner"
-        private const val URLTEST_TIMEOUT_MS = 5_000L
-        private const val MAX_SERVERS_PER_RUN = 30
+        private const val URLTEST_TIMEOUT_MS = 3_500L
+        private const val MAX_SERVERS_PER_RUN = 60
         private const val PARALLEL_URLTEST = 8
         @Volatile private var libboxSetupDone = false
         private val libboxSetupLock = Any()

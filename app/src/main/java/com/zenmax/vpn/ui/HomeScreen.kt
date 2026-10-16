@@ -90,12 +90,6 @@ fun HomeScreen(
             when (e) {
                 is HomeEvent.Toast -> Toast.makeText(ctx, e.msg, Toast.LENGTH_LONG).show()
                 HomeEvent.GoProfiles -> onNavigateToProfiles()
-                // Nothing fresh — run the REAL core probe (the ⚡ behavior), never a blind
-                // connect. It streams verdicts, so the list fills within
-                // seconds, and the progress bar is visible + cancellable.
-                HomeEvent.RunRealProbe -> {
-                    profilesVm.probeAllEnabledProfiles()
-                }
             }
         }
     }
@@ -181,19 +175,9 @@ fun HomeScreen(
         }
     }
 
-    // 1A Connect outcomes for THIS screen's rows: connect + clear.
-    // SuggestNext is owned by Navigation's snackbar; staleness guard
-    // drops taps older than 10s (e.g. tab switched away).
-    val tapOutcome by serversVm.tapOutcome.collectAsState()
-    LaunchedEffect(tapOutcome) {
-        val o = tapOutcome as? ServersViewModel.TapOutcome.Connect ?: return@LaunchedEffect
-        if (System.currentTimeMillis() - o.atMs > 10_000) {
-            serversVm.clearTapOutcome()
-            return@LaunchedEffect
-        }
-        serversVm.clearTapOutcome()
-        connectTarget(o.server)
-    }
+    // Row taps only SELECT (ServersViewModel.tapServer). There is nothing to
+    // react to here: the app never auto-connects from a tap and never probes
+    // on tap. The user starts the tunnel with the primary button below.
     // The fetch button FETCHES — nothing more. The old F0→F1 auto-slice is
     // gone on purpose: it silently started the cheap hunt after every sync
     // (up to its own 3-min deadline) and told the user nothing about it.

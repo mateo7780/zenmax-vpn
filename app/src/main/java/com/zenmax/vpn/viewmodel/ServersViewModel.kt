@@ -10,10 +10,6 @@ import androidx.room.withTransaction
 import com.zenmax.vpn.ZenMaxApplication
 import com.zenmax.vpn.data.Repository
 import com.zenmax.vpn.data.Server
-import com.zenmax.vpn.data.isAliveFresh
-import com.zenmax.vpn.data.isFakeInfo
-import com.zenmax.vpn.data.dedupeKey
-import com.zenmax.vpn.data.latencyRank
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.SingBoxManager
 import com.zenmax.vpn.service.ZenVpnService
@@ -62,9 +58,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
      * Select a server (explicit tap only — sheets, manager rows, F3 tap).
      * When the VPN is CONNECTED this ALSO switches the live tunnel to the
      * new server without disconnecting, by sending ACTION_SWITCH_SERVER
-     * with the surrounding pool (engine reloads in place, TUN kept).
-     * When disconnected, only the DB selection changes (next connect uses
-     * it). No settings touched, no cooldowns, no silent behavior.
+     * (single-outbound reload in place, TUN kept — no pool, so the core
+     * never switches by itself). When disconnected, only the DB selection
+     * changes (next connect uses it). No settings, no cooldowns, no probes.
      */
     fun selectServer(server: Server) {
         // All servers selectable including fake/info — user explicitly requested
@@ -138,23 +134,13 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Proven pool for the live config (core-side urltest group): Top servers
-     * by net-aware rate (F), alive-FRESH only (a 2-hour-old ping is a rumor).
-     * Shared by connect + switch so both paths carry the same pool.
+     * Manual-only mode: the app NEVER hands the core a pool to auto-switch
+     * through. This stays as the single connect/switch call site but is
+     * always empty, so the generated config carries exactly ONE outbound
+     * (the user's pick) and the core has nowhere to switch by itself.
      */
-    suspend fun buildPool(excludeId: Long, cap: Int = POOL_CAP): List<SingBoxManager.VpnServer> = try {
-        val now = System.currentTimeMillis()
-        val repo = Repository(db, ctx)
-        val cands = servers.value
-            .filter { it.id != excludeId && !it.isFakeInfo() && it.isAliveFresh(now) }
-        val rates = cands.associateWith { repo.rateFor(it) }
-        cands
-            .sortedWith(compareByDescending<Server> { rates[it] ?: 0.0 }.thenBy { latencyRank(it) })
-            .take((cap - 1).coerceAtLeast(0))
-            .map { toVpnServer(it) }
-    } catch (_: Exception) {
-        emptyList()
-    }
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun buildPool(excludeId: Long, cap: Int = POOL_CAP): List<SingBoxManager.VpnServer> = emptyList()
 
     /** F: net-aware rate for one row (per-net when qualified, else global). */
     suspend fun netRate(s: Server): Double = try {
@@ -163,54 +149,16 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         successRate(s)
     }
 
-    /**
-     * Shared single-verify core (1A): verify + 32KB proof on one core
-     * (~2-4s), DB isTesting spinner (sole source), scores kept, verdict
-     * reported to the crowd loop. Returns (ok, bytes). Never throws.
-     */
-    private suspend fun runSingleVerify(serverId: Long): Pair<Boolean, Long> {
-        try { serverDao.setTesting(listOf(serverId)) } catch (_: Exception) {}
-        try {
-            val (ok, bytes) = Repository(db, ctx).verifyAndProof(serverId)
-            // F0 loop-closed: every verdict flows to the crowd reporter
-            // (existing ReportSync — no new reporting code).
-            try {
-                val card = try { serverDao.getById(serverId) } catch (_: Exception) { null }
-                if (card != null && !card.isFakeInfo() && card.rawUri.isNotBlank()) {
-                    com.zenmax.vpn.cloud.ReportSync.pushLive(ctx, card.profileId, serverId, card.latencyMs ?: 0)
-                    com.zenmax.vpn.cloud.ReportSync.flushLive(ctx)
-                }
-            } catch (_: Exception) {}
-            return ok to bytes
-        } catch (_: Exception) {
-            return false to 0L
-        } finally {
-            try { serverDao.clearTesting(listOf(serverId)) } catch (_: Exception) {}
-        }
-    }
-
-    // ── 1A row taps (zero dialogs) ─────────────────────────────
+    // ── row taps: pure selection (no probe, no auto-connect) ───
 
     /**
-     * Row-tap outcome. Connect asks the composing screen to start the
-     * engine (it owns the VPN-permission flow); SuggestNext offers a
-     * one-tap switch to the next-best alive node (null = none known).
-     */
-    sealed interface TapOutcome {
-        data class Connect(val server: Server, val atMs: Long) : TapOutcome
-        data class SuggestNext(val why: String, val next: Server?, val atMs: Long) : TapOutcome
-    }
-
-    private val _tapOutcome = MutableStateFlow<TapOutcome?>(null)
-    val tapOutcome: StateFlow<TapOutcome?> = _tapOutcome
-    fun clearTapOutcome() { _tapOutcome.value = null }
-
-    /**
-     * 1A row tap (zero dialogs, single owner for all rows):
-     * - alive-fresh: select (+switch if live); Connect ask when down.
-     * - untested (null) / timeout (-2): inline single-test on the row
-     *   (DB spinner), Connect on pass, SuggestNext on fail.
-     * - known-dead (-1): SuggestNext directly, never retests.
+     * Row tap = SELECT the row, nothing else. There is no automatic
+     * selection process anywhere in the app and no ping on tap/connect:
+     *  - tunnel live  → [selectServer] switches it in place to this row;
+     *  - tunnel down  → only the DB selection changes; the user starts the
+     *    tunnel from Home (the primary button honours this selection).
+     * Broken / dead / untested rows are all selectable — the user decides,
+     * the app never tests behind their back.
      */
     fun tapServer(s: Server) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -220,48 +168,9 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
                 _switchMessage.value = "سرور یافت نشد"
                 return@launch
             }
-            if (row.isFakeInfo()) {
-                LogCollector.i("ServersViewModel", "tap on info node ${row.name} — select only")
-                selectServer(row)
-                return@launch
-            }
-            val now = System.currentTimeMillis()
-            if (row.isAliveFresh(now)) {
-                selectServer(row)
-                val st = try { vpnVm?.state?.value } catch (_: Exception) { null }
-                if (st !is VpnViewModel.VpnState.Connected && st !is VpnViewModel.VpnState.Switching) {
-                    _tapOutcome.value = TapOutcome.Connect(row, now)
-                }
-                return@launch
-            }
-            if (row.latencyMs == -1) {
-                // Known-dead: suggest-next directly, never retest the corpse.
-                LogCollector.i("ServersViewModel", "tap on dead ${row.name} — suggesting next, no retest")
-                suggestNext(row, "این سرور جواب نمی‌دهد.")
-                return@launch
-            }
-            // Untested / timeout: inline single test, spinner on the row.
-            val (ok, bytes) = runSingleVerify(row.id)
-            val after = try { serverDao.getById(row.id) } catch (_: Exception) { null } ?: row
-            if (ok && bytes > 0) {
-                selectServer(after)
-                _tapOutcome.value = TapOutcome.Connect(after, System.currentTimeMillis())
-            } else {
-                suggestNext(after, if (!ok) "سرور جواب نداد." else "وصل شد ولی ترافیک رد نشد.")
-            }
+            LogCollector.i("ServersViewModel", "tap ${row.name} — select only (no probe, no auto-connect)")
+            selectServer(row)
         }
-    }
-
-    /** Best alive-fresh node excluding [failed], offered as one-tap next. */
-    private suspend fun suggestNext(failed: Server, why: String) {
-        val now = System.currentTimeMillis()
-        val next = try {
-            servers.value.filter { it.id != failed.id && !it.isFakeInfo() && it.isAliveFresh(now) }
-                .sortedWith(compareByDescending<Server> { successRate(it) }.thenBy { latencyRank(it) })
-                .firstOrNull()
-        } catch (_: Exception) { null }
-        LogCollector.i("ServersViewModel", "tap suggest: ${failed.name} ($why) -> ${next?.name ?: "none"}")
-        _tapOutcome.value = TapOutcome.SuggestNext(why, next, now)
     }
 
     /** Server -> engine descriptor (shared with Home connect path). */
@@ -318,26 +227,6 @@ class ServersViewModel(app: Application) : AndroidViewModel(app) {
         SingBoxManager.stableTag(toVpnServer(s))
     } catch (_: Exception) {
         ""
-    }
-
-    /**
-     * The core re-picked inside the pool by itself (urltest re-pick).
-     * Sync the DB selection SILENTLY: no intent, no reload — the app must
-     * never re-switch what the core already switched.
-     */
-    fun noteCorePick(server: Server) {
-        viewModelScope.launch {
-            try {
-                db.withTransaction {
-                    serverDao.clearSelection()
-                    serverDao.selectById(server.id)
-                }
-                _switchMessage.value = "سوئیچ خودکار هسته: ${server.name.ifEmpty { server.host }}"
-                LogCollector.i("ServersViewModel", "noteCorePick: DB synced to core pick ${server.name}")
-            } catch (e: Exception) {
-                LogCollector.w("ServersViewModel", "noteCorePick failed: ${e.message}")
-            }
-        }
     }
 
     // ── F3 DEATH suggestion (passive observation → explicit tap) ────

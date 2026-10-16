@@ -161,17 +161,19 @@ fun latencyLabel(latencyMs: Int?): String = when {
     else -> "${latencyMs}ms"
 }
 
-/** Freshness-aware label: stale pings show age ("120ms • 2h"). */
+/** Freshness-aware label: stale pings show age ("120ms • 2h"). The
+ * SELECTED server is exempt: its ping must never dim/go stale-looking just
+ * because time passed (the app runs no background ping to refresh it). */
 fun latencyLabel(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): String {
     val l = s.latencyMs
-    if (l != null && l > 0 && !s.isAliveFresh(nowMs)) return "${l}ms • ${s.pingAge(nowMs)}"
+    if (l != null && l > 0 && !s.isSelected && !s.isAliveFresh(nowMs)) return "${l}ms • ${s.pingAge(nowMs)}"
     return latencyLabel(l)
 }
 
-/** Freshness-aware color: stale pings dim to outline. */
+/** Freshness-aware color: stale pings dim to outline (selected exempt). */
 @Composable
 fun latencyColor(s: com.zenmax.vpn.data.Server, nowMs: Long = System.currentTimeMillis()): Color {
     val l = s.latencyMs
-    if (l != null && l > 0 && !s.isAliveFresh(nowMs)) return MaterialTheme.colorScheme.outline
+    if (l != null && l > 0 && !s.isSelected && !s.isAliveFresh(nowMs)) return MaterialTheme.colorScheme.outline
     return latencyColor(l)
 }

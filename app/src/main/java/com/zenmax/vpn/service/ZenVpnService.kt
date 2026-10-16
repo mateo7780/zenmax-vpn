@@ -95,8 +95,6 @@ class ZenVpnService : VpnService() {
          * legacy watchdog share lastSuspectMs through emitSuspect(). Never
          * duplicate this literal elsewhere. */
         const val SUSPECT_COOLDOWN_MS = 90_000L
-        /** Idle windows for the idle-check probe (3.2). */
-        const val IDLE_FREEZE_MS = 180_000L
 
         /** Hot-swap intent: switch the LIVE tunnel to [server] without disconnecting. */
         fun switchServerIntent(
@@ -257,7 +255,7 @@ class ZenVpnService : VpnService() {
                 // never hit and the notification stuck on the launch server.
                 currentPool = listOf(resolvedTarget) + effPool
                 val fakeIp = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
-                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = true, enableFakeIp = fakeIp)
+                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = false, enableFakeIp = fakeIp)
 
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
                 singBoxManager!!.start(config, this@ZenVpnService)
@@ -443,7 +441,7 @@ class ZenVpnService : VpnService() {
                     val fakeIpSw = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
                     val config = singBoxManager!!.generateConfig(
                         resolvedSwTarget, flags.enableFragment, resolvedSwPool,
-                        flags.enableDpiBypass, dnsProvSw, autoPool = true, enableFakeIp = fakeIpSw)
+                        flags.enableDpiBypass, dnsProvSw, autoPool = false, enableFakeIp = fakeIpSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
                         // Item 1: store what the config was built from
@@ -591,7 +589,6 @@ class ZenVpnService : VpnService() {
             var prevConnBytes = -1L
             var prevOpened = -1L
             var loggedConn = false
-            var lastIdleCheckMs = 0L
             while (isActive) {
                 delay(15_000)
                 val mgr = singBoxManager ?: break
@@ -693,28 +690,11 @@ class ZenVpnService : VpnService() {
                     continue
                 }
                 prevOpened = csTick?.opened ?: prevOpened
-                // Frozen. Never had traffic = idle user, not a dead tunnel —
-                // unless old enough for the idle-check below.
+                // Frozen. Never had traffic = idle user, not a dead tunnel.
+                // The old idle death probe (core health ping on idle) was
+                // REMOVED per user rule: no background ping on a timer or on
+                // idle. An idle tunnel is simply left alone.
                 if (lastMoveMs == 0L) {
-                    // 3.2: idle death probe. Never-moved + tunnel older than
-                    // the window + no recent check: ONE core-side health probe
-                    // (~1s, no new engine, NEVER a switch on idle alone).
-                    // Fail -> suspect; ok -> alive-idle, timers reset.
-                    if (now - tunnelBornMs > IDLE_FREEZE_MS && now - lastIdleCheckMs > IDLE_FREEZE_MS) {
-                        lastIdleCheckMs = now
-                        val healthy = try {
-                            mgr.currentRunner()?.refreshProxyHealth()?.isSuccess == true
-                        } catch (_: Exception) {
-                            false
-                        }
-                        if (!healthy) {
-                            emitSuspect("idle-check", "idle tunnel failed core health probe")
-                        } else {
-                            lastMoveMs = now
-                            pushLastMoveMs = now
-                            LogCollector.i(TAG, "idle-check ok — alive-idle, timers reset")
-                        }
-                    }
                     continue
                 }
                 if (now - lastMoveMs > 45_000) {

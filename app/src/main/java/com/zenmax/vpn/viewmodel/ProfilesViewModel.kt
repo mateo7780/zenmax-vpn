@@ -187,7 +187,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun probeProfileServers(
         profileId: Long,
-        timeoutMs: Long = 3_000,
+        timeoutMs: Long = 3_500,
     ) {
         // Offline first: same rule as the batch — a route-less probe only
         // paints rows red and lies about the servers. Checked OUTSIDE the
@@ -319,7 +319,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
      * translation of the ⚡ tap. A running test refuses the batch with a
      * message instead of queueing; cancel (Home's bar) stops the chain.
      */
-    fun probeAllEnabledProfiles(timeoutMs: Long = 3_000) {
+    fun probeAllEnabledProfiles(timeoutMs: Long = 3_500) {
         if (_probingProfileIds.value.isNotEmpty()) {
             _probeError.value = "تستی در حال اجراست — اول تست قبلی را لغو کنید"
             return

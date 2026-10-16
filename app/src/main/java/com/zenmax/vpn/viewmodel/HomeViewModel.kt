@@ -11,7 +11,6 @@ import com.zenmax.vpn.cloud.ConfigCloud
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.data.isAliveFresh
 import com.zenmax.vpn.data.isFakeInfo
-import com.zenmax.vpn.data.sortedByScore
 import com.zenmax.vpn.data.sortedForRows
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.service.ZenVpnService
@@ -35,9 +34,10 @@ data class ProbeFilling(val done: Int, val total: Int, val kind: ProbeKind)
  * derivation (effective server, fastest, basket, filling, switch target)
  * lives here, so it is unit-testable and previewable for every tunnel state.
  *
- * `server` is the ONE server source (DB selection, kept in sync with the
- * core's own hot-switch via noteCorePick) — Home and the notification can
- * never disagree through a second id.
+ * `server` is the ONE server source (DB selection, changed only by an
+ * explicit user tap) — Home and the notification can never disagree
+ * through a second id. There is no core-side auto-pick any more: the live
+ * config carries a single outbound, so the app owns every switch.
  *
  * Phase-A KEEP LIST + ownership map (A5 — no logic changes, enforced in
  * review; one owner per decision):
@@ -86,9 +86,6 @@ data class HomeUiState(
 sealed interface HomeEvent {
     data class Toast(val msg: String) : HomeEvent
     data object GoProfiles : HomeEvent
-    /** Nothing fresh to connect to — run the REAL core probe instead of a
-     * blind connect (it streams verdicts, so the list fills in seconds). */
-    data object RunRealProbe : HomeEvent
 }
 
 /** Raw engine errors -> friendly Persian. Raw text stays behind «جزئیات». */
@@ -321,15 +318,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         val target = pickServer(servers) ?: run { routeNoServer(); return null }
-        // Hero connect just connects — no test, no gate. A dead pick fails
-        // fast at the engine with a visible error; rows test first (tapServer).
+        // Hero connect just connects — no test, no gate, no auto-pick. The
+        // user's own selection is used; a dead pick fails fast at the engine
+        // with a visible error (rows never test on tap either).
         return target
     }
 
-    /** Manual-probe dialog «وصل شو»: the start kills the probe (OOM rule). */
+    /** Manual-probe dialog «وصل شو»: connect the user's OWN pick — no
+     *  auto-ranking, no auto-probe. The engine start kills the probe (OOM). */
     fun confirmManualConnect(): Server? {
         _manualConfirm.value = false
-        return resolveAutoTarget(serversVm.servers.value, skipDialogs = true)
+        return pickServer(serversVm.servers.value) ?: run { routeNoServer(); null }
     }
 
     fun dismissManualConfirm() { _manualConfirm.value = false }
@@ -349,38 +348,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** Manual pick: the DB selection, else the first row. */
     private fun pickServer(servers: List<Server>): Server? {
         return servers.firstOrNull { it.isSelected } ?: servers.firstOrNull()
-    }
-
-    private fun resolveAutoTarget(servers: List<Server>, skipDialogs: Boolean): Server? {
-        val cands = servers
-            .filter { !it.isFakeInfo() }
-            .sortedByScore { serversVm.successRate(it) }
-            .take(4)
-        if (cands.isEmpty()) {
-            routeNoServer()
-            return null
-        }
-        val nowC = System.currentTimeMillis()
-        // A6: NO stale-as-fresh fallback — only alive-fresh connects
-        // immediately. A stale ping is a rumor; the fill + unified winner
-        // (verify/proof) decides instead of a bare latencyMs>0.
-        val fresh = cands.firstOrNull { it.isAliveFresh(nowC, 60_000) }
-        if (fresh != null) {
-            LogCollector.i("Home", "connect: fresh ${fresh.name} — immediate")
-            return fresh
-        }
-        // Nothing fresh — never a blind connect: ask for the real-core probe,
-        // which fills the list within seconds and stays cancellable.
-        if (profilesVm.probingProfileIds.value.isNotEmpty()) {
-            if (!profilesVm.isFilling.value) profilesVm.setFilling(true)
-            LogCollector.i("Home", "connect: probe already running — joining")
-            viewModelScope.launch { _events.emit(HomeEvent.Toast("تست در حال اجراست…")) }
-            return null
-        }
-        if (profilesVm.isFilling.value) return null
-        LogCollector.i("Home", "connect: nothing fresh — running the real probe")
-        viewModelScope.launch { _events.emit(HomeEvent.RunRealProbe) }
-        return null
     }
 
     private fun routeNoServer() {
@@ -444,17 +411,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         // run - JOIN the teardown (socket free) before the start intent.
         try { profilesVm.cancelProbeAndJoin() } catch (_: Exception) {}
         LogCollector.i("Home", "start: ${s.name} (${s.host}:${s.port})")
-        // Item C: launch-tier substitution. A passthrough-only launch (raw
-        // hostname, nothing resolved anywhere) falls through to the next pool
-        // member by rate/ping order; the urltest group still owns the final
-        // pick. Manual picks never substitute (the tap sticks).
-        val launch = pickLaunchByTier(s)
-        if (launch.id != s.id) {
-            LogCollector.w("Home", "launch ${s.name} passthrough-only — substituted ${launch.name}")
-        }
+        // No automatic selection: the user's pick is used EXACTLY as tapped.
+        // (The old launch-tier substitution silently swapped a tap for a
+        // different pool member — removed per user rule.)
+        val launch = s
         // Explicit user tap: the DB selection follows the tap, then the
-        // engine starts with the full proven pool (in-tunnel urltest
-        // failover stays on for survival).
+        // engine starts with that ONE server (no pool, no core-side urltest
+        // failover — the core has nowhere to switch by itself).
         serversVm.selectServer(launch)
         vpnVm.setConnecting()
         val pool = serversVm.buildPool(launch.id)
@@ -470,30 +433,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             LogCollector.e("Home", "Failed to start VPN service: ${e.message}", e)
             try { vpnVm.setFailed("خطا در شروع سرویس") } catch (_: Exception) {}
             viewModelScope.launch { _events.emit(HomeEvent.Toast("شروع نشد — جزئیات در گزارش‌ها")) }
-        }
-    }
-
-    private suspend fun pickLaunchByTier(s: Server): Server {
-        return try {
-            val provs = com.zenmax.vpn.data.DnsBootstrap.dialProviders(ctx)
-            val first = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(s.host, provs, ctx)
-            if (first.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return s
-            val now = System.currentTimeMillis()
-            val pool = serversVm.servers.value
-                .filter { it.id != s.id && !it.isFakeInfo() && it.isAliveFresh(now) }
-            // F: net-aware order for the substitution walk.
-            val rates = pool.associateWith { serversVm.netRate(it) }
-            val alts = pool.sortedWith(
-                compareByDescending<Server> { rates[it] ?: 0.0 }
-                    .thenBy { it.latencyMs ?: Int.MAX_VALUE }
-            ).take(4)
-            for (a in alts) {
-                val r = com.zenmax.vpn.data.DnsBootstrap.resolveHostTiered(a.host, provs, ctx)
-                if (r.tier != com.zenmax.vpn.data.DnsBootstrap.DnsTier.PASSTHROUGH) return a
-            }
-            s
-        } catch (_: Exception) {
-            s
         }
     }
 

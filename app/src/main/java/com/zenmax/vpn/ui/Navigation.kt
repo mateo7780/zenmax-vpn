@@ -61,8 +61,8 @@ fun NavigationRoot(app: ZenMaxApplication) {
     // 1A: single shared HomeViewModel (activity scope) — the tap-outcome
     // engine starter for every screen. Passed down; never re-created per tab.
     val homeVm: HomeViewModel = viewModel()
-    val vpnState by vpnVm.state.collectAsState()
-    val isConnected = vpnState is VpnViewModel.VpnState.Connected
+    // No periodic health polling here any more: the composable only reacts
+    // to service-reported stalls. (vpnVm.state is read where needed.)
     val servers by serversVm.servers.collectAsState()
 
     // CRITICAL: attach vpnVm so ServersViewModel.selectServer() can switch
@@ -140,24 +140,10 @@ fun NavigationRoot(app: ZenMaxApplication) {
         retryArmed = false
         lastChainMs = System.currentTimeMillis()
         val cur = servers.firstOrNull { it.isSelected } ?: return
-        // Step 1: core-side fast path (~0.5-1s). Ask the core for ITS health,
-        // then read ITS pick. A changed in-pool pick = the core already
-        // rescued the tunnel — sync UI only, no app switch, done.
-        try {
-            val health = com.zenmax.vpn.service.TunnelProbeBridge.refreshProxyHealth().getOrNull()
-            val liveTag = health?.selectedTag
-                ?: com.zenmax.vpn.service.TunnelProbeBridge.selectedTag()
-            if (liveTag != null && liveTag != serversVm.stableTagOf(cur)) {
-                val picked = servers.firstOrNull { serversVm.stableTagOf(it) == liveTag }
-                if (picked != null) {
-                    val lagS = if (suspectAtMs > 0) (System.currentTimeMillis() - suspectAtMs) / 1000.0 else -1.0
-                    LogCollector.w("Watchdog", "death ${cur.name} -> rescued ${picked.name} by CORE auto (detect-to-notice ${"%.1f".format(lagS)}s, src=$src)")
-                    serversVm.noteCorePick(picked)
-                    return
-                }
-            }
-        } catch (_: Exception) { /* core unreachable — fall through to verify */ }
-        // Step 2: confirm on the isolated verify lane (never bulk).
+        // Confirm on the isolated verify lane (never bulk). There is no
+        // core-side auto-pick to sync any more: the live config carries a
+        // SINGLE outbound (no urltest pool), so the core never re-picks or
+        // switches by itself and no core health ping is needed here.
         val ok1 = try { serversVm.verifyAndScore(cur.id) } catch (_: Exception) { false }
         if (ok1) {
             LogCollector.i("Watchdog", "confirm ($src): ${cur.name} still alive — standing down")
@@ -234,32 +220,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         retryArmed = false
         confirmCurrentAndChain("stall-retry")
     }
-    // 1A SuggestNext outcomes (any tab's rows): one global snackbar with
-    // a one-tap [اتصال] action. Stale (>30s, tab was elsewhere) drops.
-    // Engine start reuses the shared homeVm; a missing VPN permission is
-    // refused honestly (user connects from Home once) — never silent.
-    val tapOutcome by serversVm.tapOutcome.collectAsState()
-    LaunchedEffect(tapOutcome) {
-        val o = tapOutcome as? ServersViewModel.TapOutcome.SuggestNext ?: return@LaunchedEffect
-        serversVm.clearTapOutcome()
-        if (System.currentTimeMillis() - o.atMs > 30_000) return@LaunchedEffect
-        if (o.next == null) {
-            snackState.showSnackbar("${o.why} جایگزینی نیست")
-            return@LaunchedEffect
-        }
-        val res = snackState.showSnackbar(
-            message = "${o.why} ${o.next.name.ifEmpty { o.next.host }}؟",
-            actionLabel = "اتصال",
-            withDismissAction = true
-        )
-        if (res == SnackbarResult.ActionPerformed) {
-            if (android.net.VpnService.prepare(ctx) != null) {
-                snackState.showSnackbar("برای اتصال، مجوز VPN را تأیید کنید")
-            } else {
-                homeVm.startEngine(o.next)
-            }
-        }
-    }
+    // 1A SuggestNext snackbar: REMOVED per user rule — tapping a row only
+    // SELECTS it (switch if the tunnel is live), it never probes and never
+    // auto-connects, so there is no "next server?" suggestion to offer.
     // F3 suggestion (unchanged owner): confirmed dead tunnel offers the
     // verified standby path via [تعویض].
     val deathSuggest by serversVm.deathSuggest.collectAsState()
@@ -285,16 +248,9 @@ fun NavigationRoot(app: ZenMaxApplication) {
         )
         if (res == SnackbarResult.ActionPerformed) confirmCurrentAndChain("snackbar-retry")
     }
-    // Periodic fallback: 1 cheap confirm per 5 min while connected.
-    // Ends in a suggestion at most (F3) — never an auto switch.
-    LaunchedEffect(isConnected) {
-        if (!isConnected) return@LaunchedEffect
-        while (true) {
-            kotlinx.coroutines.delay(300_000)
-            if (vpnVm.state.value !is VpnViewModel.VpnState.Connected) break
-            confirmCurrentAndChain("periodic")
-        }
-    }
+    // Periodic background confirm: REMOVED per user rule — the app runs no
+    // ping on a timer. Health is confirmed only when the service watchdog
+    // reports a suspected stall (a real failure), never on a schedule.
 
     // First run: the operator question is a hard gate. Until it is answered
     // there is no Scaffold at all — the picker owns the screen, so Home (and

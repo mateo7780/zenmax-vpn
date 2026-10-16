@@ -224,7 +224,7 @@ class Repository(
      */
     private suspend fun tcpPrescreen(
         servers: List<Server>,
-        timeoutMs: Int = 3000,
+        timeoutMs: Int = 3500,
         concurrency: Int = 128,
         // Live sweep visibility: flushed with swept ids as the sweep runs,
         // so the UI spinner (⏳) climbs during the sweep instead of staying
@@ -278,7 +278,7 @@ class Repository(
 
     suspend fun testLatenciesForProfileReal(
         profileId: Long,
-        timeoutMs: Long = 3_000,
+        timeoutMs: Long = 3_500,
         onProgress: suspend (ProbeResult) -> Unit,
     ): Boolean {
         val ctx = context ?: return false
@@ -427,7 +427,8 @@ class Repository(
                                         rawUri = s.rawUri,
                                     )
                                 }
-                                // Pass-1 deadline 3s (was 5s): pass-2 catches timeouts.
+                                // Per-server probe timeout 3.5s (raised from 3s:
+                                // fewer false timeouts on slow-but-usable nodes).
                                 // Live streaming: alive results accumulate and flush
                                 // to the DB in batches (1s / 20 ids, ONE
                                 // transaction per batch = one Flow emission) —
