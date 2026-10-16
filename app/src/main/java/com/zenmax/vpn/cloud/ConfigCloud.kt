@@ -31,6 +31,33 @@ object ConfigCloud {
     private const val TAG = "ConfigCloud"
     const val DEFAULT_BASE_URL = "https://zenmax-config.alineysan-naha.workers.dev"
 
+    /** Hosts under this suffix are resolved from [PINNED_EDGE_IPS], never DNS. */
+    private const val WORKER_HOST_SUFFIX = ".workers.dev"
+
+    /**
+     * Zero-DNS bootstrap for the worker host.
+     *
+     * Why pins: some Iranian operators poison the system-DNS answer for
+     * *.workers.dev (a wrong-but-valid IP, so "try system first" is useless)
+     * AND block public DoH entirely — live-observed: system NXDOMAIN plus
+     * Cloudflare and Google resolvers both unreachable. With resolution gone
+     * the worker is unreachable too, and with it the IP→ASN operator hint —
+     * which is why a hotspot on such a line fell back to "general".
+     *
+     * Cloudflare serves every worker on EVERY edge IP by SNI, so the
+     * hostname never needs resolving. First two entries are this worker's
+     * own A records, the rest are generic Cloudflare edges; if one is
+     * unreachable OkHttp moves to the next. TLS hostname verification still
+     * runs, so a poisoned or hostile address can never impersonate the
+     * worker — the connection simply fails.
+     */
+    private val PINNED_EDGE_IPS = listOf(
+        "104.21.54.6",    // this worker's A records (measured 2026-10)
+        "172.67.221.237",
+        "104.16.0.1",     // generic Cloudflare edge
+        "104.17.0.1",
+    )
+
     private const val PREFS = "zenmax_settings"
     private const val KEY_BASE_URL = "cloud_base_url"
     private const val KEY_DEVICE_ID = "cloud_device_id"
@@ -63,18 +90,23 @@ object ConfigCloud {
     )
 
     /**
-     * Cloud client for the worker. The worker host (*.workers.dev) is
-     * DNS-filtered on many Iranian networks — observed live as NXDOMAIN on a
-     * mobile hotspot, which killed BOTH config sync and the egress-based
-     * operator detection (so a hotspot resolved to "general"). Normal
-     * resolution stays on the system resolver (fast, no change); when it
-     * FAILS, retry through the same pinned-IP DoH bootstrap the cores use
-     * (this client only ever talks to the worker).
+     * Cloud client for the worker. Only ever talks to the worker host.
+     *
+     * Resolution policy:
+     *  - *.workers.dev -> PINNED_EDGE_IPS, no DNS at all (see the pin list);
+     *    poisoning and DoH-blocking both become irrelevant.
+     *  - anything else (custom base URL) -> system DNS, then pinned-IP DoH
+     *    (same bootstrap the cores use), then fail-open.
      */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
+                    if (hostname.endsWith(WORKER_HOST_SUFFIX)) {
+                        return PINNED_EDGE_IPS.mapNotNull {
+                            try { InetAddress.getByName(it) } catch (_: Exception) { null }
+                        }
+                    }
                     val sys = try { Dns.SYSTEM.lookup(hostname) } catch (_: Exception) { emptyList() }
                     if (sys.isNotEmpty()) return sys
                     val ip = try {
