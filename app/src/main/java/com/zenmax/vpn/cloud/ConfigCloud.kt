@@ -50,6 +50,12 @@ object ConfigCloud {
      * unreachable OkHttp moves to the next. TLS hostname verification still
      * runs, so a poisoned or hostile address can never impersonate the
      * worker — the connection simply fails.
+     *
+     * Policy parity (Cloudflare Self-Serve Subscription Agreement 2.2.1(b)):
+     * traffic for our domain may only be sent to Cloudflare-assigned IPs, and
+     * SNI/Host must always be our OWN hostname (domain fronting is not
+     * allowed and is not done anywhere in this app). Every pin below is a
+     * Cloudflare edge IP; never add a non-Cloudflare address here.
      */
     private val PINNED_EDGE_IPS = listOf(
         "104.21.54.6",    // this worker's A records (measured 2026-10)
@@ -614,6 +620,7 @@ object ConfigCloud {
             appendLine(slotsLine)
             appendLine(dataSimLine)
             appendLine("hintRaw=$hintRaw")
+            appendLine("tunnelProxy=${if (com.zenmax.vpn.cloud.TunnelProxy.isUp) "127.0.0.1 (hidden delivery ON)" else "off (direct only)"}")
             val eg = getEgressInfo(ctx)
             val egAge = eg?.let { (System.currentTimeMillis() - it.triedAt) / 1000 }
             val lastTryAge = if (lastHintTryAt > 0) (System.currentTimeMillis() - lastHintTryAt) / 1000 else null
@@ -641,6 +648,12 @@ object ConfigCloud {
      * Runs on [hintClient], so a blackholed edge IP costs seconds, not the
      * detection. Every failure is logged once: the earlier silence made a
      * "why is it عمومی?" report impossible to answer from a log.
+     *
+     * DIRECT ONLY, by construction: this endpoint echoes the ASN of the line
+     * the request was sent on, so it must NEVER go through [delivery] /
+     * TunnelProxy — inside our tunnel it would report the EXIT SERVER's
+     * carrier as if it were the user's. [hintClient] has no proxy, and this
+     * function never calls [delivery]; keep it that way.
      */
     suspend fun fetchOperatorHint(ctx: Context): OperatorHint? {
         return withContext(Dispatchers.IO) {
@@ -1000,27 +1013,72 @@ object ConfigCloud {
         } catch (_: Exception) { FALLBACK_OPERATORS }
     }
 
+    // ── delivery: through our own tunnel first, direct second ──────────
+
+    /**
+     * Runs [block] against the worker. When our tunnel is up the request goes
+     * through it FIRST (hidden delivery — see TunnelProxy): the operator sees
+     * one encrypted stream to our server instead of a TLS handshake carrying
+     * the worker's hostname. The hostname is what gets block-listed, never the
+     * body (HTTPS), so this — not more encryption — is how the lists travel
+     * unseen. [hiddenOk] = false pins a call to the DIRECT path, which is
+     * required for the operator hint: it echoes the ASN of the line it was
+     * sent on, and through the tunnel that would be our exit server's.
+     */
+    private fun <T> delivery(hiddenOk: Boolean, tag: String, block: (OkHttpClient) -> T?): T? {
+        if (hiddenOk) {
+            val p = TunnelProxy.proxy()
+            if (p != null) {
+                val r = try { block(client.newBuilder().proxy(p).build()) } catch (e: Exception) {
+                    Log.w(tag, "hidden fetch failed: ${e.javaClass.simpleName}: ${e.message?.take(60)}")
+                    null
+                }
+                if (r != null) return r
+            }
+        }
+        return try { block(client) } catch (e: Exception) {
+            Log.w(tag, "direct fetch failed: ${e.javaClass.simpleName}: ${e.message?.take(60)}")
+            null
+        }
+    }
+
+    /** POST a JSON body to [path]: hidden-first, then direct. true = accepted. */
+    private fun postWorker(ctx: Context, path: String, json: String, tag: String): Boolean {
+        fun post(c: OkHttpClient): Boolean? = try {
+            val req = Request.Builder().url("${baseUrl(ctx)}$path")
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "ZenMax/2.0").build()
+            if (c.newCall(req).execute().use { it.isSuccessful }) true else null
+        } catch (e: Exception) {
+            Log.w(tag, "post $path failed: ${e.javaClass.simpleName}: ${e.message?.take(60)}")
+            null
+        }
+        return delivery(hiddenOk = true, tag = tag) { post(it) } == true
+    }
+
     suspend fun fetchOperators(ctx: Context): List<Operator> = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder().url("${baseUrl(ctx)}/api/operators")
-                .header("User-Agent", "ZenMax/2.0").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext cachedOperators(ctx)
-                val body = resp.body?.string() ?: return@withContext cachedOperators(ctx)
-                val arr = JSONObject(body).optJSONArray("operators") ?: return@withContext cachedOperators(ctx)
-                val ops = (0 until arr.length()).map { i ->
-                    val o = arr.getJSONObject(i)
-                    Operator(o.getString("id"), o.optString("name_fa", o.getString("id")),
-                        o.optInt("enabled", 1) == 1, o.optInt("sort", 99))
-                }.sortedBy { it.sort }
-                if (ops.isNotEmpty()) {
-                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                        .putString(KEY_OPS_CACHE, arr.toString())
-                        .putLong(KEY_OPS_CACHE_AT, System.currentTimeMillis())
-                        .apply()
-                    ops
-                } else cachedOperators(ctx)
+            val body = delivery(hiddenOk = true, tag = TAG) { c ->
+                val req = Request.Builder().url("${baseUrl(ctx)}/api/operators")
+                    .header("User-Agent", "ZenMax/2.0").get().build()
+                c.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string()
+                }
             }
+            if (body.isNullOrBlank()) return@withContext cachedOperators(ctx)
+            val arr = JSONObject(body).optJSONArray("operators") ?: return@withContext cachedOperators(ctx)
+            val ops = (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Operator(o.getString("id"), o.optString("name_fa", o.getString("id")),
+                    o.optInt("enabled", 1) == 1, o.optInt("sort", 99))
+            }.sortedBy { it.sort }
+            if (ops.isNotEmpty()) {
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_OPS_CACHE, arr.toString())
+                    .putLong(KEY_OPS_CACHE_AT, System.currentTimeMillis())
+                    .apply()
+                ops
+            } else cachedOperators(ctx)
         } catch (e: Exception) {
             Log.w(TAG, "fetchOperators failed: ${e.message}")
             cachedOperators(ctx)
@@ -1103,10 +1161,7 @@ object ConfigCloud {
                 .put("device_id", dev)
                 .put("reports", arr)
                 .toString()
-            val req = Request.Builder().url("${baseUrl(ctx)}/api/reports")
-                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", "ZenMax/2.0").build()
-            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+            postWorker(ctx, "/api/reports", json, TAG)
         } catch (_: Exception) {
             false
         }
@@ -1119,10 +1174,7 @@ object ConfigCloud {
                 .put("bytes_up", up)
                 .put("bytes_down", down)
                 .toString()
-            val req = Request.Builder().url("${baseUrl(ctx)}/api/usage")
-                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", "ZenMax/2.0").build()
-            client.newCall(req).execute().use { it.isSuccessful }
+            postWorker(ctx, "/api/usage", json, TAG)
         } catch (e: Exception) {
             Log.w(TAG, "usage failed: ${e.message}")
             false

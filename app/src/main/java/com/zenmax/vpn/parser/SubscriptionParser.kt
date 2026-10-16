@@ -1,6 +1,7 @@
 package com.zenmax.vpn.parser
 
 import android.util.Base64
+import com.zenmax.vpn.cloud.TunnelProxy
 import com.zenmax.vpn.data.Server
 import com.zenmax.vpn.log.LogCollector
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +87,36 @@ class SubscriptionParser(
      * Sets a known UA to avoid provider filtering.
      */
     suspend fun fetchAndParse(url: String): Result<List<Server>> = withContext(Dispatchers.IO) {
-        try {
+        val direct = fetchOnce(url, client)
+        if (direct.isSuccess) return@withContext direct
+        // Direct path blocked? Live-observed on an Irancell hotspot: the
+        // operator resets TLS handshakes whose SNI is on its block list.
+        // Payload encryption cannot help — HTTPS already hides the body, so
+        // what leaks is the HOSTNAME. Our own tunnel is up → fetch the list
+        // THROUGH it: the operator then sees one encrypted stream to our
+        // server and nothing else. OkHttp hands a SOCKS proxy the target
+        // hostname unresolved (RouteSelector) and sing-box passes destination
+        // domains to the proxy outbound, so the lookup happens abroad too —
+        // never on the poisoned local resolver.
+        val proxy = TunnelProxy.proxy()
+        if (proxy != null) {
+            try {
+                val hidden = fetchOnce(url, client.newBuilder().proxy(proxy).build())
+                if (hidden.isSuccess) {
+                    LogCollector.i("SubscriptionParser", "list delivered INSIDE the tunnel (direct path is blocked)")
+                    return@withContext hidden
+                }
+                LogCollector.w("SubscriptionParser", "hidden fetch failed too: ${hidden.exceptionOrNull()?.message?.take(80)}")
+            } catch (e: Exception) {
+                LogCollector.w("SubscriptionParser", "hidden fetch threw: ${e.javaClass.simpleName}: ${e.message?.take(80)}")
+            }
+        }
+        direct
+    }
+
+    /** One fetch attempt on [cl] — same caps and guards for both paths. */
+    private fun fetchOnce(url: String, cl: OkHttpClient): Result<List<Server>> {
+        return try {
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "v2rayN/6.50")
@@ -96,21 +126,21 @@ class SubscriptionParser(
             // Bonus: .use{} closes on every path (old code leaked error/null
             // bodies) + 5MB cap before parse/insertAll (unbounded .string()
             // on a hostile giant body = OOM).
-            client.newCall(request).execute().use { resp ->
+            cl.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
+                    return Result.failure(Exception("HTTP ${resp.code}: ${resp.message}"))
                 }
                 notePolicyRev(resp)
                 val declared = resp.header("Content-Length")?.toLongOrNull()
                 if (declared != null && declared > MAX_SUB_BYTES) {
-                    return@withContext Result.failure(Exception("Subscription too large ($declared bytes)"))
+                    return Result.failure(Exception("Subscription too large ($declared bytes)"))
                 }
                 val body = try {
                     readCapped(resp)
                 } catch (e: TooLargeException) {
-                    return@withContext Result.failure(e)
+                    return Result.failure(e)
                 }
-                if (body.isEmpty()) return@withContext Result.failure(Exception("Empty response"))
+                if (body.isEmpty()) return Result.failure(Exception("Empty response"))
                 Result.success(parseContent(body))
             }
         } catch (e: Exception) {

@@ -257,6 +257,11 @@ class SingBoxManager(private val context: Context) {
         // FakeDNS toggle (5.1): default follows the pref (ON). OFF removes
         // the fakeip entry + rule; everything resolves real via final.
         enableFakeIp: Boolean = true,
+        // Hidden delivery (see TunnelProxy): >0 adds a loopback mixed (SOCKS+
+        // HTTP) inbound so the app's OWN fetches can travel inside the tunnel
+        // when the operator blocks the worker directly. 0 = no inbound
+        // (startup-retry path + probe configs).
+        hiddenProxyPort: Int = 0,
     ): String {
         LogCollector.i(TAG, "Generating config: ${server.name} ${server.protocol} ${server.address}:${server.port} (pool=${allServers.size})")
         val config = JSONObject()
@@ -378,6 +383,24 @@ class SingBoxManager(private val context: Context) {
                 // WireGuard already uses 1280 (project default) for the same reason.
                 put("stack", "gvisor")
             })
+            // Hidden delivery listener (TunnelProxy): loopback only, so it is
+            // unreachable from anything but this app. Connections that arrive
+            // here are ordinary route traffic → they leave through the SAME
+            // tunnel, and a destination DOMAIN is handed to the proxy outbound
+            // unresolved (dial-fields: for non-direct outbounds the resolver
+            // only affects the server address) — so the lookup and the request
+            // both happen abroad. Needed because the app's own sockets are
+            // excluded from the TUN (LibboxRunner addDisallowedApplication) and
+            // would otherwise hit the operator's DPI directly.
+            if (hiddenProxyPort > 0) {
+                put(JSONObject().apply {
+                    put("type", "mixed")
+                    put("tag", "hidden-in")
+                    put("listen", "127.0.0.1")
+                    put("listen_port", hiddenProxyPort)
+                })
+                LogCollector.i(TAG, "hidden delivery inbound on 127.0.0.1:$hiddenProxyPort")
+            }
         })
 
         // Outbounds: proxy (+ optional Karing-style urltest pool) + direct + block.

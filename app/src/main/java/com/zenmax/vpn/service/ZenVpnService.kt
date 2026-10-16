@@ -11,6 +11,7 @@ import android.net.VpnService
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.zenmax.vpn.cloud.TunnelProxy
 import com.zenmax.vpn.data.DnsBootstrap
 import com.zenmax.vpn.log.LogCollector
 import com.zenmax.vpn.ui.AppSettings
@@ -255,10 +256,30 @@ class ZenVpnService : VpnService() {
                 // never hit and the notification stuck on the launch server.
                 currentPool = listOf(resolvedTarget) + effPool
                 val fakeIp = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
-                val config = singBoxManager!!.generateConfig(resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv, autoPool = false, enableFakeIp = fakeIp)
-
+                // Hidden delivery (TunnelProxy): a loopback listener on the
+                // core so the app's OWN worker fetches ride the tunnel when the
+                // operator blocks the direct path (see TunnelProxy). If the
+                // extra inbound is what breaks startup, the retry below runs
+                // without it — a VPN that connects matters more than the
+                // hidden channel.
+                val hiddenPort = TunnelProxy.allocatePort()
                 LogCollector.i(TAG, "Starting sing-box (libbox)...")
-                singBoxManager!!.start(config, this@ZenVpnService)
+                var hiddenOk = false
+                try {
+                    val cfg = singBoxManager!!.generateConfig(
+                        resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv,
+                        autoPool = false, enableFakeIp = fakeIp, hiddenProxyPort = hiddenPort)
+                    singBoxManager!!.start(cfg, this@ZenVpnService)
+                    hiddenOk = hiddenPort > 0
+                } catch (eH: Exception) {
+                    if (hiddenPort <= 0) throw eH
+                    LogCollector.w(TAG, "start failed WITH hidden-proxy inbound (${eH.message}) — retrying without it")
+                    val cfg = singBoxManager!!.generateConfig(
+                        resolvedTarget, enableFragment, effPool, flags.enableDpiBypass, dnsProv,
+                        autoPool = false, enableFakeIp = fakeIp, hiddenProxyPort = 0)
+                    singBoxManager!!.start(cfg, this@ZenVpnService)
+                }
+                if (hiddenOk) TunnelProxy.setUp(hiddenPort) else TunnelProxy.setDown()
                 TunnelProbeBridge.attach(singBoxManager!!.currentRunner())
                 LogCollector.resetFakeipHits()
 
@@ -301,6 +322,9 @@ class ZenVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "stopVpn")
+        // Kill hidden delivery FIRST: the listener dies with the core, and a
+        // fetch that raced it would otherwise sit on a dead loopback port.
+        TunnelProxy.setDown()
         try { notifyDebounce?.cancel() } catch (_: Exception) {}
         notifyDebounce = null
         synchronized(vpnLock) {
@@ -348,6 +372,7 @@ class ZenVpnService : VpnService() {
      */
     private fun stopVpnSync() {
         Log.i(TAG, "stopVpnSync")
+        TunnelProxy.setDown()
         vpnJob?.cancel()
         vpnJob = null
         stopWatchdog()
@@ -439,11 +464,15 @@ class ZenVpnService : VpnService() {
                     val resolvedSwPool = coroutineScope { effPool.map { s -> async { resolveSw(s) } }.awaitAll() }
                     LogCollector.i(TAG, "switch bootstrap tiers: doh_ok=${tierCountsSw[DnsBootstrap.DnsTier.DOH_OK] ?: 0} tainted=${tierCountsSw[DnsBootstrap.DnsTier.SYSTEM_TAINTED] ?: 0} passthrough=${tierCountsSw[DnsBootstrap.DnsTier.PASSTHROUGH] ?: 0}")
                     val fakeIpSw = try { SingBoxManager.isFakeDnsEnabled(this@ZenVpnService) } catch (_: Exception) { true }
+                    // Hidden delivery follows the live core across a hot-swap.
+                    val hiddenPortSw = TunnelProxy.allocatePort()
                     val config = singBoxManager!!.generateConfig(
                         resolvedSwTarget, flags.enableFragment, resolvedSwPool,
-                        flags.enableDpiBypass, dnsProvSw, autoPool = false, enableFakeIp = fakeIpSw)
+                        flags.enableDpiBypass, dnsProvSw, autoPool = false, enableFakeIp = fakeIpSw,
+                        hiddenProxyPort = hiddenPortSw)
                     val res = singBoxManager!!.reload(config)
                     if (res.isSuccess) {
+                        if (hiddenPortSw > 0) TunnelProxy.setUp(hiddenPortSw) else TunnelProxy.setDown()
                         // Item 1: store what the config was built from
                         // (resolved), not the raw intent pool.
                         currentPool = listOf(resolvedSwTarget) + resolvedSwPool
