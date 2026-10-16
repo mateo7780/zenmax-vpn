@@ -33,6 +33,7 @@ object ConfigCloud {
     private const val KEY_OPERATOR = "cloud_operator"
     private const val KEY_OPS_CACHE = "cloud_ops_cache"
     private const val KEY_OPS_CACHE_AT = "cloud_ops_cache_at"
+    private const val KEY_EGRESS_OP = "cloud_egress_op"
 
     const val CACHE_TTL_MS = 24 * 3600 * 1000L
     const val REPORT_LIMIT_PER_SYNC = 50
@@ -141,6 +142,25 @@ object ConfigCloud {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Last egress operator measured by the IP→ASN hint while OUR tunnel was
+     * down (Wi-Fi / hotspot / SIM-backed router). While the tunnel is up the
+     * hint can only see the EXIT server's ISP, so the last untunnelled read
+     * stands in — the phone's underlying network has not changed. Refreshed
+     * (or cleared) on every untunnelled non-cellular detection.
+     */
+    fun getEgressOperator(ctx: Context): String? = try {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_EGRESS_OP, null)?.takeIf { it.isNotBlank() && it != "general" }
+    } catch (_: Exception) { null }
+
+    fun setEgressOperator(ctx: Context, op: String?) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_EGRESS_OP, op ?: "").apply()
+        } catch (_: Exception) {}
+    }
+
     /** Established SIM MNCs for the big four (same map as operatorForMccMnc). */
     fun mncForManual(op: String): String = when (op) {
         "mci" -> "11"
@@ -174,7 +194,7 @@ object ConfigCloud {
     data class OperatorDecision(
         val operator: String,
         val faName: String,
-        val src: String, // sim | net | sim_name | net_name | conflict | hint | default
+        val src: String, // manual | sim | net | sim_name | net_name | hint | hint_cache | default
         val mnc: String,
         val transport: String,
     )
@@ -438,6 +458,7 @@ object ConfigCloud {
             appendLine(slotsLine)
             appendLine(dataSimLine)
             appendLine("hintRaw=$hintRaw")
+            appendLine("egressCached=${getEgressOperator(ctx) ?: "-"}")
             appendLine("manual=${getManualOperator(ctx) ?: "-"} stored=${getOperator(ctx)}")
             appendLine(
                 if (decision != null) {
@@ -497,13 +518,19 @@ object ConfigCloud {
      * permission-free) + createForSubscriptionId(dataSub). The internet
      * line — not slot 0 — is whose configs matter, on every Android version.
      *
-     * Chain: data-SIM MCC/MNC -> other-SIM MCC/MNC -> data-SIM name ->
-     * other-SIM name -> (cellular only) serving network -> network name ->
-     * IP hint -> general. The SUBSCRIBER (SIM card) is the only stable
-     * identity and decides on Wi-Fi too (the tunnel's real egress ISP is
-     * recorded separately by the worker). A SIM/network mismatch is NORMAL
-     * (an MVNO SIM legitimately rides its host's core), so it is a fallback
-     * with a note, never a conflict→general.
+     * Chain — CELLULAR: data-SIM MCC/MNC -> other-SIM MCC/MNC -> data-SIM
+     * name -> other-SIM name -> serving network code -> network name ->
+     * IP hint -> general. The SUBSCRIBER (SIM card) is the stable identity,
+     * and the internet line (data sub) wins on dual-SIM.
+     * Chain — Wi-Fi / hotspot / SIM-backed router / fixed line: the network
+     * CARRYING the traffic is the operator. A phone on a mobile hotspot or a
+     * cellular Wi-Fi router must resolve to the carrier behind it — NOT to
+     * its own SIM, which carries none of this traffic. The IP→ASN hint
+     * (fetched above, only when nothing is tunnelled) names that carrier,
+     * then general. While OUR tunnel is up the hint can only see the exit
+     * server, so the last untunnelled egress is reused (getEgressOperator).
+     * A SIM/network mismatch is NORMAL (an MVNO SIM rides its host's core),
+     * never a conflict→general.
      */
     suspend fun detectOperator(ctx: Context, tunnelUp: Boolean = false): OperatorDecision {
         return withContext(Dispatchers.IO) {
@@ -526,6 +553,9 @@ object ConfigCloud {
             // The hint is only worth asking for when it describes the user's
             // own connection.
             val hint: String? = if (tunnelUp) null else try { fetchOperatorHint(ctx) } catch (_: Exception) { null }
+            // Remember the Wi-Fi/hotspot egress so it survives while OUR
+            // tunnel is up (the hint would then report the exit server).
+            if (!tunnelUp && transport != "cell") setEgressOperator(ctx, hint?.takeIf { it != "general" })
             try {
                 val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
                 val sim = try { tm.simOperator ?: "" } catch (_: Exception) { "" }
@@ -574,9 +604,26 @@ object ConfigCloud {
                     }
                 }
 
-                // 1) SUBSCRIBER first, on EVERY transport. The SIM card is the
-                //    only stable identity (it is who the user is); the network
-                //    it happens to ride changes. Data line wins on dual-SIM.
+                // 1) Wi-Fi / hotspot / SIM-backed router / fixed line: the
+                //    operator is the network CARRYING this traffic, not the
+                //    phone's own SIM. The IP→ASN hint (fetched above, only
+                //    when nothing is tunnelled) names the carrier behind a
+                //    mobile hotspot or a cellular Wi-Fi router.
+                if (transport != "cell") {
+                    // Measured egress this run, or — only when the tunnel is
+                    // up and we CANNOT measure — the last Wi-Fi/hotspot egress.
+                    val egress = hint ?: if (tunnelUp) getEgressOperator(ctx) else null
+                    if (egress != null) return@withContext decide(egress, if (hint != null) "hint" else "hint_cache", "")
+                    com.zenmax.vpn.log.LogCollector.w(
+                        "Operator",
+                        "transport=$transport not cellular — SIM=${sim.ifEmpty { "-" }} carries no traffic here; no IP hint"
+                    )
+                    return@withContext decide("general", "default", "")
+                }
+
+                // 2) Cellular: the SUBSCRIBER is the SIM card — the only
+                //    stable identity. The internet line (data sub) wins on
+                //    dual-SIM, so slot 0 can no longer name the wrong carrier.
                 for (s in sims) {
                     val m = operatorForMccMnc(s.mccMnc)
                     if (m != null) {
@@ -593,7 +640,7 @@ object ConfigCloud {
                     val simMapped = operatorForMccMnc(sim)
                     if (simMapped != null) return@withContext decide(simMapped.first, "sim", simMapped.second)
                 }
-                // 2) Numeric silent (odd ROMs / MVNO): the SIM NAME next.
+                // 3) Numeric silent (odd ROMs / MVNO): the SIM NAME next.
                 for (s in sims) {
                     val m = operatorForName(s.simName)
                     if (m != null) return@withContext decide(m.first, "sim_name", m.second)
@@ -602,24 +649,21 @@ object ConfigCloud {
                     val simNameMapped = operatorForName(simName)
                     if (simNameMapped != null) return@withContext decide(simNameMapped.first, "sim_name", simNameMapped.second)
                 }
-                // 3) Serving network — direct evidence, but only when a cell
-                //    network actually exists. A SIM/network mismatch is NORMAL
-                //    (an MVNO SIM rides its host's core), never a conflict.
-                if (transport == "cell") {
-                    if (netMapped != null) {
-                        com.zenmax.vpn.log.LogCollector.i(
-                            "Operator",
-                            "no SIM mapping — serving network=${netMapped.first} decides"
-                        )
-                        return@withContext decide(netMapped.first, "net", netMapped.second)
-                    }
-                    val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
-                    if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
+                // 4) Serving network — an MVNO/odd ROM the tables miss; the
+                //    carrier actually serving the line is then the answer.
+                if (netMapped != null) {
+                    com.zenmax.vpn.log.LogCollector.i(
+                        "Operator",
+                        "no SIM mapping — serving network=${netMapped.first} decides"
+                    )
+                    return@withContext decide(netMapped.first, "net", netMapped.second)
                 }
+                val netNameMapped = if (!netName.equals(simName, ignoreCase = true)) operatorForName(netName) else null
+                if (netNameMapped != null) return@withContext decide(netNameMapped.first, "net_name", netNameMapped.second)
             } catch (e: Exception) {
                 com.zenmax.vpn.log.LogCollector.w("Operator", "telephony read failed: ${e.message}")
             }
-            // 4) Names and numbers both failed — the IP→ASN hint is the last
+            // 5) Names and numbers both failed — the IP→ASN hint is the last
             //    honest signal (fetched once at the top, only when no tunnel
             //    is up so it describes the user's own line).
             if (hint != null) return@withContext decide(hint, "hint", "")
