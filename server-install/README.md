@@ -6,10 +6,10 @@
 curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
 ```
 
-پورت پیش‌فرض `51820` (UDP+TCP) است. پورت دیگر:
+پورت پیش‌فرض `26769` (UDP+TCP) است. پورت دیگر:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh -s -- 51820
+curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh -s -- 26769
 ```
 
 ## چه چیزی اینجاست

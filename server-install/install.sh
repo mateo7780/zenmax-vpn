@@ -1,11 +1,11 @@
 #!/bin/sh
 # ZenVeil VPN server one-command installer for Ubuntu (x86_64).
 # Usage: curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
-# Optional port: ... | sudo sh -s -- 51820
+# Optional port: ... | sudo sh -s -- 26769
 # No keys are shipped in this repo: the server generates its own secret + user PSK
 # on first start into /etc/zenveil/server.conf (root-only). Keep that file private.
 set -eu
-PORT="${1:-51820}"
+PORT="${1:-26769}"
 BASE="https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install"
 # Pinned SHA-256 of the zerveil-server binary (after base64 decode).
 BIN_SHA256="e120f3370f0c4ad8aa4a6f13bad52a5dd076643da691d990efb250b8b3ac2585"
