@@ -1,17 +1,34 @@
 #!/bin/sh
-# ZenVeil VPN server one-command installer for Ubuntu (x86_64).
-# Usage: curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
-# Optional port: ... | sudo sh -s -- 26769
-# No keys are shipped in this repo: the server generates its own secret + user PSK
-# on first start into /etc/zenveil/server.conf (root-only). Keep that file private.
+# ZenVeil server one-command installer (Ubuntu x86_64, VM or container).
+# Usage as root (container, no sudo needed):
+#   curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sh
+# Usage with sudo on a normal server:
+#   curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
+# Optional args: [port] [public-host]   defaults: 26769 cz-prg03.altare.global
+#
+# Works without systemd: if systemd is not running (typical container),
+# the server is started directly in the background with nohup, logs go to
+# /var/log/zenveil.log and the pid to /run/zenveil.pid.
+# If TUN/NAT is not possible (no /dev/net/tun or no CAP_NET_ADMIN), the
+# server falls back to echo mode: the app can connect and test the tunnel,
+# but there is NO IP forwarding / internet through the VPN in that mode.
+#
+# No keys are shipped in this repo: the server generates its own secret +
+# user PSK on first start into /etc/zenveil/server.conf (root-only).
 set -eu
 PORT="${1:-26769}"
+HOST="${2:-cz-prg03.altare.global}"
 BASE="https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install"
 # Pinned SHA-256 of the zerveil-server binary (after base64 decode).
 BIN_SHA256="e120f3370f0c4ad8aa4a6f13bad52a5dd076643da691d990efb250b8b3ac2585"
+BIN="/usr/local/bin/zenveil-server"
+CONF="/etc/zenveil/server.conf"
+LOG="/var/log/zenveil.log"
+PIDFILE="/run/zenveil.pid"
+MODE="echo"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Run as root: curl -fsSL $BASE/install.sh | sudo sh" >&2
+  echo "Run as root (in a container you already are root; on a server use sudo)." >&2
   exit 1
 fi
 case "$(uname -m)" in
@@ -25,18 +42,101 @@ echo "Downloading ZenVeil server binary..."
 curl -fsSL "$BASE/zenveil-server.b64" -o "$TMP/zenveil-server.b64"
 base64 -d "$TMP/zenveil-server.b64" > "$TMP/zenveil-server"
 echo "$BIN_SHA256  $TMP/zenveil-server" | sha256sum -c -
-install -m 755 "$TMP/zenveil-server" /usr/local/bin/zenveil-server
-mkdir -p /etc/zenveil
+mkdir -p /usr/local/bin /etc/zenveil /var/log /run
 chmod 700 /etc/zenveil
+cp "$TMP/zenveil-server" "$BIN"
+chmod 755 "$BIN"
 
-cat > /etc/systemd/system/zenveil.service <<EOF
+if command -v ufw >/dev/null 2>&1; then
+  ufw allow "$PORT/udp" >/dev/null 2>&1 || true
+  ufw allow "$PORT/tcp" >/dev/null 2>&1 || true
+fi
+
+# Stop a previous direct (non-systemd) instance from an earlier run.
+if [ -f "$PIDFILE" ]; then
+  OLD_PID=$(cat "$PIDFILE" 2>/dev/null || true)
+  if [ -n "${OLD_PID:-}" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    kill "$OLD_PID" 2>/dev/null || true
+    sleep 1
+    kill -9 "$OLD_PID" 2>/dev/null || true
+  fi
+  rm -f "$PIDFILE"
+fi
+
+have_systemd() {
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]
+}
+
+tun_possible() {
+  [ -e /dev/net/tun ] && command -v ip >/dev/null 2>&1 && command -v iptables >/dev/null 2>&1
+}
+
+setup_nat() {
+  ip addr add 10.8.0.1/24 dev zenveil0 2>/dev/null || true
+  ip link set zenveil0 up || return 1
+  if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]; then
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || return 1
+  fi
+  iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -j MASQUERADE 2>/dev/null \
+    || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -j MASQUERADE || return 1
+  iptables -C FORWARD -i zenveil0 -j ACCEPT 2>/dev/null \
+    || iptables -A FORWARD -i zenveil0 -j ACCEPT || return 1
+  iptables -C FORWARD -o zenveil0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null \
+    || iptables -A FORWARD -o zenveil0 -m state --state RELATED,ESTABLISHED -j ACCEPT || return 1
+  return 0
+}
+
+start_direct() {
+  # $1 = "--tun" or ""
+  : > "$LOG"
+  if [ -n "$1" ]; then
+    nohup "$BIN" "0.0.0.0:$PORT" --config "$CONF" --tun >>"$LOG" 2>&1 </dev/null &
+  else
+    nohup "$BIN" "0.0.0.0:$PORT" --config "$CONF" >>"$LOG" 2>&1 </dev/null &
+  fi
+  echo $! > "$PIDFILE"
+  sleep 2
+  kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+print_details() {
+  # $1 = where to read server_pub from: "log" or "journal"
+  if [ "$1" = "journal" ]; then
+    PUB=$(journalctl -u zenveil -n 50 --no-pager 2>/dev/null | sed -n 's/.*server_pub=//p' | tail -1)
+  else
+    PUB=$(sed -n 's/.*server_pub=//p' "$LOG" 2>/dev/null | tail -1)
+  fi
+  USER_LINE=$(sed -n 's/^user=//p' "$CONF" 2>/dev/null | head -1)
+  USER_ID=$(printf '%s' "$USER_LINE" | cut -d: -f1)
+  PSK=$(printf '%s' "$USER_LINE" | cut -d: -f2)
+  echo
+  echo "=== مشخصات کامل اتصال برای اپ اندروید ZenVeil ==="
+  echo "server:     $HOST"
+  echo "port:       $PORT"
+  echo "server_pub: $PUB"
+  echo "user_id:    $USER_ID"
+  echo "psk:        $PSK"
+  echo "mode:       $MODE"
+  if [ "$MODE" = "tun" ]; then
+    echo "TUN و NAT بالا آمد؛ ترافیک اینترنت از تونل رد می‌شود."
+  else
+    echo "هشدار: TUN/NAT در این محیط ممکن نشد (کانتینر بدون /dev/net/tun یا CAP_NET_ADMIN)."
+    echo "سرور در حالت echo است: اپ وصل می‌شود و تونل تست می‌شود، ولی اینترنت از VPN رد نمی‌شود."
+    echo "برای VPN کامل باید روی سروری اجرا شود که TUN و NAT اجازه بدهد."
+  fi
+  echo "اگر اپ وصل نشد، پورت $PORT را در پنل altare برای UDP و TCP باز کن."
+}
+
+if have_systemd; then
+  echo "systemd found: installing service..."
+  cat > /etc/systemd/system/zenveil.service <<EOF
 [Unit]
 Description=ZenVeil VPN server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/zenveil-server 0.0.0.0:$PORT --config /etc/zenveil/server.conf --tun
+ExecStart=$BIN 0.0.0.0:$PORT --config $CONF --tun
 ExecStartPost=/bin/sh -c 'sleep 1; ip addr add 10.8.0.1/24 dev zenveil0; ip link set zenveil0 up; sysctl -w net.ipv4.ip_forward=1; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -j MASQUERADE; iptables -C FORWARD -i zenveil0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i zenveil0 -j ACCEPT; iptables -C FORWARD -o zenveil0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o zenveil0 -m state --state RELATED,ESTABLISHED -j ACCEPT'
 Restart=always
 RestartSec=3
@@ -46,20 +146,47 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 [Install]
 WantedBy=multi-user.target
 EOF
-
-if command -v ufw >/dev/null 2>&1; then
-  ufw allow "$PORT/udp" >/dev/null 2>&1 || true
-  ufw allow "$PORT/tcp" >/dev/null 2>&1 || true
+  systemctl daemon-reload
+  if systemctl enable --now zenveil && sleep 2 && systemctl is-active --quiet zenveil; then
+    MODE="tun"
+    systemctl --no-pager status zenveil | head -15 || true
+    print_details journal
+    exit 0
+  fi
+  echo "systemd service failed; falling back to direct background run (echo mode)."
+  systemctl stop zenveil 2>/dev/null || true
+else
+  echo "No systemd (container?): running the server directly in the background."
 fi
 
-systemctl daemon-reload
-systemctl enable --now zenveil
-sleep 2
-systemctl --no-pager status zenveil | head -15 || true
-echo
-echo "=== مقادیر لازم برای اپ اندروید ZenVeil ==="
-echo "server: <آدرس همین سرور>   port: $PORT"
-journalctl -u zenveil -n 30 --no-pager | grep -E "server_pub|user_id" || true
-echo "PSK داخل /etc/zenveil/server.conf است (خط user=)؛ آن را فقط برای خودت نگه دار:"
-echo "  sudo grep '^user=' /etc/zenveil/server.conf"
-echo "اگر وصل نشد، پورت $PORT را در فایروال/پنل سرور برای UDP و TCP باز کن."
+# Direct run: try TUN first when it looks possible, else honest echo mode.
+if tun_possible; then
+  echo "Trying TUN mode..."
+  if start_direct --tun && setup_nat; then
+    MODE="tun"
+  else
+    echo "TUN/NAT failed in this environment; restarting in echo mode."
+    if [ -f "$PIDFILE" ]; then
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      sleep 1
+    fi
+    MODE="echo"
+    if ! start_direct ""; then
+      echo "Server failed to start. Log:" >&2
+      cat "$LOG" >&2 || true
+      exit 1
+    fi
+  fi
+else
+  echo "No /dev/net/tun or ip/iptables: echo mode."
+  MODE="echo"
+  if ! start_direct ""; then
+    echo "Server failed to start. Log:" >&2
+    cat "$LOG" >&2 || true
+    exit 1
+  fi
+fi
+
+echo "ZenVeil is running in background (pid $(cat "$PIDFILE"), log $LOG)."
+echo "Stop it with: kill \$(cat $PIDFILE)"
+print_details log
