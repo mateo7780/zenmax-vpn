@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-in
 curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
 ```
 
-پورت پیش‌فرض `26769` (UDP+TCP) و آدرس پیش‌فرض `cz-prg03.altare.global` است. پورت و آدرس دیگر:
+پورت پیش‌فرض `26769` (UDP+TCP)، آدرس پیش‌فرض `cz-prg03.altare.global` و نام پوششی TLS (SNI) پیش‌فرض `www.microsoft.com` است. پورت و آدرس و SNI دیگر:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sh -s -- 26769 cz-prg03.altare.global
@@ -34,9 +34,13 @@ kill $(cat /run/zenveil.pid)
 
 اسکریپت اول TUN و NAT را امتحان می‌کند. اگر محیط اجازه ندهد (نبود `/dev/net/tun` یا `CAP_NET_ADMIN`، که در کانتینرهای محدود رایج است)، سرور در حالت **پروکسی کاربری** بالا می‌آید: بسته‌های IP تونل داخل خود سرور خاتمه پیدا می‌کنند و اتصال‌های TCP/UDP از شبکه همین ماشین برقرار می‌شوند، پس اینترنت از VPN رد می‌شود و IP خروجی، IP همین سرور است. خروجی نصب صریح می‌گوید کدام حالت بالا آمده (`mode: tun` یا `mode: proxy`). DNS سمت سرور از راه TCP پاسخ داده می‌شود تا حتی با بسته بودن UDP خروجی هم کار کند.
 
+## TLS واقعی و ضد DPI (v0.4)
+
+روی همان پورت TCP، TLS واقعی 1.3 هم اجرا می‌شود. گواهی self-signed هنگام اولین نصب خودکار روی سرور ساخته می‌شود (`/etc/zenveil/tls-cert.der` و کلیدش فقط برای root) و در نصب‌های بعدی حفظ می‌شود؛ دامنه یا خرید گواهی لازم نیست. اپ اندروید اثر انگشت SHA-256 گواهی را pin می‌کند، پس MITM بدون کلید سرور ممکن نیست. نام SNI فقط پوشش است و در اپ قابل تعویض است. درخواست HTTP داخل TLS با یک صفحه وب ساده جواب داده می‌شود (رفتار سرور-اول-وب‌سایت جلوی probe). شکل ترافیک هم پروفایل دارد (متعادل/پنهان‌کار/سریع): اندازه دست‌دهی و بسته‌ها تصادفی، بسته‌های اضافی قبل از دست‌دهی، تأخیر و keepalive با jitter و ترافیک پوششی هنگام بیکاری. در کانفیگ سرور می‌شود برای هر کاربر حداقل پروفایل گذاشت: `user=<id>:<psk>:<profile>` که profile ‏0=متعادل، 1=پنهان‌کار، 2=سریع است.
+
 ## خروجی نصب
 
-در پایان، مشخصات کامل اتصال چاپ می‌شود: `server`، `port`، `server_pub`، `user_id` و `psk`. همین‌ها را در اپ اندروید ZenVeil وارد کن.
+در پایان، مشخصات کامل اتصال چاپ می‌شود: `server`، `port`، `server_pub`، `user_id`، `psk`، `tls_sni` و `tls_fingerprint`. همین‌ها را در اپ اندروید ZenVeil وارد کن؛ کلیدها و کانفیگ قبلی در نصب دوباره حفظ می‌شوند.
 
 ## چه چیزی اینجاست
 
