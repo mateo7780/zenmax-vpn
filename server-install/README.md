@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-in
 curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sudo sh
 ```
 
-پورت پیش‌فرض `26769` (UDP+TCP)، آدرس پیش‌فرض `cz-prg03.altare.global` و نام پوششی TLS (SNI) پیش‌فرض `www.microsoft.com` است. پورت و آدرس و SNI دیگر:
+پورت پیش‌فرض `26769` (TCP برای REALITY، UDP برای fallback)، آدرس پیش‌فرض `cz-prg03.altare.global`، نام پوششی TLS داخلی و سایت پوششی REALITY هر دو پیش‌فرض `www.microsoft.com` هستند. پورت و آدرس و SNI دیگر:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install/install.sh | sh -s -- 26769 cz-prg03.altare.global
@@ -33,6 +33,19 @@ kill $(cat /run/zenveil.pid)
 ## TUN یا پروکسی کاربری
 
 اسکریپت اول TUN و NAT را امتحان می‌کند. اگر محیط اجازه ندهد (نبود `/dev/net/tun` یا `CAP_NET_ADMIN`، که در کانتینرهای محدود رایج است)، سرور در حالت **پروکسی کاربری** بالا می‌آید: بسته‌های IP تونل داخل خود سرور خاتمه پیدا می‌کنند و اتصال‌های TCP/UDP از شبکه همین ماشین برقرار می‌شوند، پس اینترنت از VPN رد می‌شود و IP خروجی، IP همین سرور است. خروجی نصب صریح می‌گوید کدام حالت بالا آمده (`mode: tun` یا `mode: proxy`). DNS سمت سرور از راه TCP پاسخ داده می‌شود تا حتی با بسته بودن UDP خروجی هم کار کند.
+
+## REALITY بیرونی (v0.7)
+
+مسیر اصلی: `TCP -> REALITY -> TLS داخلی -> WebSocket باینری -> ZenVeil AEAD -> IP/proxy`
+
+REALITY بیرونی‌ترین لایه است و دست‌دهی یک سایت واقعی را قرض می‌گیرد؛ probe بدون احراز هویت به همان سایت واقعی فرستاده می‌شود و گواهی واقعی آن را می‌بیند. اگر REALITY داخل یک TLS دیگر پیچیده شود، DPI فقط همان TLS بیرونی را می‌بیند و مزیت REALITY از بین می‌رود؛ برای همین TLS داخلی داخل REALITY سفر می‌کند.
+
+- هسته REALITY همان Xray-core رسمی (XTLS، مجوز MPL-2.0) است؛ installer باینری رسمی v26.12.31 را از GitHub می‌گیرد و SHA-256 آن را با مقدار پین‌شده چک می‌کند. متن مجوز در `/etc/zenveil/Xray-core-LICENSE` نصب می‌شود.
+- Xray روی TCP پورت عمومی گوش می‌دهد و جریان احرازشده را فقط به `127.0.0.1:26770` (سرور داخلی ZenVeil) می‌فرستد؛ redirect و firewall مقصد را قفل می‌کنند و سرور پروکسی باز نیست.
+- ZenVeil روی UDP همان پورت (fallback) و TCP فقط localhost گوش می‌دهد.
+- شناسه REALITY (uuid، کلید x25519، shortId) در اولین نصب روی همین سرور ساخته و در `/etc/zenveil/reality.conf` (فقط root) نگه داشته می‌شود؛ در ریپو هیچ کلیدی نیست.
+- محدودیت صادقانه: پورت غیراستاندارد 26769 (به‌جای 443)، IP سرور و انتخاب سایت پوششی همچنان می‌توانند نشانه باشند؛ REALITY تضمین عبور از هیچ اپراتوری نیست. Xray خودش هشدار می‌دهد target ‏`www.microsoft.com` و پورت غیر 443 احتمال مسدود شدن IP را بالا می‌برند؛ سایت پوششی را می‌شود با آرگومان چهارم installer عوض کرد.
+- ترتیب نصب: اول همین سرور، بعد APK ‏0.7.0 و وارد کردن فیلدهای `reality_*` از خروجی نصب، بعد تست سامانتل و ایرانسل.
 
 ## معماری لایه‌لایه و کپسوله‌سازی (v0.6)
 
@@ -53,7 +66,7 @@ WebSocket داخل TLS از بیرون دیده نمی‌شود؛ ارزشش س�
 
 ## خروجی نصب
 
-در پایان، مشخصات کامل اتصال چاپ می‌شود: `server`، `port`، `server_pub`، `user_id`، `psk`، `tls_sni` و `tls_fingerprint`. همین‌ها را در اپ اندروید ZenVeil وارد کن؛ کلیدها و کانفیگ قبلی در نصب دوباره حفظ می‌شوند.
+در پایان، مشخصات کامل اتصال چاپ می‌شود: `server`، `port`، `server_pub`، `user_id`، `psk`، `tls_sni`، `tls_fingerprint` و فیلدهای `reality_uuid`، `reality_password`، `reality_short_id`، `reality_sni`. همین‌ها را در اپ اندروید ZenVeil 0.7.0 وارد کن؛ کلیدها و کانفیگ قبلی در نصب دوباره حفظ می‌شوند. این خروجی را برای کسی نفرست.
 
 ## چه چیزی اینجاست
 
