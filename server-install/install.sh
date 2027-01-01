@@ -32,7 +32,7 @@ TLS_KEY="/etc/zenveil/tls-key.der"
 TLS_ARGS="--tls-cert $TLS_CERT --tls-key $TLS_KEY --tls-sni $TLS_SNI"
 BASE="https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install"
 # Pinned SHA-256 of the zerveil-server binary (after base64 decode).
-BIN_SHA256="2dd3cfcc09980b3049a73d512004bf819d98d541ddc337d4e9a0544a0a900311"
+BIN_SHA256="8f6538c4ab866f18a094e8ca9fd63f98830824401262ac5981a74c97f8de422e"
 BIN="/usr/local/bin/zenveil-server"
 CONF="/etc/zenveil/server.conf"
 LOG="/var/log/zenveil.log"
@@ -136,7 +136,7 @@ print_details() {
   echo "tls_sni:    $TLS_SNI"
   echo "tls_fingerprint: $TLS_FP"
   echo "mode:       $MODE"
-  echo "در اپ ZenVeil 0.4.0 فیلد «اثر انگشت گواهی TLS» را با tls_fingerprint بالا پر کن؛ بقیه مشخصات همان قبلی است."
+  echo "در اپ ZenVeil 0.5.0 فیلد «اثر انگشت گواهی TLS» را با tls_fingerprint بالا پر کن؛ بقیه مشخصات همان قبلی است."
   if [ "$MODE" = "tun" ]; then
     echo "TUN و NAT بالا آمد؛ ترافیک اینترنت از تونل رد می‌شود."
   else
