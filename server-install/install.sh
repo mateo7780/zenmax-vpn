@@ -9,9 +9,11 @@
 # Works without systemd: if systemd is not running (typical container),
 # the server is started directly in the background with nohup, logs go to
 # /var/log/zenveil.log and the pid to /run/zenveil.pid.
-# If TUN/NAT is not possible (no /dev/net/tun or no CAP_NET_ADMIN), the
-# server falls back to echo mode: the app can connect and test the tunnel,
-# but there is NO IP forwarding / internet through the VPN in that mode.
+# No TUN is needed: the server runs a userspace NAT proxy (TCP/UDP/ICMP
+# terminated in-process and proxied out of this machine's network), so
+# internet traffic exits via this server even in a restricted container
+# without /dev/net/tun or CAP_NET_ADMIN. If TUN+NAT happen to be
+# available they are used instead (kernel forwarding).
 #
 # No keys are shipped in this repo: the server generates its own secret +
 # user PSK on first start into /etc/zenveil/server.conf (root-only).
@@ -20,12 +22,12 @@ PORT="${1:-26769}"
 HOST="${2:-cz-prg03.altare.global}"
 BASE="https://raw.githubusercontent.com/mateo7780/zenmax-vpn/main/server-install"
 # Pinned SHA-256 of the zerveil-server binary (after base64 decode).
-BIN_SHA256="e120f3370f0c4ad8aa4a6f13bad52a5dd076643da691d990efb250b8b3ac2585"
+BIN_SHA256="3afbb13c624aef5c398c0704bd75fdac15ccea5581ec84036611a36e79566295"
 BIN="/usr/local/bin/zenveil-server"
 CONF="/etc/zenveil/server.conf"
 LOG="/var/log/zenveil.log"
 PIDFILE="/run/zenveil.pid"
-MODE="echo"
+MODE="proxy"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root (in a container you already are root; on a server use sudo)." >&2
@@ -120,9 +122,8 @@ print_details() {
   if [ "$MODE" = "tun" ]; then
     echo "TUN و NAT بالا آمد؛ ترافیک اینترنت از تونل رد می‌شود."
   else
-    echo "هشدار: TUN/NAT در این محیط ممکن نشد (کانتینر بدون /dev/net/tun یا CAP_NET_ADMIN)."
-    echo "سرور در حالت echo است: اپ وصل می‌شود و تونل تست می‌شود، ولی اینترنت از VPN رد نمی‌شود."
-    echo "برای VPN کامل باید روی سروری اجرا شود که TUN و NAT اجازه بدهد."
+    echo "حالت پروکسی کاربری بالا آمد (بدون نیاز به TUN): اینترنت از همین سرور رد می‌شود."
+    echo "در اپ وصل شو و برای چک کردن IP خروجی، api.ipify.org را باز کن؛ باید IP همین سرور (چک) را نشان بدهد."
   fi
   echo "اگر اپ وصل نشد، پورت $PORT را در پنل altare برای UDP و TCP باز کن."
 }
@@ -153,24 +154,24 @@ EOF
     print_details journal
     exit 0
   fi
-  echo "systemd service failed; falling back to direct background run (echo mode)."
+  echo "systemd service failed; falling back to direct background run (proxy mode)."
   systemctl stop zenveil 2>/dev/null || true
 else
   echo "No systemd (container?): running the server directly in the background."
 fi
 
-# Direct run: try TUN first when it looks possible, else honest echo mode.
+# Direct run: try TUN first when it looks possible, else proxy mode.
 if tun_possible; then
   echo "Trying TUN mode..."
   if start_direct --tun && setup_nat; then
     MODE="tun"
   else
-    echo "TUN/NAT failed in this environment; restarting in echo mode."
+    echo "TUN/NAT failed in this environment; restarting in proxy mode."
     if [ -f "$PIDFILE" ]; then
       kill "$(cat "$PIDFILE")" 2>/dev/null || true
       sleep 1
     fi
-    MODE="echo"
+    MODE="proxy"
     if ! start_direct ""; then
       echo "Server failed to start. Log:" >&2
       cat "$LOG" >&2 || true
@@ -178,8 +179,8 @@ if tun_possible; then
     fi
   fi
 else
-  echo "No /dev/net/tun or ip/iptables: echo mode."
-  MODE="echo"
+  echo "No /dev/net/tun or ip/iptables: userspace proxy mode (internet still passes)."
+  MODE="proxy"
   if ! start_direct ""; then
     echo "Server failed to start. Log:" >&2
     cat "$LOG" >&2 || true
